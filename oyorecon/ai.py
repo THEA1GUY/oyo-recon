@@ -133,6 +133,56 @@ def run_analysis(facts, propose_fn: Optional[Callable] = None,
     return result
 
 
+_MAPCOLS_SYSTEM = (
+    "You map the columns of a Nigerian government payroll / bank-transfer "
+    "spreadsheet. You are given the first rows of one sheet as a JSON grid "
+    "(a list of rows; each row is a list of cell values, left to right). "
+    "Find the HEADER row, and for each field say which 0-based column index "
+    "holds it. Fields:\n"
+    "  name           - the staff member's full name\n"
+    "  amount         - the amount actually transferred/paid (a 'TO BANK' sheet)\n"
+    "  gross          - gross salary (a full 'WAGES' payroll sheet)\n"
+    "  paye           - the PAYE tax deducted\n"
+    "  net            - net pay (gross minus tax)\n"
+    "  bank           - bank name\n"
+    "  account_number - the bank account number\n"
+    "  transfer_ref   - the transfer reference / instruction id\n"
+    "  station        - the staff posting/station\n"
+    "HARD RULES: only map columns you can actually see in the grid; never "
+    "invent a column. If a field is not present, use null. Header labels may "
+    "be worded differently than these names — judge by meaning and by the "
+    "sample values beneath each column.\n"
+    "Output ONLY JSON of this exact shape:\n"
+    '{"header_row": int, "columns": {"name": int|null, "amount": int|null, '
+    '"gross": int|null, "paye": int|null, "net": int|null, "bank": int|null, '
+    '"account_number": int|null, "transfer_ref": int|null, '
+    '"station": int|null}}'
+)
+
+
+def map_columns_ai(grid_preview: list) -> Optional[dict]:
+    """Ask the AI which column is which, for a sheet whose headers we couldn't
+    match by exact label. Returns {'header_row': int, 'columns': {...}} or None.
+
+    This is a FALLBACK for when OYO changes their spreadsheet wording. The AI
+    only proposes a mapping; the caller (adhoc parser) verifies it against the
+    real cell values before trusting it. Safe-by-default: no key -> None.
+    """
+    if not ai_available():
+        return None
+    try:
+        user = "GRID (first rows):\n" + json.dumps(grid_preview, default=str, indent=1)
+        resp = _client().chat.completions.create(
+            model=_MODEL, temperature=0,
+            response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": _MAPCOLS_SYSTEM},
+                      {"role": "user", "content": user}],
+        )
+        return json.loads(resp.choices[0].message.content)
+    except Exception:  # noqa: BLE001 - any failure -> fall back to deterministic
+        return None
+
+
 def narrate_plan(plan_text: str) -> str:
     """Turn the deterministic plan text into a plain-English briefing.
 

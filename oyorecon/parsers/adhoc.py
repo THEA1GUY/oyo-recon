@@ -10,6 +10,13 @@ and classify the shape. We DON'T decide which table is authoritative — that's 
 HITL plan decision (the WAGES total covers all staff; only a subset flows through
 this account). The parser just surfaces every table it finds, with integrity
 checks attached.
+
+Robust to wording changes: column mapping is tried by EXACT header label first
+(fast, free, certain). Only if that fails do we ask the AI to read the columns
+by meaning — and then code VERIFIES the AI's guess against the real cell values
+(the 'name' column must be text, the 'amount' column must be money) before it is
+ever trusted. So OYO can rename their headers and the parser still works, without
+the AI being able to silently corrupt a total.
 """
 from __future__ import annotations
 
@@ -46,6 +53,22 @@ class AdhocTable:
     notes: str = ""
 
 
+@dataclass
+class _ColMap:
+    """Where each field lives in a sheet. header_row is the 0-based row index."""
+    header_row: int
+    name: Optional[int] = None
+    amount: Optional[int] = None
+    net: Optional[int] = None
+    gross: Optional[int] = None
+    paye: Optional[int] = None
+    bank: Optional[int] = None
+    acct: Optional[int] = None
+    ref: Optional[int] = None
+    station: Optional[int] = None
+    source: str = "headers"          # "headers" | "ai" — how we found the mapping
+
+
 def _norm(cell) -> str:
     return str(cell).strip().upper() if cell is not None else ""
 
@@ -64,20 +87,94 @@ def _find_header_row(grid: list[list]) -> Optional[int]:
     return None
 
 
-def _parse_sheet(file: str, sheet: str, grid: list[list]) -> Optional[AdhocTable]:
+def _resolve_by_headers(grid: list[list]) -> Optional[_ColMap]:
+    """Map columns by EXACT header label. Fast, free, certain. None if no
+    'NAMES'-style header row is found (then we fall back to the AI)."""
     hi = _find_header_row(grid)
     if hi is None:
         return None
-    header = grid[hi]
-    name_c = _find_col(header, _NAME)
-    amount_c = _find_col(header, _AMOUNT)
-    net_c = _find_col(header, _NET)
-    gross_c = _find_col(header, _GROSS)
-    paye_c = _find_col(header, _PAYE)
-    bank_c = _find_col(header, _BANK)
-    acct_c = _find_col(header, _ACCT)
-    ref_c = _find_col(header, _REF)
-    station_c = _find_col(header, _STATION)
+    h = grid[hi]
+    return _ColMap(
+        header_row=hi, source="headers",
+        name=_find_col(h, _NAME), amount=_find_col(h, _AMOUNT),
+        net=_find_col(h, _NET), gross=_find_col(h, _GROSS),
+        paye=_find_col(h, _PAYE), bank=_find_col(h, _BANK),
+        acct=_find_col(h, _ACCT), ref=_find_col(h, _REF),
+        station=_find_col(h, _STATION))
+
+
+def _resolve_by_ai(grid: list[list]) -> Optional[_ColMap]:
+    """Fallback: let the AI read the columns by meaning (handles renamed
+    headers). Returns a mapping to be VERIFIED before use. None if AI is off or
+    the response is unusable."""
+    from ..ai import map_columns_ai            # lazy: no hard AI dependency
+    out = map_columns_ai(grid[:12])
+    if not out:
+        return None
+    cols = out.get("columns") or {}
+    hr = out.get("header_row")
+    if not isinstance(hr, int) or not (0 <= hr < len(grid)):
+        return None
+
+    def idx(key):
+        v = cols.get(key)
+        return v if isinstance(v, int) and 0 <= v < 200 else None
+
+    return _ColMap(
+        header_row=hr, source="ai",
+        name=idx("name"), amount=idx("amount"), net=idx("net"),
+        gross=idx("gross"), paye=idx("paye"), bank=idx("bank"),
+        acct=idx("account_number"), ref=idx("transfer_ref"),
+        station=idx("station"))
+
+
+def _col_values(grid: list[list], header_row: int, col: int) -> list:
+    """The data cells under one column (rows after the header)."""
+    out = []
+    for row in grid[header_row + 1:]:
+        out.append(row[col] if col < len(row) else None)
+    return out
+
+
+def _verify_colmap(grid: list[list], cm: _ColMap) -> bool:
+    """Code check on a (usually AI-proposed) mapping: the NAME column must be
+    mostly text, and the chosen AMOUNT/NET column must be mostly money. This is
+    the guardrail that stops a wrong AI guess from ever feeding the totals."""
+    if cm.name is None:
+        return False
+    amt_col = cm.amount if cm.amount is not None else cm.net
+    if amt_col is None:
+        return False
+
+    names = _col_values(grid, cm.header_row, cm.name)
+    amts = _col_values(grid, cm.header_row, amt_col)
+
+    def is_text_name(v):
+        s = str(v).strip() if v is not None else ""
+        return bool(s) and parse_money(v) is None and any(ch.isalpha() for ch in s)
+
+    name_hits = [v for v in names if str(v).strip()]
+    amt_hits = [v for v in amts if str(v).strip()]
+    if len(name_hits) < 3 or len(amt_hits) < 3:
+        return False
+    name_ok = sum(is_text_name(v) for v in name_hits) / len(name_hits)
+    amt_ok = sum(parse_money(v) is not None for v in amt_hits) / len(amt_hits)
+    return name_ok >= 0.6 and amt_ok >= 0.6
+
+
+def _parse_sheet(file: str, sheet: str, grid: list[list]) -> Optional[AdhocTable]:
+    cm = _resolve_by_headers(grid)
+    if cm is None:                       # headers didn't match -> ask the AI, then verify
+        cm = _resolve_by_ai(grid)
+        if cm is not None and not _verify_colmap(grid, cm):
+            cm = None
+    if cm is None:
+        return None
+
+    hi = cm.header_row
+    name_c, amount_c = cm.name, cm.amount
+    net_c, gross_c, paye_c = cm.net, cm.gross, cm.paye
+    bank_c, acct_c, ref_c, station_c = cm.bank, cm.acct, cm.ref, cm.station
 
     # classify shape + pick the authoritative amount column
     if gross_c is not None and paye_c is not None and net_c is not None:
@@ -127,6 +224,10 @@ def _parse_sheet(file: str, sheet: str, grid: list[list]) -> Optional[AdhocTable
     if shape == "WAGES":
         integrity = quantize(g_sum - p_sum) == quantize(n_sum)
         notes = f"GROSS {quantize(g_sum)} - PAYE {quantize(p_sum)} = NET {quantize(n_sum)}"
+    if cm.source == "ai":
+        # flag it: a human should glance at any sheet the AI had to interpret
+        notes = (notes + " | " if notes else "") + \
+            "columns mapped by AI (headers didn't match) — verified by code"
     return AdhocTable(file=file, sheet=sheet, shape=shape, amount_column=amt_name,
                       entries=entries, total=total, integrity_ok=integrity, notes=notes)
 

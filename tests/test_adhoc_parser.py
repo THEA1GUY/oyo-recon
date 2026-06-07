@@ -4,8 +4,9 @@ from decimal import Decimal
 
 import pytest
 
+from oyorecon import ai as ai_mod
 from oyorecon.config import DATA_DIR
-from oyorecon.parsers.adhoc import parse_adhoc
+from oyorecon.parsers.adhoc import _parse_sheet, _verify_colmap, _ColMap, parse_adhoc
 
 _wages = glob.glob(str(DATA_DIR / "ADHOC JANUARY*WAGES.xlsx"))
 _tobank = glob.glob(str(DATA_DIR / "ADHOC JANUARY*TO BANK.xlsx"))
@@ -36,3 +37,71 @@ def test_tobank_table_found():
     t = tables[0]
     assert all(e.name and e.amount is not None for e in t.entries)
     assert len(t.entries) >= 400
+
+
+# ---- AI-mapped column detection (synthetic; no API/data needed) ----
+
+# A sheet whose headers OYO renamed so the exact-label matcher can't find them.
+_RENAMED_GRID = [
+    ["OYO STATE — ADHOC TRANSFERS"],                 # banner row, not the header
+    ["Staff Full Name", "Naira Paid", "Posting"],    # renamed header row
+    ["ADEBONA FASILAT ABIMBOLA", "29486.67", "Ibadan"],
+    ["OKOLOCHA CHIAMAKA", "31200.00", "Oyo"],
+    ["BELLO MUSA", "27500.50", "Ogbomoso"],
+    ["LAWAL TAIWO", "40000.00", "Saki"],
+    ["TOTAL", "128187.17", ""],                       # footer, must be skipped
+]
+
+
+def _fake_ai_map(grid_preview):
+    # pretend the AI read the renamed headers correctly
+    return {"header_row": 1,
+            "columns": {"name": 0, "amount": 1, "net": None, "gross": None,
+                        "paye": None, "bank": None, "account_number": None,
+                        "transfer_ref": None, "station": 2}}
+
+
+def test_ai_fallback_maps_renamed_columns(monkeypatch):
+    # exact-label matching fails on these headers; AI fallback should kick in
+    monkeypatch.setattr(ai_mod, "map_columns_ai", _fake_ai_map)
+    t = _parse_sheet("renamed.xlsx", "Sheet1", _RENAMED_GRID)
+    assert t is not None
+    assert len(t.entries) == 4                        # TOTAL footer skipped
+    assert t.total == Decimal("128187.17")
+    assert "AI" in t.notes                            # flagged as AI-mapped
+    assert t.entries[0].name == "ADEBONA FASILAT ABIMBOLA"
+
+
+def test_ai_wrong_guess_is_rejected_by_verification(monkeypatch):
+    # AI points 'name' at the amount column and 'amount' at the name column.
+    def bad_map(grid_preview):
+        return {"header_row": 1,
+                "columns": {"name": 1, "amount": 0, "net": None, "gross": None,
+                            "paye": None, "bank": None, "account_number": None,
+                            "transfer_ref": None, "station": None}}
+    monkeypatch.setattr(ai_mod, "map_columns_ai", bad_map)
+    # verification should reject it (name col isn't text, amount col isn't money)
+    t = _parse_sheet("renamed.xlsx", "Sheet1", _RENAMED_GRID)
+    assert t is None
+
+
+def test_verify_colmap_accepts_good_rejects_bad():
+    good = _ColMap(header_row=1, name=0, amount=1, source="ai")
+    bad = _ColMap(header_row=1, name=1, amount=0, source="ai")   # swapped
+    assert _verify_colmap(_RENAMED_GRID, good) is True
+    assert _verify_colmap(_RENAMED_GRID, bad) is False
+
+
+def test_ai_not_called_when_headers_match(monkeypatch):
+    # a normal sheet with the known 'NAMES' / 'AMOUNT' labels must NOT hit the AI
+    def boom(grid_preview):
+        raise AssertionError("AI should not be called when headers match")
+    monkeypatch.setattr(ai_mod, "map_columns_ai", boom)
+    grid = [
+        ["NAMES", "AMOUNT"],
+        ["ADEBONA FASILAT", "29486.67"],
+        ["OKOLOCHA CHIAMAKA", "31200.00"],
+        ["BELLO MUSA", "27500.50"],
+    ]
+    t = _parse_sheet("normal.xlsx", "Sheet1", grid)
+    assert t is not None and len(t.entries) == 3
