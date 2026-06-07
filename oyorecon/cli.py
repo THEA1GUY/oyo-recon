@@ -10,9 +10,7 @@ Workflow (approval-gated):
 from __future__ import annotations
 
 import sys
-from datetime import date
 
-from . import storage
 from .config import settings
 from .pipeline import ingest
 from .planning import build_plan, render_plan_text
@@ -40,24 +38,20 @@ def cmd_ingest() -> None:
 def cmd_plan() -> None:
     """Build the draft plan (facts + AI discovery, every number verified) and save
     it as UNAPPROVED. Nothing reconciles until it's approved."""
-    bundle = ingest(settings.data_dir)
-    plan = build_plan(bundle, with_ai=True)
-    conn = storage.connect()
-    run_id = storage.create_run(conn, label="plan")
-    plan_id = storage.save_plan(conn, run_id, __import__("json").dumps(plan.to_dict(),
-                                default=str))
-    print(render_plan_text(plan))
-    print(f"\nplan #{plan_id} saved (UNAPPROVED). Review/edit, then run:")
+    from . import service
+    out = service.make_plan(with_ai=True)
+    print(out["text"])
+    print(f"\nplan #{out['plan_id']} saved (UNAPPROVED). Review/edit, then run:")
     print("    python -m oyorecon.cli approve")
 
 
 def cmd_approve() -> None:
-    conn = storage.connect()
-    plan_id = storage.approve_latest_plan(conn, approved_by="user")
-    if plan_id is None:
+    from . import service
+    out = service.approve_plan()
+    if out["plan_id"] is None:
         print("No plan to approve. Run `plan` first.")
     else:
-        print(f"plan #{plan_id} APPROVED. You can now run `reconcile`.")
+        print(f"plan #{out['plan_id']} APPROVED. You can now run `reconcile`.")
 
 
 def cmd_brief() -> None:
@@ -72,50 +66,20 @@ def cmd_brief() -> None:
 
 def cmd_reconcile() -> None:
     """Full deterministic run — but ONLY if a plan has been approved."""
-    from .anomaly import run_all
-    from .matching import cashbook_rows, reconcile, check_partition
-
-    conn = storage.connect()
-    row = storage.latest_plan(conn)
-    if row is None or not row["approved"]:
-        print("REFUSED: no approved plan. Run `plan`, review it, then `approve` "
-              "before reconciling.")
+    from . import service
+    out = service.run_reconcile()
+    if not out["ok"]:
+        print(f"REFUSED: {out['error']}")
         return
 
-    bundle = ingest(settings.data_dir)
-    rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
-    result = reconcile(bundle.statement_lines, rows)
-    as_of = max((l.date for l in bundle.statement_lines), default=date.today())
-    exceptions = run_all(bundle, result, rows, as_of=as_of)
-
-    run_id = storage.create_run(conn, label="reconcile")
-    storage.save_bank_lines(conn, run_id, bundle.statement_lines)
-    if bundle.cashbook:
-        storage.save_cashbook_entries(conn, run_id, bundle.cashbook.entries)
-    storage.save_matches(conn, run_id, result.matches)
-    storage.save_exceptions(conn, run_id, exceptions)
-
-    from .batch import salary_section
-    salary = salary_section(bundle)
-
-    from .report import write_report, default_output_path
-    report_path = write_report(bundle, result, exceptions, rows,
-                               default_output_path(), salary=salary)
-
-    print(f"run #{run_id} | partition holds: "
-          f"{check_partition(result, bundle.statement_lines, rows)}")
-    print(f"matches: {len(result.matches)} | exceptions: {len(exceptions)}")
-    if salary:
-        for sec in salary:
-            best = min((o["bulk_off_by"] for o in sec["options"]
-                        if o["bulk_off_by"] is not None), default=None)
-            tie = f"ties to a bulk transfer (off ₦{best})" if best is not None \
-                else "no bulk transfer match"
-            print(f"salary {sec['period']}: {len(sec['options'])} source(s), {tie}")
-    print(f"report: {report_path}")
+    print(f"run #{out['run_id']} | partition holds: {out['partition_holds']}")
+    print(f"matches: {out['matches']} | exceptions: {out['exceptions']}")
+    for line in out["salary_lines"]:
+        print(f"salary {line}")
+    print(f"report: {out['report_path']}")
     print("\nTOP 10 TO REVIEW:")
-    for e in exceptions[:10]:
-        print(f"  [{e.risk_score:3}] {e.kind:16} {e.detail[:72]}")
+    for e in out["top"]:
+        print(f"  [{e['risk']:3}] {e['kind']:16} {e['detail'][:72]}")
 
 
 _COMMANDS = {"ingest": cmd_ingest, "plan": cmd_plan, "approve": cmd_approve,

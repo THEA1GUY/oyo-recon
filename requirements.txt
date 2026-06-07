@@ -9,5 +9,11 @@ rapidfuzz==3.10.1         # PLANNED (not yet imported): Tier-2 fuzzy narration m
 openai>=1.58,<3           # >=1.58 needed for httpx 0.28 compatibility
 python-dotenv==1.0.1      # load the OpenAI key from .env (never hard-code it)
 
+# Web screen (local-only UI over the workflow):
+fastapi==0.115.5          # the app + routing
+uvicorn==0.32.1           # the local server (python -m oyorecon.web)
+python-multipart==0.0.12  # file uploads (statement/cashbook/support)
+
 # Tests:
 pytest==8.3.3
+httpx==0.27.2             # FastAPI TestClient (web smoke tests)

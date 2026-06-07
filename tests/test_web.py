@@ -1,0 +1,67 @@
+"""Web screen smoke tests — the page renders and the workflow gate holds.
+
+These don't touch real data or the network: service calls are monkeypatched so
+we test the SCREEN (routing, gating, what it shows), not the engine (covered by
+the other suites).
+"""
+from fastapi.testclient import TestClient
+
+from oyorecon import service, web
+
+
+def _client():
+    return TestClient(web.app)
+
+
+def test_home_renders(monkeypatch):
+    monkeypatch.setattr(service, "list_inputs", lambda: {
+        "statement_file": "STATEMENT.pdf", "statement_lines": 2608,
+        "cashbook_entries": 120, "adhoc_files": ["ADHOC JANUARY WAGES.xlsx"],
+        "adhoc_tables": 2, "unknown_files": []})
+    monkeypatch.setattr(service, "plan_status",
+                        lambda: {"exists": False, "approved": False, "plan_id": None})
+    r = _client().get("/")
+    assert r.status_code == 200
+    assert "OYO Recon" in r.text
+    assert "Step 1" in r.text and "Step 4" in r.text
+    assert "STATEMENT.pdf" in r.text
+
+
+def test_reconcile_refused_without_approval(monkeypatch):
+    monkeypatch.setattr(service, "run_reconcile",
+                        lambda: {"ok": False, "error": "No approved plan."})
+    monkeypatch.setattr(service, "list_inputs", lambda: {
+        "statement_file": "S.pdf", "statement_lines": 10, "cashbook_entries": 0,
+        "adhoc_files": [], "adhoc_tables": 0, "unknown_files": []})
+    monkeypatch.setattr(service, "plan_status",
+                        lambda: {"exists": True, "approved": False, "plan_id": 1})
+    c = _client()
+    # follow the redirect back to home; the refusal should be shown
+    c.post("/reconcile", follow_redirects=False)
+    r = c.get("/")
+    assert "No approved plan." in r.text
+
+
+def test_plan_then_approve_flow(monkeypatch):
+    state = {"approved": False}
+    monkeypatch.setattr(service, "make_plan",
+                        lambda with_ai=True: {"plan_id": 7, "text": "PLAN BODY",
+                                              "approved": False})
+
+    def _approve():
+        state["approved"] = True
+        return {"plan_id": 7, "approved": True}
+    monkeypatch.setattr(service, "approve_plan", _approve)
+    monkeypatch.setattr(service, "list_inputs", lambda: {
+        "statement_file": "S.pdf", "statement_lines": 10, "cashbook_entries": 0,
+        "adhoc_files": [], "adhoc_tables": 0, "unknown_files": []})
+    monkeypatch.setattr(service, "plan_status",
+                        lambda: {"exists": True, "approved": state["approved"],
+                                 "plan_id": 7})
+    c = _client()
+    c.post("/plan", follow_redirects=False)
+    r = c.get("/")
+    assert "PLAN BODY" in r.text                 # the draft plan is shown
+    c.post("/approve", follow_redirects=False)
+    r = c.get("/")
+    assert "APPROVED" in r.text                  # gate flipped
