@@ -1,0 +1,152 @@
+"""Adhoc batch reconciliation — the 'try → reconcile-or-explain → ask' feature.
+
+A salary run is ONE lump in the cashbook but HUNDREDS of transfers on the bank.
+We can't brute-force that. Instead we use the support list (WAGES / TO BANK) as
+a checklist: each staff entry is matched to its bank transfer by EXACT amount +
+fuzzy name. Then, by construction:
+
+        matched (paid)  +  unmatched (failed/returned)  ==  support total
+
+So the leftovers ARE the failures — a named worklist ("these 12 weren't paid").
+Code does all the arithmetic; the match is exact-amount, so a wrong name match
+can't change a total, only which name a payment is attributed to.
+
+`try_options` runs this for each candidate "authoritative" source and returns
+evidence + the targeted question — reconciliation as a conversation, not a stamp.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Optional
+
+from rapidfuzz import fuzz
+
+from .config import settings
+from .models import AdhocEntry, BankLine
+from .money import quantize
+
+
+@dataclass
+class BatchResult:
+    source: str                       # which support table (file/sheet/shape)
+    matched: list = field(default_factory=list)      # [(AdhocEntry, BankLine, score)]
+    failures: list = field(default_factory=list)     # AdhocEntry not found in bank
+    matched_total: Decimal = Decimal("0")
+    failures_total: Decimal = Decimal("0")
+    support_total: Decimal = Decimal("0")
+
+    @property
+    def ties_out(self) -> bool:
+        # always true by construction; a guard against logic regressions
+        return quantize(self.matched_total + self.failures_total) == \
+            quantize(self.support_total)
+
+    @property
+    def coverage(self) -> float:
+        n = len(self.matched) + len(self.failures)
+        return (len(self.matched) / n) if n else 0.0
+
+
+def reconcile_batch(
+    source: str,
+    support_entries: list[AdhocEntry],
+    bank_lines: list[BankLine],
+    name_threshold: int = 80,
+) -> BatchResult:
+    """Match each support staffer to a bank transfer by exact amount + fuzzy name."""
+    # candidate bank lines: real outgoing payments only
+    by_amount: dict[Decimal, list[BankLine]] = defaultdict(list)
+    for ln in bank_lines:
+        if ln.amount < 0 and not ln.is_fee and not ln.is_reversal:
+            by_amount[abs(ln.amount)].append(ln)
+
+    used: set[int] = set()
+    matched, failures = [], []
+    for e in support_entries:
+        pool = [ln for ln in by_amount.get(abs(e.amount), [])
+                if ln.row_index not in used]
+        best, best_score = None, -1.0
+        for ln in pool:
+            score = fuzz.token_set_ratio(e.name.upper(), ln.narration.upper())
+            if score > best_score:
+                best, best_score = ln, score
+        if best is not None and best_score >= name_threshold:
+            used.add(best.row_index)
+            matched.append((e, best, round(best_score, 1)))
+        else:
+            failures.append(e)
+
+    matched_total = quantize(sum((abs(e.amount) for e, _, _ in matched), Decimal("0")))
+    failures_total = quantize(sum((abs(e.amount) for e in failures), Decimal("0")))
+    support_total = quantize(sum((abs(e.amount) for e in support_entries), Decimal("0")))
+    return BatchResult(source, matched, failures, matched_total, failures_total,
+                       support_total)
+
+
+def find_bulk_payment(support_total: Decimal, bank_lines: list[BankLine],
+                      tolerance_pct: Decimal = Decimal("0.02")) -> list[dict]:
+    """Look for a SINGLE bank debit ~= the whole support total (the batch paid in
+    one transfer, not staff-by-staff). Returns close candidates, nearest first."""
+    target = abs(quantize(support_total))
+    tol = target * tolerance_pct
+    hits = []
+    for ln in bank_lines:
+        if ln.amount < 0 and not ln.is_fee and not ln.is_reversal:
+            diff = abs(abs(ln.amount) - target)
+            if diff <= tol:
+                hits.append({"date": str(ln.date), "amount": str(ln.amount),
+                             "narration": ln.narration[:50], "off_by": str(diff)})
+    hits.sort(key=lambda h: Decimal(h["off_by"]))
+    return hits
+
+
+def _bank_window(bank_lines, period: str, carry_days: int) -> list[BankLine]:
+    """Bank lines in the period month, plus a carry-forward tail for late clears."""
+    year, month = (int(x) for x in period.split("-"))
+    start = date(year, month, 1)
+    end = (date(year + (month // 12), (month % 12) + 1, 1)
+           + timedelta(days=carry_days))
+    return [ln for ln in bank_lines if start <= ln.date < end]
+
+
+def try_options(
+    period: str,
+    candidate_tables: list,           # list of AdhocTable for this period
+    bank_lines: list[BankLine],
+    cashbook_salary_paid: Optional[Decimal] = None,
+) -> dict:
+    """Try reconciling each candidate support table against the bank, and return
+    evidence + the targeted question. Nothing is committed — this is the dry-run
+    that powers the human's decision."""
+    window = _bank_window(bank_lines, period,
+                          settings.match.outstanding_window_days)
+    options = []
+    for t in candidate_tables:
+        res = reconcile_batch(f"{t.shape}/{t.sheet}", t.entries, window)
+        bulk = find_bulk_payment(res.support_total, window)
+        options.append({
+            "source": res.source,
+            "support_total": str(res.support_total),
+            # how the money likely moved: one bulk transfer, or staff-by-staff
+            "bulk_payment_candidates": bulk[:3],
+            "paid_individually": str(res.matched_total),
+            "staff_matched_individually": len(res.matched),
+            "staff_total": len(t.entries),
+            "ties_out": res.ties_out,
+            "likely_mechanism": ("BULK (one transfer matches the total)" if bulk
+                                 else "individual / unclear"),
+        })
+
+    evidence = {
+        "period": period,
+        "cashbook_salary_paid": str(cashbook_salary_paid)
+        if cashbook_salary_paid is not None else None,
+        "options": options,
+        "question": ("Which figure is authoritative for this month's salary — "
+                     "and should unmatched staff be treated as failed/returned "
+                     "transfers?"),
+    }
+    return evidence

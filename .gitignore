@@ -1,0 +1,38 @@
+# --- Secrets & config ---
+.env
+.env.*
+*.key
+
+# --- Real data (contains PII: staff names, bank account numbers) ---
+# NEVER commit the real statements/cashbooks/payroll.
+*.xlsx
+*.xls
+*.pdf
+*.csv
+data/
+samples/
+output/
+*.db
+*.sqlite
+*.sqlite3
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Throwaway spikes (delete once real modules reproduce numbers) ---
+_spike_*.py
+_inspect.py
+_jan_both.py
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

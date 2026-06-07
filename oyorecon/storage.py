@@ -1,0 +1,247 @@
+"""SQLite storage — the system's memory.
+
+One file (oyorecon.db) holds everything a run produces: the raw parsed lines,
+the periods, the reconciliation plan (and whether a human approved it), the
+matches, and the exceptions. SQLite because it's a single file, zero-setup,
+exact (we store money as TEXT to preserve Decimal exactly — never as float).
+
+Design notes:
+  * Money columns are TEXT holding the Decimal string (e.g. "29486.67").
+  * `runs` lets us re-run without clobbering history.
+  * The schema mirrors PRD §7 entities: bank_line, cashbook_entry, period,
+    plan, match, exception.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from decimal import Decimal
+from pathlib import Path
+from typing import Optional
+
+from .config import settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id          INTEGER PRIMARY KEY,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    label       TEXT,
+    status      TEXT NOT NULL DEFAULT 'open'   -- open | planned | reconciled
+);
+
+CREATE TABLE IF NOT EXISTS bank_line (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    row_index   INTEGER NOT NULL,
+    page        INTEGER,
+    date        TEXT NOT NULL,            -- ISO YYYY-MM-DD
+    period      TEXT NOT NULL,            -- YYYY-MM
+    tran_id     TEXT,
+    narration   TEXT,
+    amount      TEXT NOT NULL,            -- Decimal string, signed (+in/-out)
+    running_balance TEXT,
+    is_fee      INTEGER NOT NULL DEFAULT 0,
+    is_reversal INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'unmatched'  -- matched | unmatched
+);
+
+CREATE TABLE IF NOT EXISTS cashbook_entry (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    row_index   INTEGER NOT NULL,
+    date        TEXT,
+    period      TEXT,
+    description TEXT,
+    category    TEXT NOT NULL,
+    amount      TEXT NOT NULL,            -- Decimal string, signed
+    sheet_ref   TEXT,
+    row_total   TEXT,
+    status      TEXT NOT NULL DEFAULT 'unmatched'
+);
+
+CREATE TABLE IF NOT EXISTS adhoc_entry (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    source_file TEXT NOT NULL,
+    sheet       TEXT,
+    shape       TEXT,                     -- WAGES | TO_BANK
+    period      TEXT,
+    name        TEXT NOT NULL,
+    amount      TEXT NOT NULL,
+    gross       TEXT,
+    paye        TEXT,
+    bank        TEXT,
+    account_number TEXT,
+    transfer_ref   TEXT,
+    station     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS plan (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    body_json   TEXT NOT NULL,            -- the AI-drafted plan (structured)
+    approved    INTEGER NOT NULL DEFAULT 0,
+    approved_at TEXT,
+    approved_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS match (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    period      TEXT,
+    method      TEXT NOT NULL,            -- EXACT | FUZZY | SEMANTIC
+    cardinality TEXT NOT NULL,            -- 1:1 | 1:N | N:1 | N:M
+    score       TEXT,
+    bank_line_ids     TEXT,               -- JSON list of ids
+    cashbook_entry_ids TEXT,              -- JSON list of ids
+    matched_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS exception (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    period      TEXT,
+    kind        TEXT NOT NULL,            -- UNMATCHED|DUPLICATE|ANOMALY|MISSING|VELOCITY|STALE_OUTSTANDING|BENFORD|UNSUPPORTED
+    risk_score  INTEGER NOT NULL DEFAULT 0,
+    reason_code TEXT,
+    detail      TEXT,
+    attribution TEXT NOT NULL DEFAULT 'UNKNOWN'  -- SYSTEM | RECORD | UNKNOWN
+);
+
+CREATE INDEX IF NOT EXISTS idx_bankline_run    ON bank_line(run_id, period);
+CREATE INDEX IF NOT EXISTS idx_cashbook_run    ON cashbook_entry(run_id, period);
+CREATE INDEX IF NOT EXISTS idx_exception_run   ON exception(run_id);
+"""
+
+
+def _money(d: Optional[Decimal]) -> Optional[str]:
+    return None if d is None else str(d)
+
+
+def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
+    """Open (and initialize) the database."""
+    path = db_path or settings.db_path
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def create_run(conn: sqlite3.Connection, label: str = "") -> int:
+    cur = conn.execute("INSERT INTO runs(label) VALUES (?)", (label,))
+    conn.commit()
+    return cur.lastrowid
+
+
+def save_bank_lines(conn, run_id: int, lines) -> int:
+    from .dates import period_key
+    rows = [
+        (run_id, ln.row_index, ln.page, ln.date.isoformat(), period_key(ln.date),
+         ln.tran_id, ln.narration, _money(ln.amount), _money(ln.running_balance),
+         int(ln.is_fee), int(ln.is_reversal))
+        for ln in lines
+    ]
+    conn.executemany(
+        """INSERT INTO bank_line
+           (run_id,row_index,page,date,period,tran_id,narration,amount,
+            running_balance,is_fee,is_reversal)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""", rows)
+    conn.commit()
+    return len(rows)
+
+
+def save_cashbook_entries(conn, run_id: int, entries) -> int:
+    from .dates import period_key
+    rows = [
+        (run_id, e.row_index, e.date.isoformat() if e.date else None,
+         period_key(e.date), e.description, e.category, _money(e.amount),
+         e.sheet_ref, _money(e.row_total))
+        for e in entries
+    ]
+    conn.executemany(
+        """INSERT INTO cashbook_entry
+           (run_id,row_index,date,period,description,category,amount,sheet_ref,row_total)
+           VALUES (?,?,?,?,?,?,?,?,?)""", rows)
+    conn.commit()
+    return len(rows)
+
+
+def save_matches(conn, run_id: int, matches, period: Optional[str] = None) -> int:
+    rows = [
+        (run_id, period, m.method, m.cardinality, str(m.score),
+         json.dumps(m.bank_indexes), json.dumps(m.cashbook_row_indexes))
+        for m in matches
+    ]
+    conn.executemany(
+        """INSERT INTO match
+           (run_id,period,method,cardinality,score,bank_line_ids,cashbook_entry_ids)
+           VALUES (?,?,?,?,?,?,?)""", rows)
+    conn.commit()
+    return len(rows)
+
+
+def save_exceptions(conn, run_id: int, exceptions) -> int:
+    rows = [
+        (run_id, e.period, e.kind, e.risk_score, e.reason_code, e.detail,
+         e.attribution)
+        for e in exceptions
+    ]
+    conn.executemany(
+        """INSERT INTO exception
+           (run_id,period,kind,risk_score,reason_code,detail,attribution)
+           VALUES (?,?,?,?,?,?,?)""", rows)
+    conn.commit()
+    return len(rows)
+
+
+def save_plan(conn, run_id: int, plan_json: str) -> int:
+    cur = conn.execute(
+        "INSERT INTO plan(run_id, body_json) VALUES (?,?)", (run_id, plan_json))
+    conn.execute("UPDATE runs SET status='planned' WHERE id=?", (run_id,))
+    conn.commit()
+    return cur.lastrowid
+
+
+def approve_plan(conn, plan_id: int, approved_by: str = "user") -> None:
+    """Record human approval — the gate the reconcile step checks before running."""
+    conn.execute(
+        "UPDATE plan SET approved=1, approved_at=datetime('now'), approved_by=? "
+        "WHERE id=?", (approved_by, plan_id))
+    conn.commit()
+
+
+def is_plan_approved(conn, plan_id: int) -> bool:
+    row = conn.execute("SELECT approved FROM plan WHERE id=?", (plan_id,)).fetchone()
+    return bool(row and row["approved"])
+
+
+def latest_plan(conn):
+    """The most recently created plan row (or None)."""
+    return conn.execute(
+        "SELECT * FROM plan ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def approve_latest_plan(conn, approved_by: str = "user") -> Optional[int]:
+    row = latest_plan(conn)
+    if row is None:
+        return None
+    approve_plan(conn, row["id"], approved_by)
+    return row["id"]
+
+
+def save_adhoc_table(conn, run_id: int, table, period: Optional[str] = None) -> int:
+    rows = [
+        (run_id, table.file, table.sheet, table.shape, period, e.name,
+         _money(e.amount), _money(e.gross), _money(e.paye), e.bank,
+         e.account_number, e.transfer_ref, e.station)
+        for e in table.entries
+    ]
+    conn.executemany(
+        """INSERT INTO adhoc_entry
+           (run_id,source_file,sheet,shape,period,name,amount,gross,paye,bank,
+            account_number,transfer_ref,station)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+    conn.commit()
+    return len(rows)

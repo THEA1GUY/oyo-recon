@@ -1,0 +1,8 @@
+# Lint config for oyorecon. We lint our package, not the venv or scratch files.
+line-length = 100
+extend-exclude = [".venv", "_spike_*.py", "_jan_both.py", "_inspect.py"]
+
+[lint]
+# E741 (ambiguous variable name 'l'): we use `l`/`ln` for "line" deliberately;
+# it's a readability nit, not a correctness issue.
+ignore = ["E741"]

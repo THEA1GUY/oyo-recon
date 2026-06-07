@@ -1,0 +1,145 @@
+"""Excel report writer (XlsxWriter) — the auditable output.
+
+Uses LIVE Excel formulas (SUM / COUNTIF), not hard-coded totals, so an auditor
+can click any number and see how it was derived, and recalculation stays honest
+if rows are edited. Sheets:
+  * Summary    — headline figures + exception counts (formula-driven)
+  * Exceptions — the prioritized review worklist (highest risk first)
+  * Matches    — every reconciled pair, with cardinality
+  * Unmatched  — what didn't reconcile, both sides
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import xlsxwriter
+
+from .config import settings
+
+
+def _f(d) -> float:
+    """XlsxWriter needs float for numeric cells; we keep 2dp from the Decimal."""
+    return float(d) if d is not None else 0.0
+
+
+def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str) -> str:
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb = xlsxwriter.Workbook(str(out_path), {"default_date_format": "yyyy-mm-dd"})
+    wb.set_calc_mode("auto")   # recalc formulas when opened
+
+    naira = wb.add_format({"num_format": "[$₦-409]#,##0.00"})
+    bold = wb.add_format({"bold": True})
+    title = wb.add_format({"bold": True, "font_size": 14})
+    head = wb.add_format({"bold": True, "bg_color": "#DDEBF7", "border": 1})
+    risk_hi = wb.add_format({"bg_color": "#FFC7CE"})
+
+    bank_by = {l.row_index: l for l in bundle.statement_lines}
+    cb_by = {r.row_index: r for r in cb_rows}
+
+    # Create sheets up front so they appear in this order (Summary leftmost).
+    s = wb.add_worksheet("Summary")
+    ws = wb.add_worksheet("Exceptions")
+    wm = wb.add_worksheet("Matches")
+    wu = wb.add_worksheet("Unmatched")
+
+    # ---------- Exceptions sheet ----
+    cols = ["Risk", "Kind", "Reason", "Detail", "Attribution", "Period"]
+    ws.write_row(0, 0, cols, head)
+    for i, e in enumerate(exceptions, start=1):
+        fmt = risk_hi if e.risk_score >= 80 else None
+        ws.write_number(i, 0, e.risk_score, fmt)
+        ws.write(i, 1, e.kind)
+        ws.write(i, 2, e.reason_code)
+        ws.write(i, 3, e.detail)
+        ws.write(i, 4, e.attribution)
+        ws.write(i, 5, e.period or "")
+    ws.set_column(0, 0, 6)
+    ws.set_column(1, 1, 18)
+    ws.set_column(2, 2, 38)
+    ws.set_column(3, 3, 70)
+    ws.autofilter(0, 0, max(len(exceptions), 1), len(cols) - 1)
+    ws.freeze_panes(1, 0)
+    n_exc = len(exceptions)
+
+    # ---------- Matches sheet ----
+    mcols = ["Method", "Cardinality", "Amount", "Bank lines", "Cashbook rows", "Detail"]
+    wm.write_row(0, 0, mcols, head)
+    for i, m in enumerate(result.matches, start=1):
+        wm.write(i, 0, m.method)
+        wm.write(i, 1, m.cardinality)
+        wm.write_number(i, 2, _f(m.amount), naira)
+        wm.write(i, 3, ", ".join(map(str, m.bank_indexes)))
+        wm.write(i, 4, ", ".join(map(str, m.cashbook_row_indexes)))
+        # human-readable: the narration(s) involved
+        bnarr = "; ".join(bank_by[b].narration[:30] for b in m.bank_indexes if b in bank_by)
+        wm.write(i, 5, bnarr)
+    wm.set_column(2, 2, 16)
+    wm.set_column(5, 5, 50)
+    wm.freeze_panes(1, 0)
+    n_match = len(result.matches)
+
+    # ---------- Unmatched sheet ----
+    wu.write_row(0, 0, ["Side", "Date", "Amount", "Narration / Description"], head)
+    r = 1
+    for i in result.unmatched_bank:
+        ln = bank_by.get(i)
+        if ln:
+            wu.write(r, 0, "BANK")
+            wu.write(r, 1, ln.date.isoformat())
+            wu.write_number(r, 2, _f(ln.amount), naira)
+            wu.write(r, 3, ln.narration[:60])
+            r += 1
+    for i in result.unmatched_cashbook:
+        row = cb_by.get(i)
+        if row:
+            wu.write(r, 0, "CASHBOOK")
+            wu.write(r, 1, row.date.isoformat() if row.date else "")
+            wu.write_number(r, 2, _f(row.total), naira)
+            wu.write(r, 3, row.description[:60])
+            r += 1
+    wu.set_column(2, 2, 16)
+    wu.set_column(3, 3, 60)
+    wu.freeze_panes(1, 0)
+
+    # ---------- Summary sheet (LIVE formulas) ----
+    s.write(0, 0, "OYO RECON — RECONCILIATION SUMMARY", title)
+    s.write(2, 0, "Bank statement", bold)
+    s.write(3, 0, "Opening balance")
+    s.write_number(3, 1, _f(bundle.statement_header.get("opening")), naira)
+    s.write(4, 0, "Closing balance")
+    s.write_number(4, 1, _f(bundle.statement_header.get("closing")), naira)
+    s.write(5, 0, "Statement lines")
+    s.write_number(5, 1, len(bundle.statement_lines))
+
+    s.write(7, 0, "Matching", bold)
+    s.write(8, 0, "Matches")
+    s.write_number(8, 1, n_match)
+    s.write(9, 0, "Matched value (live SUM)")
+    s.write_formula(9, 1, "=SUM(Matches!C2:C100000)", naira)
+    s.write(10, 0, "Unmatched bank lines")
+    s.write_number(10, 1, len(result.unmatched_bank))
+    s.write(11, 0, "Unmatched cashbook rows")
+    s.write_number(11, 1, len(result.unmatched_cashbook))
+
+    s.write(13, 0, "Exceptions by kind (live COUNTIF)", bold)
+    kinds = ["DUPLICATE", "ANOMALY", "STALE_OUTSTANDING", "UNMATCHED",
+             "MISSING", "VELOCITY", "BENFORD"]
+    row = 14
+    for k in kinds:
+        s.write(row, 0, k)
+        s.write_formula(row, 1, f'=COUNTIF(Exceptions!B2:B100000,"{k}")')
+        row += 1
+    s.write(row + 1, 0, "Total exceptions", bold)
+    s.write_formula(row + 1, 1, f"=COUNTA(Exceptions!A2:A{n_exc + 1})", bold)
+    s.write(row + 2, 0, "High risk (>=80) (live COUNTIF)")
+    s.write_formula(row + 2, 1, '=COUNTIF(Exceptions!A2:A100000,">=80")')
+    s.set_column(0, 0, 34)
+    s.set_column(1, 1, 18)
+
+    wb.close()
+    return str(out_path)
+
+
+def default_output_path() -> Path:
+    return settings.output_dir / "oyo_reconciliation.xlsx"

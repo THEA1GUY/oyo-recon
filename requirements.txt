@@ -1,0 +1,13 @@
+# OYO Recon — dependencies (Python 3.11)
+# Foundation (parsing + math) — used now:
+pdfplumber==0.11.4        # read bank statement PDFs (digital, no OCR needed)
+openpyxl==3.1.5           # read cashbook + adhoc .xlsx files
+XlsxWriter==3.2.0         # write the auditable Excel output (live formulas)
+rapidfuzz==3.10.1         # PLANNED (not yet imported): Tier-2 fuzzy narration matching
+
+# AI layer (OpenAI) — narration + grounded discrepancy discovery:
+openai>=1.58,<3           # >=1.58 needed for httpx 0.28 compatibility
+python-dotenv==1.0.1      # load the OpenAI key from .env (never hard-code it)
+
+# Tests:
+pytest==8.3.3
