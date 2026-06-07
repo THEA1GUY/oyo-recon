@@ -7,6 +7,7 @@ if rows are edited. Sheets:
   * Exceptions — the prioritized review worklist (highest risk first)
   * Matches    — every reconciled pair, with cardinality
   * Unmatched  — what didn't reconcile, both sides
+  * Salary     — batch (payroll) tie-out proof + the named unpaid worklist
 """
 from __future__ import annotations
 
@@ -22,7 +23,8 @@ def _f(d) -> float:
     return float(d) if d is not None else 0.0
 
 
-def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str) -> str:
+def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
+                 salary=None) -> str:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(out_path), {"default_date_format": "yyyy-mm-dd"})
@@ -42,6 +44,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str) -> s
     ws = wb.add_worksheet("Exceptions")
     wm = wb.add_worksheet("Matches")
     wu = wb.add_worksheet("Unmatched")
+    wsal = wb.add_worksheet("Salary") if salary else None
 
     # ---------- Exceptions sheet ----
     cols = ["Risk", "Kind", "Reason", "Detail", "Attribution", "Period"]
@@ -101,6 +104,62 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str) -> s
     wu.set_column(2, 2, 16)
     wu.set_column(3, 3, 60)
     wu.freeze_panes(1, 0)
+
+    # ---------- Salary sheet (batch tie-out proof + unpaid worklist) ----
+    if wsal is not None:
+        title_f = wb.add_format({"bold": True, "font_size": 12})
+        tie_ok = wb.add_format({"bg_color": "#C6EFCE"})    # green = ties to a transfer
+        r = 0
+        wsal.write(r, 0, "SALARY BATCH RECONCILIATION (payroll vs bank)", title_f)
+        r += 1
+        wsal.write(r, 0, "Each staff entry matched to a bank transfer by exact "
+                         "amount + name. paid + unpaid always equals the total.")
+        r += 2
+        opt_cols = ["Period", "Source", "Support total", "Bulk transfer",
+                    "Off by", "Mechanism", "Staff", "Matched", "Unpaid", "Ties out"]
+        wsal.write_row(r, 0, opt_cols, head)
+        r += 1
+        unpaid_blocks = []   # (period, source, [(name, amount)]) to list below
+        for sec in salary:
+            for o in sec["options"]:
+                ties = o["ties_out"]
+                fmt = tie_ok if (o["bulk_off_by"] is not None
+                                 and o["bulk_off_by"] < 1) else None
+                wsal.write(r, 0, sec["period"])
+                wsal.write(r, 1, o["source"])
+                wsal.write_number(r, 2, _f(o["support_total"]), naira)
+                wsal.write_number(r, 3, _f(o["bulk_amount"]), naira) \
+                    if o["bulk_amount"] is not None else wsal.write(r, 3, "—")
+                wsal.write_number(r, 4, _f(o["bulk_off_by"]), naira) \
+                    if o["bulk_off_by"] is not None else wsal.write(r, 4, "—")
+                wsal.write(r, 5, o["mechanism"], fmt)
+                wsal.write_number(r, 6, o["staff_total"])
+                wsal.write_number(r, 7, o["matched_n"])
+                wsal.write_number(r, 8, o["failed_n"])
+                wsal.write(r, 9, "YES" if ties else "NO")
+                r += 1
+                if o["failures"]:
+                    unpaid_blocks.append((sec["period"], o["source"], o["failures"]))
+        # the question(s) the human still owns
+        r += 1
+        for sec in salary:
+            wsal.write(r, 0, f"? {sec['period']}: {sec['question']}", bold)
+            r += 1
+        # named unpaid worklist(s)
+        for per, src, fails in unpaid_blocks:
+            r += 1
+            wsal.write(r, 0, f"UNPAID / NOT FOUND — {per} [{src}] "
+                             f"({len(fails)} staff)", bold)
+            r += 1
+            wsal.write_row(r, 0, ["Staff name", "Amount"], head)
+            r += 1
+            for name, amt in fails:
+                wsal.write(r, 0, name)
+                wsal.write_number(r, 1, _f(amt), naira)
+                r += 1
+        wsal.set_column(0, 0, 32)
+        wsal.set_column(1, 1, 18)
+        wsal.set_column(2, 5, 18)
 
     # ---------- Summary sheet (LIVE formulas) ----
     s.write(0, 0, "OYO RECON — RECONCILIATION SUMMARY", title)

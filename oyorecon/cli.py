@@ -95,12 +95,23 @@ def cmd_reconcile() -> None:
     storage.save_matches(conn, run_id, result.matches)
     storage.save_exceptions(conn, run_id, exceptions)
 
+    from .batch import salary_section
+    salary = salary_section(bundle)
+
     from .report import write_report, default_output_path
-    report_path = write_report(bundle, result, exceptions, rows, default_output_path())
+    report_path = write_report(bundle, result, exceptions, rows,
+                               default_output_path(), salary=salary)
 
     print(f"run #{run_id} | partition holds: "
           f"{check_partition(result, bundle.statement_lines, rows)}")
     print(f"matches: {len(result.matches)} | exceptions: {len(exceptions)}")
+    if salary:
+        for sec in salary:
+            best = min((o["bulk_off_by"] for o in sec["options"]
+                        if o["bulk_off_by"] is not None), default=None)
+            tie = f"ties to a bulk transfer (off ₦{best})" if best is not None \
+                else "no bulk transfer match"
+            print(f"salary {sec['period']}: {len(sec['options'])} source(s), {tie}")
     print(f"report: {report_path}")
     print("\nTOP 10 TO REVIEW:")
     for e in exceptions[:10]:

@@ -39,3 +39,37 @@ def test_report_written_with_sheets_and_formulas(tmp_path):
         blob = b"".join(z.read(n) for n in names if n.endswith(".xml"))
     assert b"COUNTIF" in blob
     assert b"SUM(Matches" in blob
+
+
+def test_salary_sheet_stamped_with_tieout_and_unpaid(tmp_path):
+    cb_rows = [CashbookRow(0, date(2025, 1, 10), "Publication", Decimal("-557280.00"))]
+    result = MatchResult(matches=[], unmatched_bank=[], unmatched_cashbook=[])
+    salary = [{
+        "period": "2025-01",
+        "question": "Which figure is authoritative for January?",
+        "options": [{
+            "source": "TO_BANK/Sheet2",
+            "support_total": Decimal("13743926.48"),
+            "bulk_amount": Decimal("-13743926.49"),
+            "bulk_off_by": Decimal("0.01"),
+            "ties_out": True,
+            "matched_n": 410,
+            "failed_n": 2,
+            "staff_total": 412,
+            "mechanism": "BULK (one transfer = whole batch)",
+            "failures": [("OKOLOCHA CHIAMAKA", Decimal("29486.67")),
+                         ("BELLO MUSA", Decimal("27500.50"))],
+        }],
+    }]
+    out = tmp_path / "rs.xlsx"
+    path = write_report(_Bundle(), result, [], cb_rows, out, salary=salary)
+    assert out.exists()
+    with ZipFile(path) as z:
+        # the Salary worksheet must exist (workbook.xml lists sheet names)
+        wbxml = z.read("xl/workbook.xml")
+        blob = b"".join(z.read(n) for n in z.namelist()
+                        if n.endswith(".xml"))
+    assert b"Salary" in wbxml
+    # the tie-out proof number and an unpaid staff name must be present
+    assert b"13743926" in blob
+    assert b"OKOLOCHA CHIAMAKA" in blob

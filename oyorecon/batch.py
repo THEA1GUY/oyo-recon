@@ -150,3 +150,52 @@ def try_options(
                      "transfers?"),
     }
     return evidence
+
+
+def salary_section(bundle) -> list[dict]:
+    """Full salary batch results for the FINAL report (not just the dry-run).
+
+    For each adhoc month and each candidate source, returns the tie-out proof
+    (does the total match a single bulk transfer, and by how much) plus the
+    named worklist of staff whose transfer wasn't found ("these weren't paid").
+    Code does every total; matched + failed == support total by construction.
+    """
+    from .parsers.adhoc import AdhocTable  # noqa: F401 (type clarity)
+
+    # group adhoc tables by their month (filename-derived)
+    from .facts import _adhoc_period
+    periods: dict[str, list] = defaultdict(list)
+    for t in bundle.adhoc_tables:
+        per = _adhoc_period(t.file)
+        if per:
+            periods[per].append(t)
+
+    out = []
+    for per in sorted(periods):
+        window = _bank_window(bundle.statement_lines, per,
+                              settings.match.outstanding_window_days)
+        options = []
+        for t in periods[per]:
+            res = reconcile_batch(f"{t.shape}/{t.sheet}", t.entries, window)
+            bulk = find_bulk_payment(res.support_total, window)
+            options.append({
+                "source": res.source,
+                "support_total": res.support_total,
+                "bulk_amount": (Decimal(bulk[0]["amount"]) if bulk else None),
+                "bulk_off_by": (Decimal(bulk[0]["off_by"]) if bulk else None),
+                "ties_out": res.ties_out,
+                "matched_n": len(res.matched),
+                "failed_n": len(res.failures),
+                "staff_total": len(t.entries),
+                "mechanism": ("BULK (one transfer = whole batch)" if bulk
+                              else "individual / unclear"),
+                "failures": [(e.name, abs(e.amount)) for e in res.failures],
+            })
+        out.append({
+            "period": per,
+            "options": options,
+            "question": ("Which figure is authoritative for this month's salary, "
+                         "and should unmatched staff be treated as "
+                         "failed/returned transfers?"),
+        })
+    return out
