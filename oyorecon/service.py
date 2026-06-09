@@ -62,6 +62,7 @@ def run_reconcile() -> dict:
     from .batch import salary_section
     from .matching import cashbook_rows, reconcile, check_partition
     from .report import write_report, default_output_path
+    from .tieout import build_tieout
 
     conn = storage.connect()
     row = storage.latest_plan(conn)
@@ -84,16 +85,17 @@ def run_reconcile() -> dict:
     storage.save_exceptions(conn, run_id, exceptions)
 
     salary = salary_section(bundle)
+    tie = build_tieout(bundle)
     report_path = write_report(bundle, result, exceptions, rows,
-                               default_output_path(), salary=salary)
+                               default_output_path(), salary=salary, tieout=tie)
 
     salary_lines = []
     for sec in salary:
         best = min((o["bulk_off_by"] for o in sec["options"]
                     if o["bulk_off_by"] is not None), default=None)
-        tie = (f"ties to a bulk transfer (off ₦{best})" if best is not None
-               else "no bulk transfer match")
-        salary_lines.append(f"{sec['period']}: {len(sec['options'])} source(s), {tie}")
+        note = (f"ties to a bulk transfer (off ₦{best})" if best is not None
+                else "no bulk transfer match")
+        salary_lines.append(f"{sec['period']}: {len(sec['options'])} source(s), {note}")
 
     return {
         "ok": True,
@@ -103,6 +105,17 @@ def run_reconcile() -> dict:
         "exceptions": len(exceptions),
         "salary_lines": salary_lines,
         "report_path": str(report_path),
+        "tieout": {
+            "opening_difference": str(tie.opening_difference),
+            "closing_difference": str(tie.closing_difference),
+            "total_difference": str(tie.total_difference),
+            "consistent": tie.consistent,
+            "months_to_review": tie.months_to_review,
+            "months": [{"period": m.period, "bank_net": str(m.bank_net),
+                        "books_net": str(m.cashbook_net),
+                        "difference": str(m.difference), "status": m.status}
+                       for m in tie.months],
+        },
         "top": [{"risk": e.risk_score, "kind": e.kind, "detail": e.detail[:90]}
                 for e in exceptions[:10]],
     }

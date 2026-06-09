@@ -74,6 +74,23 @@ def cmd_reconcile() -> None:
 
     print(f"run #{out['run_id']} | partition holds: {out['partition_holds']}")
     print(f"matches: {out['matches']} | exceptions: {out['exceptions']}")
+
+    t = out.get("tieout")
+    if t:
+        print("\nRECONCILIATION STATEMENT (books vs bank):")
+        print(f"  opening gap: ₦{t['opening_difference']}  ->  "
+              f"closing gap: ₦{t['closing_difference']}")
+        print(f"  every naira of the gap accounted for (math consistent): "
+              f"{t['consistent']}")
+        print(f"  months that tie vs need review: "
+              f"{sum(1 for m in t['months'] if m['status'] == 'TIES')} tie / "
+              f"{t['months_to_review']} review")
+        for m in t["months"]:
+            flag = "OK " if m["status"] == "TIES" else (
+                "   " if m["status"] in ("NO_BANK", "NO_CASHBOOK") else ">> ")
+            print(f"    {flag}{m['period']}  books {m['books_net']:>16}  "
+                  f"bank {m['bank_net']:>16}  gap {m['difference']:>15}  {m['status']}")
+
     for line in out["salary_lines"]:
         print(f"salary {line}")
     print(f"report: {out['report_path']}")

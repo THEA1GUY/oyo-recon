@@ -3,6 +3,7 @@
 Uses LIVE Excel formulas (SUM / COUNTIF), not hard-coded totals, so an auditor
 can click any number and see how it was derived, and recalculation stays honest
 if rows are edited. Sheets:
+  * Reconciliation — the books-vs-bank tie-out statement (the headline)
   * Summary    — headline figures + exception counts (formula-driven)
   * Exceptions — the prioritized review worklist (highest risk first)
   * Matches    — every reconciled pair, with cardinality
@@ -24,7 +25,7 @@ def _f(d) -> float:
 
 
 def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
-                 salary=None) -> str:
+                 salary=None, tieout=None) -> str:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(out_path), {"default_date_format": "yyyy-mm-dd"})
@@ -39,7 +40,9 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     bank_by = {l.row_index: l for l in bundle.statement_lines}
     cb_by = {r.row_index: r for r in cb_rows}
 
-    # Create sheets up front so they appear in this order (Summary leftmost).
+    # Create sheets up front so they appear in this order. The Reconciliation
+    # statement is the headline, so it's leftmost (opens first).
+    wrec = wb.add_worksheet("Reconciliation") if tieout else None
     s = wb.add_worksheet("Summary")
     ws = wb.add_worksheet("Exceptions")
     wm = wb.add_worksheet("Matches")
@@ -160,6 +163,56 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wsal.set_column(0, 0, 32)
         wsal.set_column(1, 1, 18)
         wsal.set_column(2, 5, 18)
+
+    # ---------- Reconciliation sheet (the books-vs-bank tie-out statement) ----
+    if wrec is not None:
+        good = wb.add_format({"bg_color": "#C6EFCE"})      # green = ties
+        warn = wb.add_format({"bg_color": "#FFEB9C"})      # amber = review
+        wrec.write(0, 0, "OYO RECON — RECONCILIATION STATEMENT (books vs bank)", title)
+        wrec.write(1, 0, "Where the cashbook (books) and the bank statement agree, "
+                         "and where they differ — every naira of the gap localised "
+                         "to a month.")
+        # opening / closing positions
+        wrec.write_row(3, 0, ["", "Bank", "Books (cashbook)", "Difference"], head)
+        wrec.write(4, 0, "Opening balance", bold)
+        wrec.write_number(4, 1, _f(tieout.bank_opening), naira)
+        wrec.write_number(4, 2, _f(tieout.cashbook_opening), naira)
+        wrec.write_number(4, 3, _f(tieout.opening_difference), naira)
+        wrec.write(5, 0, "Closing balance", bold)
+        wrec.write_number(5, 1, _f(tieout.bank_closing), naira)
+        wrec.write_number(5, 2, _f(tieout.cashbook_closing), naira)
+        wrec.write_number(5, 3, _f(tieout.closing_difference), naira)
+        # monthly movement table
+        mcols2 = ["Month", "Bank net", "Books net", "Difference",
+                  "Running gap", "Status"]
+        hr = 7
+        wrec.write_row(hr, 0, mcols2, head)
+        for i, m in enumerate(tieout.months, start=hr + 1):
+            fmt = good if m.status == "TIES" else (warn if m.status == "REVIEW" else None)
+            wrec.write(i, 0, m.period)
+            wrec.write_number(i, 1, _f(m.bank_net), naira)
+            wrec.write_number(i, 2, _f(m.cashbook_net), naira)
+            wrec.write_number(i, 3, _f(m.difference), naira)
+            wrec.write_number(i, 4, _f(m.cumulative_difference), naira)
+            wrec.write(i, 5, m.status, fmt)
+        tr = hr + 1 + len(tieout.months) + 1
+        wrec.write(tr, 0, "TOTAL movement", bold)
+        wrec.write_formula(tr, 1, f"=SUM(B{hr + 2}:B{tr})", naira)
+        wrec.write_formula(tr, 2, f"=SUM(C{hr + 2}:C{tr})", naira)
+        wrec.write_formula(tr, 3, f"=SUM(D{hr + 2}:D{tr})", naira)
+        wrec.write(tr + 2, 0, "PROOF: opening gap + all monthly movements "
+                              "= closing gap", bold)
+        wrec.write(tr + 3, 0, "Arithmetic consistent (no naira lost)")
+        wrec.write(tr + 3, 1, "YES" if tieout.consistent else "NO",
+                   good if tieout.consistent else risk_hi)
+        wrec.write(tr + 4, 0, "Months needing review")
+        wrec.write_number(tr + 4, 1, tieout.months_to_review)
+        wrec.write(tr + 6, 0, "Note: 'REVIEW' does NOT mean an error — books and "
+                              "bank legitimately differ by timing, and the cashbook "
+                              "may track only part of the account. Each gap is for a "
+                              "human to explain.")
+        wrec.set_column(0, 0, 22)
+        wrec.set_column(1, 4, 18)
 
     # ---------- Summary sheet (LIVE formulas) ----
     s.write(0, 0, "OYO RECON — RECONCILIATION SUMMARY", title)
