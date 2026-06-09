@@ -15,9 +15,9 @@ def _client():
 
 def test_home_renders(monkeypatch):
     monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "STATEMENT.pdf", "statement_lines": 2608,
-        "cashbook_entries": 120, "adhoc_files": ["ADHOC JANUARY WAGES.xlsx"],
-        "adhoc_tables": 2, "unknown_files": []})
+        "statement_file": "STATEMENT.pdf", "statement_present": True,
+        "cashbook_present": True, "cashbook_file": "CASHBOOK.xlsx",
+        "adhoc_files": ["ADHOC JANUARY WAGES.xlsx"], "unknown_files": []})
     monkeypatch.setattr(service, "plan_status",
                         lambda: {"exists": False, "approved": False, "plan_id": None})
     r = _client().get("/")
@@ -31,8 +31,9 @@ def test_reconcile_refused_without_approval(monkeypatch):
     monkeypatch.setattr(service, "run_reconcile",
                         lambda: {"ok": False, "error": "No approved plan."})
     monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_lines": 10, "cashbook_entries": 0,
-        "adhoc_files": [], "adhoc_tables": 0, "unknown_files": []})
+        "statement_file": "S.pdf", "statement_present": True,
+        "cashbook_present": True, "cashbook_file": "C.xlsx",
+        "adhoc_files": [], "unknown_files": []})
     monkeypatch.setattr(service, "plan_status",
                         lambda: {"exists": True, "approved": False, "plan_id": 1})
     c = _client()
@@ -53,8 +54,9 @@ def test_plan_then_approve_flow(monkeypatch):
         return {"plan_id": 7, "approved": True}
     monkeypatch.setattr(service, "approve_plan", _approve)
     monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_lines": 10, "cashbook_entries": 0,
-        "adhoc_files": [], "adhoc_tables": 0, "unknown_files": []})
+        "statement_file": "S.pdf", "statement_present": True,
+        "cashbook_present": True, "cashbook_file": "C.xlsx",
+        "adhoc_files": [], "unknown_files": []})
     monkeypatch.setattr(service, "plan_status",
                         lambda: {"exists": True, "approved": state["approved"],
                                  "plan_id": 7})

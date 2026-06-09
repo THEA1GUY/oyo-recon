@@ -1,19 +1,22 @@
-"""A small local web screen over the reconciliation workflow.
+"""A friendly local web screen over the reconciliation workflow.
 
-One page, four steps, in order:
-    1. Upload   — drop the bank statement (PDF), cashbook (xlsx), support files
-    2. Plan     — build the draft plan (AI finds discrepancies, code verifies)
-    3. Approve  — a human reads the plan and clicks Approve (the HITL gate)
-    4. Reconcile — runs only after approval; produces the Excel + a summary
+One page, four steps, in plain language for someone who is NOT a programmer or
+an accountant:
+    1. Add files   — the bank statement (PDF), the books/cashbook (xlsx), support
+    2. Build plan  — the AI looks for problems; the code checks every number
+    3. Approve     — you read it and click Approve (nothing runs until you do)
+    4. Reconcile   — compares books vs bank, shows the result, makes the Excel
 
 Runs entirely on your machine (http://127.0.0.1:8000). Nothing is uploaded to
-the internet. The browser is just a friendlier front for `oyorecon.service`.
+the internet. The browser is just a friendlier face for `oyorecon.service`.
 
 Start it with:  python -m oyorecon.web
 """
 from __future__ import annotations
 
 import html
+import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile
@@ -32,6 +35,70 @@ def _esc(x) -> str:
     return html.escape(str(x))
 
 
+def _naira(s) -> str:
+    """'30590523.20' -> '₦30,590,523.20' (handles negatives)."""
+    try:
+        d = Decimal(str(s))
+    except (InvalidOperation, ValueError, TypeError):
+        return _esc(s)
+    sign = "−" if d < 0 else ""
+    return f"{sign}₦{abs(d):,.2f}"
+
+
+# status -> (badge colour, plain-English meaning)
+_STATUS = {
+    "TIES": ("#1a7f37", "Books and bank match this month"),
+    "REVIEW": ("#9a6700", "Books and bank differ — needs a human to explain"),
+    "NO_BANK": ("#57606a", "No bank data this month"),
+    "NO_CASHBOOK": ("#57606a", "No books data this month"),
+}
+
+
+def _tieout_html(t: dict) -> str:
+    """The headline: books vs bank, the gap, and the month-by-month table."""
+    if not t:
+        return ""
+    rows = ""
+    for m in t["months"]:
+        colour, _meaning = _STATUS.get(m["status"], ("#57606a", ""))
+        badge = (f"<span class='pill' style='background:{colour}'>"
+                 f"{_esc(m['status'])}</span>")
+        gap = m["difference"]
+        gap_cls = "pos" if Decimal(gap) > 0 else ("neg" if Decimal(gap) < 0 else "")
+        rows += (f"<tr><td>{_esc(m['period'])}</td>"
+                 f"<td class='num'>{_naira(m['books_net'])}</td>"
+                 f"<td class='num'>{_naira(m['bank_net'])}</td>"
+                 f"<td class='num {gap_cls}'>{_naira(gap)}</td>"
+                 f"<td>{badge}</td></tr>")
+    consistent = t["consistent"]
+    proof = (f"<span class='ok'>✓ Every naira of the gap is accounted for</span>"
+             if consistent else
+             "<span class='bad'>✗ The gap does not add up — investigate</span>")
+    n_tie = sum(1 for m in t["months"] if m["status"] == "TIES")
+    n_review = t["months_to_review"]
+    return f"""
+      <div class="verdict">
+        <div class="big">
+          <div>The books say the account moved differently from the bank by</div>
+          <div class="bignum">{_naira(t['closing_difference'])}</div>
+          <div class="muted">(difference between the books and the bank at year-end)</div>
+        </div>
+        <div class="proofline">{proof} &nbsp;·&nbsp;
+           <b>{n_tie}</b> month(s) match, <b>{n_review}</b> need review</div>
+      </div>
+      <p class="explain">Below: for each month, how much money moved according to
+         the <b>books</b> (your cashbook) versus the <b>bank</b> (the statement),
+         and the <b>gap</b> between them. A gap doesn't always mean a mistake — it
+         can be timing (recorded one month, cleared the next), or the cashbook
+         only covering part of the account. Anything amber is for a person to
+         look at and explain.</p>
+      <table class="grid">
+        <tr><th>Month</th><th>Books moved</th><th>Bank moved</th>
+            <th>Gap</th><th>Status</th></tr>
+        {rows}
+      </table>"""
+
+
 def _page() -> str:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -44,106 +111,163 @@ def _page() -> str:
     report = settings.output_dir / "oyo_reconciliation.xlsx"
     report_ready = report.exists()
 
-    # ---- inputs summary ----
+    # ---- inputs summary (filenames only — no parsing here, must stay instant) ----
     if inputs:
-        adhoc = "".join(f"<li>{_esc(Path(f).name)}</li>" for f in inputs["adhoc_files"])
-        unknown = ("<p class='warn'>Unrecognised files: "
+        adhoc = "".join(f"<li>{_esc(Path(f).name)}</li>"
+                        for f in inputs["adhoc_files"]) or "<li><i>none yet</i></li>"
+        unknown = ("<p class='warn'>Files I didn't recognise (ignored): "
                    + ", ".join(_esc(Path(f).name) for f in inputs["unknown_files"])
                    + "</p>") if inputs["unknown_files"] else ""
+        stmt = (_esc(Path(inputs['statement_file']).name)
+                if inputs.get('statement_file') else "<i>none yet — add the PDF</i>")
+        cb = (_esc(Path(inputs['cashbook_file']).name)
+              if inputs.get('cashbook_file') else "<i>none yet — add the .xlsx</i>")
         inputs_html = f"""
-          <ul>
-            <li><b>Bank statement:</b> {_esc(Path(inputs['statement_file']).name)
-                if inputs['statement_file'] else '<i>none yet</i>'}
-                ({inputs['statement_lines']} lines)</li>
-            <li><b>Cashbook:</b> {inputs['cashbook_entries']} entries</li>
-            <li><b>Support files:</b> {inputs['adhoc_tables']} tables<ul>{adhoc}</ul></li>
+          <ul class="filelist">
+            <li>🏦 <b>Bank statement:</b> {stmt}</li>
+            <li>📒 <b>Books / cashbook:</b> {cb}</li>
+            <li>📑 <b>Support files</b> ({len(inputs['adhoc_files'])}):
+                <ul>{adhoc}</ul></li>
           </ul>{unknown}"""
     else:
-        inputs_html = "<p><i>No inputs read yet — upload files below.</i></p>"
+        inputs_html = "<p><i>No files read yet — add them below.</i></p>"
 
-    # ---- step states (gate the buttons so the order is obvious) ----
-    have_inputs = bool(inputs and inputs["statement_lines"])
+    # ---- step gating (so the order is obvious and you can't skip) ----
+    have_inputs = bool(inputs and inputs.get("statement_present")
+                       and inputs.get("cashbook_present"))
     plan_btn = "" if have_inputs else "disabled"
     approve_btn = "" if status["exists"] and not status["approved"] else "disabled"
     recon_btn = "" if status["approved"] else "disabled"
 
-    plan_state = ("not built yet" if not status["exists"]
-                  else ("APPROVED ✓" if status["approved"]
-                        else "built — awaiting your approval"))
+    if not status["exists"]:
+        plan_state, plan_cls = "not built yet", "muted"
+    elif status["approved"]:
+        plan_state, plan_cls = "APPROVED ✓", "ok"
+    else:
+        plan_state, plan_cls = "built — waiting for your approval", "amber"
+
+    def _done(ok):  # little step tick
+        return "✓" if ok else "•"
+    s1, s2, s3, s4 = (_done(have_inputs), _done(status["exists"]),
+                      _done(status["approved"]), _done(report_ready))
 
     flash = (f"<div class='flash'>{_esc(_LAST['flash'])}</div>"
              if _LAST["flash"] else "")
     _LAST["flash"] = None
 
-    plan_block = (f"<h3>Draft plan (read this, then approve)</h3>"
-                  f"<pre>{_esc(_LAST['plan_text'])}</pre>"
+    plan_block = (f"<details open><summary>Read the draft plan</summary>"
+                  f"<pre>{_esc(_LAST['plan_text'])}</pre></details>"
                   if _LAST["plan_text"] else "")
 
     recon_block = ""
     if _LAST["reconcile"]:
         r = _LAST["reconcile"]
         if r.get("ok"):
-            sal = "".join(f"<li>{_esc(s)}</li>" for s in r["salary_lines"])
+            tie = _tieout_html(r.get("tieout"))
+            sal = "".join(f"<li>{_esc(s)}</li>" for s in r["salary_lines"]) \
+                or "<li><i>no salary support files matched a month</i></li>"
             top = "".join(
-                f"<tr><td>{e['risk']}</td><td>{_esc(e['kind'])}</td>"
+                f"<tr><td class='num'>{e['risk']}</td><td>{_esc(e['kind'])}</td>"
                 f"<td>{_esc(e['detail'])}</td></tr>" for e in r["top"])
-            dl = ("<p><a class='btn' href='/download'>⬇ Download the Excel report</a></p>"
+            dl = ("<a class='btn big-btn' href='/download'>⬇ Download the full Excel report</a>"
                   if report_ready else "")
             recon_block = f"""
-              <h3>Reconciliation result (run #{r['run_id']})</h3>
-              <ul>
-                <li>Partition holds (every line accounted for): <b>{r['partition_holds']}</b></li>
-                <li>Matches: <b>{r['matches']}</b> &nbsp; Exceptions: <b>{r['exceptions']}</b></li>
-              </ul>
-              <p><b>Salary tie-out:</b></p><ul>{sal}</ul>
-              {dl}
-              <h4>Top things to review</h4>
-              <table><tr><th>Risk</th><th>Kind</th><th>Detail</th></tr>{top}</table>"""
+              <h3>Result (run #{r['run_id']})</h3>
+              {tie}
+              <h4>Salary check</h4>
+              <p class="explain">Did each month's staff payroll match a single
+                 bulk transfer in the bank? (January matched to the kobo; later
+                 months were likely paid in several transfers.)</p>
+              <ul>{sal}</ul>
+              <h4>Top things for a human to review</h4>
+              <p class="explain">The system flagged these (reversals, big
+                 payments not in the books). It does <b>not</b> fix them — a
+                 person checks each.</p>
+              <table class="grid"><tr><th>Risk</th><th>Type</th><th>Detail</th></tr>
+                {top}</table>
+              <p class="downloadrow">{dl}</p>"""
         else:
             recon_block = f"<div class='warn'>{_esc(r['error'])}</div>"
 
-    return f"""<!doctype html><html><head><meta charset="utf-8">
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OYO Recon</title>
 <style>
-  body {{ font-family: system-ui, Arial, sans-serif; max-width: 880px;
-         margin: 24px auto; padding: 0 16px; color: #1a1a1a; }}
-  h1 {{ margin-bottom: 0; }}
-  .sub {{ color: #666; margin-top: 4px; }}
-  .card {{ border: 1px solid #ddd; border-radius: 10px; padding: 16px 20px;
-           margin: 16px 0; }}
-  .step {{ font-size: 13px; color: #fff; background:#2563eb; border-radius: 12px;
-           padding: 2px 10px; }}
-  .btn {{ display:inline-block; background:#2563eb; color:#fff; border:0;
-          padding:10px 16px; border-radius:8px; font-size:15px; cursor:pointer;
-          text-decoration:none; }}
-  .btn[disabled] {{ background:#aaa; cursor:not-allowed; }}
-  pre {{ background:#f6f8fa; padding:12px; border-radius:8px; overflow:auto;
-         max-height:360px; font-size:12px; }}
-  table {{ border-collapse: collapse; width:100%; font-size: 13px; }}
-  td,th {{ border:1px solid #e2e2e2; padding:6px 8px; text-align:left; }}
-  .warn {{ background:#fff4e5; border:1px solid #ffd9a8; padding:10px;
-           border-radius:8px; }}
-  .flash {{ background:#e7f5ff; border:1px solid #a5d8ff; padding:10px;
-            border-radius:8px; margin:10px 0; }}
+  :root {{ --blue:#2563eb; --ink:#1a1a1a; --line:#e3e6ea; --bg:#f4f6f9; }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: system-ui, -apple-system, Segoe UI, Arial, sans-serif;
+         max-width: 920px; margin: 0 auto; padding: 0 16px 64px; color: var(--ink);
+         background: var(--bg); }}
+  header.top {{ background: linear-gradient(120deg,#1e3a8a,#2563eb); color:#fff;
+        margin: 0 -16px 20px; padding: 26px 24px; border-radius: 0 0 16px 16px; }}
+  header.top h1 {{ margin:0; font-size: 26px; }}
+  header.top p {{ margin:6px 0 0; opacity:.92; }}
+  .card {{ background:#fff; border:1px solid var(--line); border-radius:14px;
+           padding: 18px 22px; margin: 16px 0; box-shadow: 0 1px 3px rgba(0,0,0,.04); }}
+  .step {{ display:inline-flex; align-items:center; gap:8px; font-size:13px;
+           color:#fff; background:var(--blue); border-radius:20px;
+           padding:3px 12px; font-weight:600; }}
+  .tick {{ display:inline-block; width:20px; height:20px; border-radius:50%;
+           background:#1a7f37; color:#fff; text-align:center; line-height:20px;
+           font-size:12px; margin-right:6px; }}
+  h2 {{ font-size:18px; margin:10px 0 6px; }}
+  h3 {{ font-size:20px; margin:22px 0 6px; }}
+  h4 {{ font-size:15px; margin:20px 0 4px; color:#374151; }}
+  .btn {{ display:inline-block; background:var(--blue); color:#fff; border:0;
+          padding:11px 18px; border-radius:9px; font-size:15px; cursor:pointer;
+          text-decoration:none; font-weight:600; }}
+  .btn[disabled] {{ background:#b9bfc7; cursor:not-allowed; }}
+  .big-btn {{ font-size:16px; padding:13px 22px; }}
+  .muted {{ color:#6b7280; }} .ok {{ color:#1a7f37; font-weight:700; }}
+  .amber {{ color:#9a6700; font-weight:700; }} .bad {{ color:#b42318; font-weight:700; }}
+  .warn {{ background:#fff4e5; border:1px solid #ffd9a8; padding:12px;
+           border-radius:10px; }}
+  .flash {{ background:#e7f3ff; border:1px solid #b6dbff; padding:12px;
+            border-radius:10px; margin:8px 0; }}
+  .filelist {{ list-style:none; padding-left:0; }} .filelist > li {{ margin:6px 0; }}
+  .filelist ul {{ margin:4px 0; }}
+  pre {{ background:#0d1117; color:#d1d9e0; padding:14px; border-radius:10px;
+         overflow:auto; max-height:380px; font-size:12px; line-height:1.45; }}
+  details summary {{ cursor:pointer; font-weight:600; color:var(--blue); margin:8px 0; }}
+  .explain {{ color:#4b5563; font-size:14px; background:#f8fafc;
+              border-left:3px solid var(--blue); padding:8px 12px; border-radius:6px; }}
+  table.grid {{ border-collapse:collapse; width:100%; font-size:14px; margin-top:8px; }}
+  table.grid th {{ background:#eef2f7; text-align:left; }}
+  table.grid td, table.grid th {{ border:1px solid var(--line); padding:7px 10px; }}
+  td.num {{ text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }}
+  td.pos {{ color:#1a7f37; }} td.neg {{ color:#b42318; }}
+  .pill {{ color:#fff; border-radius:20px; padding:2px 10px; font-size:12px;
+           font-weight:600; }}
+  .verdict {{ background:#f0f7ff; border:1px solid #cfe3ff; border-radius:12px;
+              padding:18px 20px; text-align:center; }}
+  .verdict .bignum {{ font-size:34px; font-weight:800; color:#1e3a8a; margin:4px 0; }}
+  .proofline {{ margin-top:10px; font-size:14px; }}
+  .downloadrow {{ margin-top:18px; }}
 </style></head><body>
-<h1>OYO Recon</h1>
-<p class="sub">Bank reconciliation — runs on your computer only. Files never leave this machine.</p>
+<header class="top">
+  <h1>OYO Recon</h1>
+  <p>Checks your office books against the bank statement. Runs only on this
+     computer — your files never go online.</p>
+</header>
 {flash}
 
 <div class="card">
-  <span class="step">Step 1</span> <b>Files in the data folder</b>
+  <span class="step"><span class="tick">{s1}</span> Step 1</span>
+  <h2>Add your files</h2>
   {inputs_html}
   <form action="/upload" method="post" enctype="multipart/form-data">
-    <p>Add files (statement PDF, cashbook .xlsx, support .xlsx — pick several):</p>
+    <p class="muted">Pick the bank statement (PDF), the cashbook (.xlsx), and any
+       support files. You can select several at once.</p>
     <input type="file" name="files" multiple>
-    <button class="btn" type="submit">Upload</button>
+    <button class="btn" type="submit">Upload files</button>
   </form>
 </div>
 
 <div class="card">
-  <span class="step">Step 2</span> <b>Build the plan</b>
-  <p>The AI looks for discrepancies; the code verifies every number. Plan status:
-     <b>{plan_state}</b>.</p>
+  <span class="step"><span class="tick">{s2}</span> Step 2</span>
+  <h2>Build the plan</h2>
+  <p>The AI looks for problems in the data; the code then checks every number it
+     reports. Status: <span class="{plan_cls}">{plan_state}</span>.</p>
   <form action="/plan" method="post">
     <button class="btn" type="submit" {plan_btn}>Build / rebuild plan</button>
   </form>
@@ -151,18 +275,22 @@ def _page() -> str:
 </div>
 
 <div class="card">
-  <span class="step">Step 3</span> <b>Approve (your decision)</b>
-  <p>Nothing reconciles until you approve. Read the plan above first.</p>
+  <span class="step"><span class="tick">{s3}</span> Step 3</span>
+  <h2>Approve it (your decision)</h2>
+  <p>Nothing is reconciled until you approve. Read the plan above first, then
+     approve to unlock the next step.</p>
   <form action="/approve" method="post">
     <button class="btn" type="submit" {approve_btn}>Approve plan</button>
   </form>
 </div>
 
 <div class="card">
-  <span class="step">Step 4</span> <b>Reconcile</b>
-  <p>Runs the full match + checks and writes the Excel report.</p>
+  <span class="step"><span class="tick">{s4}</span> Step 4</span>
+  <h2>Reconcile</h2>
+  <p>Compares the books against the bank, flags what to review, and builds the
+     Excel report.</p>
   <form action="/reconcile" method="post">
-    <button class="btn" type="submit" {recon_btn}>Run reconciliation</button>
+    <button class="btn big-btn" type="submit" {recon_btn}>Run reconciliation</button>
   </form>
   {recon_block}
 </div>
@@ -193,7 +321,7 @@ def plan():
     try:
         out = service.make_plan(with_ai=True)
         _LAST["plan_text"] = out["text"]
-        _LAST["flash"] = f"Plan #{out['plan_id']} built (not approved yet)."
+        _LAST["flash"] = f"Plan #{out['plan_id']} built. Read it, then approve."
     except Exception as e:  # noqa: BLE001
         _LAST["flash"] = f"Plan failed: {type(e).__name__}: {e}"
     return RedirectResponse("/", status_code=303)
@@ -202,7 +330,7 @@ def plan():
 @app.post("/approve")
 def approve():
     out = service.approve_plan()
-    _LAST["flash"] = (f"Plan #{out['plan_id']} approved."
+    _LAST["flash"] = (f"Plan #{out['plan_id']} approved — you can reconcile now."
                       if out["approved"] else "No plan to approve — build one first.")
     return RedirectResponse("/", status_code=303)
 
@@ -211,7 +339,7 @@ def approve():
 def reconcile():
     out = service.run_reconcile()
     _LAST["reconcile"] = out
-    _LAST["flash"] = ("Reconciliation complete." if out.get("ok")
+    _LAST["flash"] = ("Reconciliation complete — see the result below." if out.get("ok")
                       else "Reconciliation refused.")
     return RedirectResponse("/", status_code=303)
 
@@ -229,7 +357,12 @@ def download():
 
 def main() -> None:
     import uvicorn
-    print("OYO Recon screen → open http://127.0.0.1:8000 in your browser")
+    try:                                  # Windows console is cp1252 by default
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    print("OYO Recon screen -> open http://127.0.0.1:8000 in your browser")
+    print("(leave this window open; press Ctrl+C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
 
 

@@ -16,15 +16,30 @@ from .planning import build_plan, render_plan_text
 
 
 def list_inputs() -> dict:
-    """What's currently sitting in the data folder, grouped by kind."""
-    bundle = ingest(settings.data_dir)
+    """What's sitting in the data folder, grouped by kind — WITHOUT parsing.
+
+    The home screen calls this on every view, so it must be instant: it only
+    looks at filenames (classify is name-based), never opens the workbooks or
+    the 120-page PDF. The real parsing happens in make_plan / run_reconcile.
+    """
+    import glob
+
+    from .pipeline import _is_junk, classify
+
+    files = [f for f in glob.glob(str(settings.data_dir / "*"))
+             if not Path(f).is_dir() and not _is_junk(f)]
+    statement = next((f for f in files if classify(f) == "statement"), None)
+    cashbook = next((f for f in files if classify(f) == "cashbook"), None)
+    adhoc = [f for f in files if classify(f) == "adhoc"]
+    unknown = [f for f in files if classify(f) == "unknown"
+               and Path(f).suffix.lower() in (".xlsx", ".xls", ".pdf", ".csv")]
     return {
-        "statement_file": bundle.statement_file,
-        "statement_lines": len(bundle.statement_lines),
-        "cashbook_entries": len(bundle.cashbook.entries) if bundle.cashbook else 0,
-        "adhoc_files": list(bundle.adhoc_files),
-        "adhoc_tables": len(bundle.adhoc_tables),
-        "unknown_files": list(bundle.unknown_files),
+        "statement_file": statement,
+        "statement_present": statement is not None,
+        "cashbook_present": cashbook is not None,
+        "cashbook_file": cashbook,
+        "adhoc_files": adhoc,
+        "unknown_files": unknown,
     }
 
 
