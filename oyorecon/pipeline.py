@@ -34,16 +34,31 @@ class IngestBundle:
     adhoc_tables: list[AdhocTable] = field(default_factory=list)
     adhoc_files: list[str] = field(default_factory=list)
     unknown_files: list[str] = field(default_factory=list)
+    read_errors: list[dict] = field(default_factory=list)
+
+
+def _is_junk(path: str) -> bool:
+    """Skip files that aren't real inputs: Excel's '~$' lock/temp files (a few
+    hundred bytes, not valid workbooks) and other hidden temp droppings. OYO's
+    folders always contain these whenever a spreadsheet is open."""
+    name = Path(path).name
+    if name.startswith("~$") or name.startswith(".~"):
+        return True
+    return False
 
 
 def classify(path: str) -> str:
-    """Decide what a file is from its name."""
+    """Decide what a file is from its name. Robust to OYO's wandering naming:
+    support files don't always start with 'ADHOC' (e.g. 'FEBRUARY, 2025 TO
+    BANK.xlsx'), so we also treat anything that looks like a payroll/transfer
+    sheet ('to bank', 'wage', 'payroll', 'salary') as adhoc."""
     name = Path(path).name.lower()
     if name.endswith(".pdf"):
         return "statement"
     if "cashbook" in name:
         return "cashbook"
-    if name.startswith("adhoc") or "adhoc" in name:
+    adhoc_markers = ("adhoc", "ad-hoc", "to bank", "wage", "payroll", "salary")
+    if any(m in name for m in adhoc_markers):
         return "adhoc"
     return "unknown"
 
@@ -52,7 +67,7 @@ def ingest(data_dir: Path) -> IngestBundle:
     bundle = IngestBundle()
     files = sorted(glob.glob(str(Path(data_dir) / "*")))
     for f in files:
-        if Path(f).is_dir():
+        if Path(f).is_dir() or _is_junk(f):
             continue
         kind = classify(f)
         if kind == "statement":
@@ -63,7 +78,12 @@ def ingest(data_dir: Path) -> IngestBundle:
             bundle.cashbook_file = f
             bundle.cashbook = parse_cashbook(f)
         elif kind == "adhoc":
-            tables = parse_adhoc(f)
+            try:
+                tables = parse_adhoc(f)
+            except Exception as e:  # noqa: BLE001 - a corrupt file must not kill the run
+                bundle.unknown_files.append(f)
+                bundle.read_errors.append({"file": f, "error": f"{type(e).__name__}: {e}"})
+                continue
             bundle.adhoc_tables.extend(tables)
             bundle.adhoc_files.append(f)
         elif Path(f).suffix.lower() in (".xlsx", ".xls", ".pdf", ".csv"):

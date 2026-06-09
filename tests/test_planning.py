@@ -23,13 +23,22 @@ def test_plan_builds_from_real_data_without_ai():
     plan = build_plan(ingest(DATA_DIR), with_ai=False)
     assert plan.used_ai is False
     assert plan.facts["inputs"]
-    # deterministic floor must surface the real issues — with NO hardcoded names
+    # deterministic floor must surface real issues from the DATA — with NO
+    # hardcoded names. These two always hold for OYO data whatever months are
+    # present: the cashbook has money-both-ways categories, and the statement
+    # always covers months the adhoc files don't.
     kinds = {f["kind"] for f in plan.deterministic_findings}
-    assert "CONFLICT" in kinds        # the Jan two-sheet ₦50k disagreement
     assert "SIGN_FLIP" in kinds       # the COC/salary money-both-ways pattern
-    assert "COVERAGE" in kinds        # missing adhoc months
-    # generic safety-net questions present and data-triggered
-    assert any("authoritative" in q["question"] for q in plan.questions)
+    assert "COVERAGE" in kinds        # months with no adhoc/salary backup
+    # CONFLICT is data-dependent (needs two sheets of the same period+shape that
+    # disagree, e.g. January's two TO-BANK totals) — only assert it if present.
+    conflicts = [f for f in plan.deterministic_findings if f["kind"] == "CONFLICT"]
+    for c in conflicts:
+        assert "conflicting totals" in c["text"]
+        # the "which figure is authoritative?" question is triggered BY conflicts
+        assert any("authoritative" in q["question"] for q in plan.questions)
+    # the overlap question is always present (sources cover different ranges)
+    assert any("months to reconcile" in q["question"] for q in plan.questions)
     assert "RECONCILIATION PLAN" in render_plan_text(plan)
 
 

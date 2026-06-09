@@ -27,9 +27,14 @@ def _adhoc_period(filename: str) -> Optional[str]:
     months = {m: f"{i:02d}" for i, m in enumerate(
         ["january", "february", "march", "april", "may", "june", "july",
          "august", "september", "october", "november", "december"], 1)}
+    # common abbreviations OYO uses in filenames (e.g. "ADHOC SEPT 2025 ...")
+    months.update({"sept": "09", "jan": "01", "feb": "02", "aug": "08",
+                   "oct": "10", "nov": "11", "dec": "12"})
     name = Path(filename).name.lower()
     y = re.search(r"(20\d{2})", name)
-    mo = next((num for w, num in months.items() if w in name), None)
+    # longest label first so "september" wins over "sept", "march" over "mar", etc.
+    mo = next((num for w, num in sorted(months.items(), key=lambda kv: -len(kv[0]))
+               if w in name), None)
     return f"{y.group(1)}-{mo}" if (y and mo) else None
 
 

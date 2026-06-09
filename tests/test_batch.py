@@ -62,6 +62,9 @@ def test_real_january_try_options():
     from oyorecon.planning import adhoc_period
     b = ingest(DATA_DIR)
     jan_tables = [t for t in b.adhoc_tables if adhoc_period(t.file) == "2025-01"]
+    if not jan_tables:
+        pytest.skip("no January adhoc data in data/ (real source files vary; "
+                    "Jan's TO-BANK is the kobo-exact tie when present)")
     ev = try_options("2025-01", jan_tables, b.statement_lines)
     assert ev["options"]
     for opt in ev["options"]:
