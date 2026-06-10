@@ -71,7 +71,7 @@ def _tieout_html(t: dict) -> str:
                  f"<td class='num {gap_cls}'>{_naira(gap)}</td>"
                  f"<td>{badge}</td></tr>")
     consistent = t["consistent"]
-    proof = (f"<span class='ok'>✓ Every naira of the gap is accounted for</span>"
+    proof = ("<span class='ok'>✓ Every naira of the gap is accounted for</span>"
              if consistent else
              "<span class='bad'>✗ The gap does not add up — investigate</span>")
     n_tie = sum(1 for m in t["months"] if m["status"] == "TIES")
