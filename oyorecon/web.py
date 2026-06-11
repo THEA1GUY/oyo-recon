@@ -19,7 +19,7 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from fastapi import FastAPI, UploadFile
+from fastapi import FastAPI, Form, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from . import service
@@ -28,7 +28,7 @@ from .config import settings
 app = FastAPI(title="OYO Recon")
 
 # last results to show after a redirect (single local user, so module state is fine)
-_LAST: dict = {"plan_text": None, "reconcile": None, "flash": None}
+_LAST: dict = {"plan_text": None, "reconcile": None, "flash": None, "ask": None}
 
 
 def _esc(x) -> str:
@@ -189,6 +189,29 @@ def _page() -> str:
         else:
             recon_block = f"<div class='warn'>{_esc(r['error'])}</div>"
 
+    # ---- the "ask the accountant" answer card ----
+    ask_block = ""
+    if _LAST["ask"]:
+        a = _LAST["ask"]
+        rep = a["rep"]
+        if rep.error:
+            body = f"<div class='warn'>{_esc(rep.error)}</div>"
+        else:
+            caution = ""
+            if rep.unverified_summary_figures:
+                caution = ("<p class='warn'>⚠ Careful — these figures in the "
+                           "answer were <b>not</b> produced by the checking "
+                           "code: "
+                           + _esc(", ".join(rep.unverified_summary_figures))
+                           + "</p>")
+            trail = "".join(f"<li>{_esc(t['tool'])}</li>" for t in rep.tool_log)
+            body = (f"<p class='explain'><b>Answer:</b> {_esc(rep.summary)}</p>"
+                    f"{caution}"
+                    f"<details><summary>How it checked "
+                    f"({len(rep.tool_log)} tool calls)</summary>"
+                    f"<ul>{trail}</ul></details>")
+        ask_block = f"<h4>Q: {_esc(a['question'])}</h4>{body}"
+
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OYO Recon</title>
@@ -294,6 +317,22 @@ def _page() -> str:
   </form>
   {recon_block}
 </div>
+
+<div class="card">
+  <h2>💬 Ask the accountant</h2>
+  <p class="muted">Ask anything about the records — e.g. “where did the gap
+     come from?” or “was the March payroll actually paid?”. The AI investigates
+     with the same code-checked tools before answering, and any figure it
+     can't prove is flagged. <b>This can take a minute or two — leave the page
+     to load.</b></p>
+  <form action="/ask" method="post">
+    <input type="text" name="question" required placeholder="Type your question…"
+           style="width:68%;padding:11px;border:1px solid var(--line);
+                  border-radius:9px;font-size:15px">
+    <button class="btn" type="submit">Ask</button>
+  </form>
+  {ask_block}
+</div>
 </body></html>"""
 
 
@@ -341,6 +380,19 @@ def reconcile():
     _LAST["reconcile"] = out
     _LAST["flash"] = ("Reconciliation complete — see the result below." if out.get("ok")
                       else "Reconciliation refused.")
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/ask")
+def ask(question: str = Form(...)):
+    """One investigated answer. Synchronous on purpose — single local user;
+    the accountant may take a minute while it works the tools."""
+    from .accountant import run_accountant
+    rep = run_accountant(question=question)
+    _LAST["ask"] = {"question": question, "rep": rep}
+    _LAST["flash"] = ("The accountant answered — see the bottom card."
+                      if not rep.error else
+                      f"The accountant hit a problem: {rep.error}")
     return RedirectResponse("/", status_code=303)
 
 
