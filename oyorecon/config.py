@@ -49,6 +49,9 @@ class AISettings:
     # Cheap workhorse for narration / classification; stronger model for the plan.
     fast_model: str = "gpt-4o-mini"
     reasoning_model: str = "o3-mini"
+    # The AI accountant's agent loop needs a model that plans well across many
+    # tool calls. Override with OPENAI_ACCOUNTANT_MODEL in .env.
+    accountant_model: str = "gpt-4o"
     api_key_env: str = "OPENAI_API_KEY"
 
     @property

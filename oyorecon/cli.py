@@ -6,6 +6,7 @@ Workflow (approval-gated):
     python -m oyorecon.cli approve      # a human approves the latest plan
     python -m oyorecon.cli reconcile   # REFUSES unless a plan is approved
     python -m oyorecon.cli brief        # plain-English narration of the plan
+    python -m oyorecon.cli accountant  # the AI accountant runs the engagement
 """
 from __future__ import annotations
 
@@ -99,8 +100,23 @@ def cmd_reconcile() -> None:
         print(f"  [{e['risk']:3}] {e['kind']:16} {e['detail'][:72]}")
 
 
+def cmd_accountant() -> None:
+    """The AI accountant performs the whole engagement with code as its tools.
+    Every number it cites is checked against what the tools actually returned;
+    the full tool log is the audit trail. Saved to output/accountant_report.txt."""
+    from .accountant import render_report_text, run_accountant
+    rep = run_accountant()
+    text = render_report_text(rep)
+    print(text)
+    out = settings.output_dir / "accountant_report.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    print(f"\nsaved: {out}")
+
+
 _COMMANDS = {"ingest": cmd_ingest, "plan": cmd_plan, "approve": cmd_approve,
-             "brief": cmd_brief, "reconcile": cmd_reconcile}
+             "brief": cmd_brief, "reconcile": cmd_reconcile,
+             "accountant": cmd_accountant}
 
 
 def main(argv: list[str] | None = None) -> int:
