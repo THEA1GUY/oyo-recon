@@ -98,6 +98,51 @@ def test_ask_the_accountant_shows_checked_answer(monkeypatch):
     assert "reconciliation_statement" in r.text  # the audit trail is shown
 
 
+def test_dashboard_renders_charts_after_reconcile(monkeypatch, tmp_path):
+    import dataclasses
+    monkeypatch.setattr(web, "settings",
+                        dataclasses.replace(web.settings, output_dir=tmp_path))
+    fake = {
+        "ok": True, "run_id": 9, "partition_holds": True,
+        "matches": 61, "exceptions": 12,
+        "salary_lines": ["2025-09: EXACT"],
+        "salary_months": [
+            {"period": "2025-09", "verdict": "EXACT",
+             "support_total": "16494677.10", "off_by": "0", "pct_matched": "0"},
+            {"period": "2025-11", "verdict": "NOT_FOUND",
+             "support_total": "16505224.39", "off_by": "0", "pct_matched": "0"}],
+        "exceptions_by_kind": {"reversal": 5, "stale": 7},
+        "report_path": "x.xlsx",
+        "tieout": {"opening_difference": "802874.78",
+                   "closing_difference": "30590523.20",
+                   "total_difference": "0", "consistent": True,
+                   "months_to_review": 12,
+                   "months": [{"period": "2025-01", "bank_net": "100.00",
+                               "books_net": "90.00", "difference": "-10.00",
+                               "running": "-10.00", "status": "REVIEW"}]},
+        "top": [{"risk": 90, "kind": "reversal", "detail": "d"}],
+    }
+    monkeypatch.setattr(service, "run_reconcile", lambda: fake)
+    _patch_home(monkeypatch)
+    c = _client()
+    c.post("/reconcile", follow_redirects=False)
+    r = c.get("/")
+    # all four charts + the local Chart.js + the KPI cards are on the page
+    for cid in ("chartMonths", "chartGap", "chartSalary", "chartKinds"):
+        assert f'id="{cid}"' in r.text
+    assert "/static/chart.js" in r.text
+    assert "year-end gap" in r.text
+    assert "30,590,523.20" in r.text
+    # and the run is cached so the dashboard survives a restart
+    assert (tmp_path / "_last_reconcile.json").exists()
+
+
+def test_chartjs_is_served_locally():
+    r = _client().get("/static/chart.js")
+    assert r.status_code == 200
+    assert "Chart" in r.text[:4000]      # it's really the Chart.js bundle
+
+
 def test_ask_answer_with_unproven_figure_is_flagged(monkeypatch):
     from oyorecon import accountant
     rep = accountant.AccountantReport(

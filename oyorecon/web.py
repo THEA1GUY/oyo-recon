@@ -15,6 +15,7 @@ Start it with:  python -m oyorecon.web
 from __future__ import annotations
 
 import html
+import json
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -45,6 +46,76 @@ def _naira(s) -> str:
     return f"{sign}₦{abs(d):,.2f}"
 
 
+# the dashboard script: Chart.js (served locally — nothing goes online) over
+# the reconcile result. __DATA__ is replaced with the run's JSON at render time.
+_DASHBOARD_JS = """
+<script src="/static/chart.js"></script>
+<script>
+const D = __DATA__;
+const naira = v => '\\u20a6' + Number(v).toLocaleString('en-NG',
+                   {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const short = v => {
+  const a = Math.abs(v);
+  if (a >= 1e9) return (v/1e9).toFixed(1) + 'B';
+  if (a >= 1e6) return (v/1e6).toFixed(1) + 'M';
+  if (a >= 1e3) return (v/1e3).toFixed(0) + 'K';
+  return String(v);
+};
+const moneyTip = {callbacks: {label: c =>
+  (c.dataset.label ? c.dataset.label + ': ' : '') + naira(c.parsed.y ?? c.parsed)}};
+const moneyAxis = {ticks: {callback: v => short(v)}};
+Chart.defaults.font.family = 'system-ui, Segoe UI, Arial, sans-serif';
+
+const months = D.months || [];
+if (months.length) {
+  new Chart(document.getElementById('chartMonths'), {
+    data: {labels: months.map(m => m.period), datasets: [
+      {type: 'bar', label: 'Books moved', backgroundColor: '#2563eb',
+       data: months.map(m => Number(m.books_net))},
+      {type: 'bar', label: 'Bank moved', backgroundColor: '#1e3a8a',
+       data: months.map(m => Number(m.bank_net))},
+      {type: 'line', label: 'Gap', borderColor: '#b42318', tension: .3,
+       backgroundColor: '#b42318', data: months.map(m => Number(m.difference))},
+    ]},
+    options: {plugins: {tooltip: moneyTip}, scales: {y: moneyAxis}}});
+
+  new Chart(document.getElementById('chartGap'), {
+    type: 'line',
+    data: {labels: months.map(m => m.period), datasets: [
+      {label: 'Running gap (books minus bank)', fill: true, tension: .25,
+       borderColor: '#9a6700', backgroundColor: 'rgba(154,103,0,.15)',
+       data: months.map(m => Number(m.running ?? 0))}]},
+    options: {plugins: {tooltip: moneyTip}, scales: {y: moneyAxis}}});
+}
+
+const sal = D.salary || [];
+if (sal.length) {
+  const VC = {EXACT: '#1a7f37', INDIVIDUAL: '#2563eb',
+              NEAR: '#9a6700', NOT_FOUND: '#b42318'};
+  new Chart(document.getElementById('chartSalary'), {
+    type: 'bar',
+    data: {labels: sal.map(s => s.period), datasets: [
+      {label: 'Payroll total', data: sal.map(s => Number(s.support_total)),
+       backgroundColor: sal.map(s => VC[s.verdict] || '#57606a')}]},
+    options: {plugins: {legend: {display: false}, tooltip: {callbacks: {
+        label: c => naira(c.parsed.y) + ' \\u2014 ' + sal[c.dataIndex].verdict}}},
+      scales: {y: moneyAxis}}});
+}
+
+const kinds = D.kinds || {};
+if (Object.keys(kinds).length) {
+  new Chart(document.getElementById('chartKinds'), {
+    type: 'doughnut',
+    data: {labels: Object.keys(kinds), datasets: [{
+      data: Object.values(kinds),
+      backgroundColor: ['#2563eb','#b42318','#9a6700','#1a7f37',
+                        '#6b21a8','#0e7490','#57606a','#be185d']}]},
+    options: {plugins: {legend: {position: 'right'}}}});
+}
+</script>
+"""
+
+
 # status -> (badge colour, plain-English meaning)
 _STATUS = {
     "TIES": ("#1a7f37", "Books and bank match this month"),
@@ -54,22 +125,10 @@ _STATUS = {
 }
 
 
-def _tieout_html(t: dict) -> str:
-    """The headline: books vs bank, the gap, and the month-by-month table."""
+def _tieout_verdict_html(t: dict) -> str:
+    """The headline: the year-end gap in big naira, with the arithmetic proof."""
     if not t:
         return ""
-    rows = ""
-    for m in t["months"]:
-        colour, _meaning = _STATUS.get(m["status"], ("#57606a", ""))
-        badge = (f"<span class='pill' style='background:{colour}'>"
-                 f"{_esc(m['status'])}</span>")
-        gap = m["difference"]
-        gap_cls = "pos" if Decimal(gap) > 0 else ("neg" if Decimal(gap) < 0 else "")
-        rows += (f"<tr><td>{_esc(m['period'])}</td>"
-                 f"<td class='num'>{_naira(m['books_net'])}</td>"
-                 f"<td class='num'>{_naira(m['bank_net'])}</td>"
-                 f"<td class='num {gap_cls}'>{_naira(gap)}</td>"
-                 f"<td>{badge}</td></tr>")
     consistent = t["consistent"]
     proof = ("<span class='ok'>✓ Every naira of the gap is accounted for</span>"
              if consistent else
@@ -85,8 +144,28 @@ def _tieout_html(t: dict) -> str:
         </div>
         <div class="proofline">{proof} &nbsp;·&nbsp;
            <b>{n_tie}</b> month(s) match, <b>{n_review}</b> need review</div>
-      </div>
-      <p class="explain">Below: for each month, how much money moved according to
+      </div>"""
+
+
+def _tieout_table_html(t: dict) -> str:
+    """The month-by-month detail table behind the charts."""
+    if not t:
+        return ""
+    rows = ""
+    for m in t["months"]:
+        colour, _meaning = _STATUS.get(m["status"], ("#57606a", ""))
+        badge = (f"<span class='pill' style='background:{colour}'>"
+                 f"{_esc(m['status'])}</span>")
+        gap = m["difference"]
+        gap_cls = "pos" if Decimal(gap) > 0 else ("neg" if Decimal(gap) < 0 else "")
+        rows += (f"<tr><td>{_esc(m['period'])}</td>"
+                 f"<td class='num'>{_naira(m['books_net'])}</td>"
+                 f"<td class='num'>{_naira(m['bank_net'])}</td>"
+                 f"<td class='num {gap_cls}'>{_naira(gap)}</td>"
+                 f"<td>{badge}</td></tr>")
+    return f"""
+      <details><summary>Month-by-month numbers (the table behind the charts)</summary>
+      <p class="explain">For each month: how much money moved according to
          the <b>books</b> (your cashbook) versus the <b>bank</b> (the statement),
          and the <b>gap</b> between them. A gap doesn't always mean a mistake — it
          can be timing (recorded one month, cleared the next), or the cashbook
@@ -96,11 +175,18 @@ def _tieout_html(t: dict) -> str:
         <tr><th>Month</th><th>Books moved</th><th>Bank moved</th>
             <th>Gap</th><th>Status</th></tr>
         {rows}
-      </table>"""
+      </table></details>"""
 
 
 def _page() -> str:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    if _LAST["reconcile"] is None:        # survive a restart: reload the last run
+        cache = settings.output_dir / "_last_reconcile.json"
+        if cache.exists():
+            try:
+                _LAST["reconcile"] = json.loads(cache.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 — a stale cache must never break the page
+                pass
     try:
         inputs = service.list_inputs()
     except Exception as e:  # noqa: BLE001 - show parse errors in the page, don't crash
@@ -163,7 +249,9 @@ def _page() -> str:
     if _LAST["reconcile"]:
         r = _LAST["reconcile"]
         if r.get("ok"):
-            tie = _tieout_html(r.get("tieout"))
+            t0 = r.get("tieout") or {}
+            verdict = _tieout_verdict_html(t0)
+            table = _tieout_table_html(t0)
             sal = "".join(f"<li>{_esc(s)}</li>" for s in r["salary_lines"]) \
                 or "<li><i>no salary support files matched a month</i></li>"
             top = "".join(
@@ -171,9 +259,54 @@ def _page() -> str:
                 f"<td>{_esc(e['detail'])}</td></tr>" for e in r["top"])
             dl = ("<a class='btn big-btn' href='/download'>⬇ Download the full Excel report</a>"
                   if report_ready else "")
+
+            # ---- KPI cards ----
+            n_tie = sum(1 for m in t0.get("months", []) if m["status"] == "TIES")
+            n_review = t0.get("months_to_review", 0)
+            sal_months = r.get("salary_months", [])
+            n_exact = sum(1 for s in sal_months if s["verdict"] == "EXACT")
+            kpis = f"""
+              <div class="kpis">
+                <div class="kpi"><div class="v">{_naira(t0.get('closing_difference', 0))}</div>
+                  <div class="l">year-end gap, books vs bank</div></div>
+                <div class="kpi"><div class="v">{n_tie} / {n_tie + n_review}</div>
+                  <div class="l">months that tie exactly</div></div>
+                <div class="kpi"><div class="v">{n_exact} of {len(sal_months) or '—'}</div>
+                  <div class="l">payrolls found exactly in the bank</div></div>
+                <div class="kpi"><div class="v">{r.get('exceptions', 0)}</div>
+                  <div class="l">items flagged for review</div></div>
+                <div class="kpi"><div class="v">{r.get('matches', 0)}</div>
+                  <div class="l">lines matched book-to-bank</div></div>
+              </div>"""
+
+            # ---- charts (data injected into the local Chart.js script) ----
+            dash = json.dumps({"months": t0.get("months", []),
+                               "salary": sal_months,
+                               "kinds": r.get("exceptions_by_kind", {})},
+                              default=str)
+            charts = f"""
+              <div class="charts">
+                <div class="chartcard span2">
+                  <h4>Books vs bank — how much moved each month</h4>
+                  <canvas id="chartMonths" height="110"></canvas></div>
+                <div class="chartcard">
+                  <h4>The gap, growing over the year</h4>
+                  <canvas id="chartGap" height="170"></canvas></div>
+                <div class="chartcard">
+                  <h4>What was flagged, by type</h4>
+                  <canvas id="chartKinds" height="170"></canvas></div>
+                <div class="chartcard span2">
+                  <h4>Payroll vs bank — green found exactly, red not found</h4>
+                  <canvas id="chartSalary" height="110"></canvas></div>
+              </div>
+              {_DASHBOARD_JS.replace("__DATA__", dash)}"""
+
             recon_block = f"""
               <h3>Result (run #{r['run_id']})</h3>
-              {tie}
+              {verdict}
+              {kpis}
+              {charts}
+              {table}
               <h4>Salary check</h4>
               <p class="explain">Did each month's staff payroll match a single
                  bulk transfer in the bank? (January matched to the kobo; later
@@ -263,6 +396,20 @@ def _page() -> str:
            font-weight:600; }}
   .verdict {{ background:#f0f7ff; border:1px solid #cfe3ff; border-radius:12px;
               padding:18px 20px; text-align:center; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+           gap:12px; margin:14px 0; }}
+  .kpi {{ background:#fff; border:1px solid var(--line); border-radius:12px;
+          padding:14px 10px; text-align:center;
+          box-shadow:0 1px 3px rgba(0,0,0,.04); }}
+  .kpi .v {{ font-size:21px; font-weight:800; color:#1e3a8a;
+             font-variant-numeric:tabular-nums; }}
+  .kpi .l {{ font-size:12px; color:#6b7280; margin-top:4px; }}
+  .charts {{ display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:14px 0; }}
+  .chartcard {{ background:#fff; border:1px solid var(--line); border-radius:12px;
+                padding:12px 14px; }}
+  .chartcard h4 {{ margin:2px 0 8px; }}
+  .span2 {{ grid-column:1 / -1; }}
+  @media (max-width:720px) {{ .charts {{ grid-template-columns:1fr; }} }}
   .verdict .bignum {{ font-size:34px; font-weight:800; color:#1e3a8a; margin:4px 0; }}
   .proofline {{ margin-top:10px; font-size:14px; }}
   .downloadrow {{ margin-top:18px; }}
@@ -378,6 +525,10 @@ def approve():
 def reconcile():
     out = service.run_reconcile()
     _LAST["reconcile"] = out
+    if out.get("ok"):
+        cache = settings.output_dir / "_last_reconcile.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(out, default=str), encoding="utf-8")
     _LAST["flash"] = ("Reconciliation complete — see the result below." if out.get("ok")
                       else "Reconciliation refused.")
     return RedirectResponse("/", status_code=303)
@@ -394,6 +545,13 @@ def ask(question: str = Form(...)):
                       if not rep.error else
                       f"The accountant hit a problem: {rep.error}")
     return RedirectResponse("/", status_code=303)
+
+
+@app.get("/static/chart.js")
+def chartjs():
+    """Chart.js served from disk — the dashboard works with no internet."""
+    return FileResponse(str(Path(__file__).parent / "static" / "chart.umd.min.js"),
+                        media_type="application/javascript")
 
 
 @app.get("/download")

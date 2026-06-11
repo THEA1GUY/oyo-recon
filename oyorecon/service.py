@@ -107,11 +107,22 @@ def run_reconcile() -> dict:
 
     # one honest line per month: take the strongest option's verdict
     _rank = {"EXACT": 0, "INDIVIDUAL": 1, "NEAR": 2, "NOT_FOUND": 3}
-    salary_lines = []
+    salary_lines, salary_months = [], []
     for sec in salary:
         best = min(sec["options"],
                    key=lambda o: _rank.get(o["verdict_code"], 9))
         salary_lines.append(f"{sec['period']}: {best['verdict']}")
+        salary_months.append({
+            "period": sec["period"],
+            "verdict": best["verdict_code"],
+            "support_total": str(best["support_total"]),
+            "off_by": str(best.get("bulk_off_by") or "0"),
+            "pct_matched": str(best.get("pct_matched") or "0"),
+        })
+
+    by_kind: dict[str, int] = {}
+    for e in exceptions:
+        by_kind[e.kind] = by_kind.get(e.kind, 0) + 1
 
     return {
         "ok": True,
@@ -120,6 +131,8 @@ def run_reconcile() -> dict:
         "matches": len(result.matches),
         "exceptions": len(exceptions),
         "salary_lines": salary_lines,
+        "salary_months": salary_months,
+        "exceptions_by_kind": by_kind,
         "report_path": str(report_path),
         "tieout": {
             "opening_difference": str(tie.opening_difference),
@@ -129,7 +142,9 @@ def run_reconcile() -> dict:
             "months_to_review": tie.months_to_review,
             "months": [{"period": m.period, "bank_net": str(m.bank_net),
                         "books_net": str(m.cashbook_net),
-                        "difference": str(m.difference), "status": m.status}
+                        "difference": str(m.difference),
+                        "running": str(m.cumulative_difference),
+                        "status": m.status}
                        for m in tie.months],
         },
         "top": [{"risk": e.risk_score, "kind": e.kind, "detail": e.detail[:90]}
