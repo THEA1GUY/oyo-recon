@@ -105,13 +105,13 @@ def run_reconcile() -> dict:
     report_path = write_report(bundle, result, exceptions, rows,
                                default_output_path(), salary=salary, tieout=tie)
 
+    # one honest line per month: take the strongest option's verdict
+    _rank = {"EXACT": 0, "INDIVIDUAL": 1, "NEAR": 2, "NOT_FOUND": 3}
     salary_lines = []
     for sec in salary:
-        best = min((o["bulk_off_by"] for o in sec["options"]
-                    if o["bulk_off_by"] is not None), default=None)
-        note = (f"ties to a bulk transfer (off ₦{best})" if best is not None
-                else "no bulk transfer match")
-        salary_lines.append(f"{sec['period']}: {len(sec['options'])} source(s), {note}")
+        best = min(sec["options"],
+                   key=lambda o: _rank.get(o["verdict_code"], 9))
+        salary_lines.append(f"{sec['period']}: {best['verdict']}")
 
     return {
         "ok": True,

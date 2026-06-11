@@ -9,8 +9,36 @@ import pytest
 
 from oyorecon.config import DATA_DIR
 from oyorecon.parsers.statement import (
-    parse_statement, parse_statement_header, verify_running_balance, total,
+    _is_reversal, parse_statement, parse_statement_header,
+    verify_running_balance, total,
 )
+
+
+class TestIsReversal:
+    """REV must be a standalone token — the audit found "REVENUE SALARY ..."
+    being flagged as a reversal, which hid September's exact salary match."""
+
+    @pytest.mark.parametrize("narration", [
+        "REV COMM ON NIP TRANSFER",
+        "REV VAT ON COMM",
+        "REV: FAILED TRANSFER",
+        "REV- FT 12345",
+        "rev charge back",
+        "  REV TRF TO XYZ",
+        "REVERSAL OF FT 99887",
+    ])
+    def test_real_reversals_flagged(self, narration):
+        assert _is_reversal(narration)
+
+    @pytest.mark.parametrize("narration", [
+        "REVENUE SALARY BIR FA 114278",
+        "REVENUE COLLECTION JAN",
+        "REVIEWED PAYMENT",
+        "REVD MOBILE LTD",
+        "FT IFO BIRFA114284",
+    ])
+    def test_non_reversals_not_flagged(self, narration):
+        assert not _is_reversal(narration)
 
 _pdfs = glob.glob(str(DATA_DIR / "*.pdf"))
 pytestmark = pytest.mark.skipif(not _pdfs, reason="no statement PDF in data/")

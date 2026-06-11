@@ -52,11 +52,13 @@ def test_salary_sheet_stamped_with_tieout_and_unpaid(tmp_path):
             "support_total": Decimal("13743926.48"),
             "bulk_amount": Decimal("-13743926.49"),
             "bulk_off_by": Decimal("0.01"),
-            "ties_out": True,
             "matched_n": 410,
             "failed_n": 2,
             "staff_total": 412,
-            "mechanism": "BULK (one transfer = whole batch)",
+            "pct_matched": 99.5,
+            "verdict_code": "NEAR",
+            "verdict": "POSSIBLE — closest bank transfer is off by ₦0.01; "
+                       "needs a human eye",
             "failures": [("OKOLOCHA CHIAMAKA", Decimal("29486.67")),
                          ("BELLO MUSA", Decimal("27500.50"))],
         }],
@@ -73,3 +75,7 @@ def test_salary_sheet_stamped_with_tieout_and_unpaid(tmp_path):
     # the tie-out proof number and an unpaid staff name must be present
     assert b"13743926" in blob
     assert b"OKOLOCHA CHIAMAKA" in blob
+    # the honest verdict must be stamped in, and the old meaningless
+    # "Ties out" column must be gone
+    assert b"POSSIBLE" in blob
+    assert b"Ties out" not in blob

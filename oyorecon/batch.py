@@ -127,6 +127,8 @@ def try_options(
     for t in candidate_tables:
         res = reconcile_batch(f"{t.shape}/{t.sheet}", t.entries, window)
         bulk = find_bulk_payment(res.support_total, window)
+        bulk_off_by = Decimal(bulk[0]["off_by"]) if bulk else None
+        code, text = _verdict(bulk_off_by, len(res.matched), len(t.entries))
         options.append({
             "source": res.source,
             "support_total": str(res.support_total),
@@ -135,9 +137,8 @@ def try_options(
             "paid_individually": str(res.matched_total),
             "staff_matched_individually": len(res.matched),
             "staff_total": len(t.entries),
-            "ties_out": res.ties_out,
-            "likely_mechanism": ("BULK (one transfer matches the total)" if bulk
-                                 else "individual / unclear"),
+            "verdict_code": code,
+            "verdict": text,
         })
 
     evidence = {
@@ -150,6 +151,29 @@ def try_options(
                      "transfers?"),
     }
     return evidence
+
+
+def _verdict(bulk_off_by: Optional[Decimal], matched_n: int,
+             staff_total: int) -> tuple[str, str]:
+    """An honest, human-readable verdict for one payroll-vs-bank check.
+
+    Returns (verdict_code, verdict_text). Unlike the old "ties out" flag —
+    which tested matched + unpaid == total, true by construction — this states
+    what a reader actually needs: was the money found in the bank, and how
+    closely.
+    """
+    pct = (100.0 * matched_n / staff_total) if staff_total else 0.0
+    if bulk_off_by is not None and bulk_off_by == 0:
+        return ("EXACT", "PAID — one bank transfer matches the payroll "
+                         "total exactly")
+    if bulk_off_by is not None:
+        return ("NEAR", f"POSSIBLE — closest bank transfer is off by "
+                        f"₦{bulk_off_by:,}; needs a human eye")
+    if pct >= 90:
+        return ("INDIVIDUAL", f"PAID INDIVIDUALLY — {pct:.0f}% of staff "
+                              f"matched to their own bank transfers")
+    return ("NOT_FOUND", "NOT FOUND — no matching bank payment in this "
+                         "period; was this payroll paid from another account?")
 
 
 def salary_section(bundle) -> list[dict]:
@@ -178,17 +202,20 @@ def salary_section(bundle) -> list[dict]:
         for t in periods[per]:
             res = reconcile_batch(f"{t.shape}/{t.sheet}", t.entries, window)
             bulk = find_bulk_payment(res.support_total, window)
+            bulk_off_by = Decimal(bulk[0]["off_by"]) if bulk else None
+            code, text = _verdict(bulk_off_by, len(res.matched), len(t.entries))
             options.append({
                 "source": res.source,
                 "support_total": res.support_total,
                 "bulk_amount": (Decimal(bulk[0]["amount"]) if bulk else None),
-                "bulk_off_by": (Decimal(bulk[0]["off_by"]) if bulk else None),
-                "ties_out": res.ties_out,
+                "bulk_off_by": bulk_off_by,
                 "matched_n": len(res.matched),
                 "failed_n": len(res.failures),
                 "staff_total": len(t.entries),
-                "mechanism": ("BULK (one transfer = whole batch)" if bulk
-                              else "individual / unclear"),
+                "pct_matched": (round(100.0 * len(res.matched) / len(t.entries), 1)
+                                if t.entries else 0.0),
+                "verdict_code": code,
+                "verdict": text,
                 "failures": [(e.name, abs(e.amount)) for e in res.failures],
             })
         out.append({

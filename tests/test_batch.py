@@ -7,7 +7,29 @@ import pytest
 
 from oyorecon.config import DATA_DIR
 from oyorecon.models import AdhocEntry, BankLine
-from oyorecon.batch import reconcile_batch, try_options
+from oyorecon.batch import _verdict, reconcile_batch, try_options
+
+
+class TestVerdict:
+    """The verdict must say whether the money was found in the bank — the old
+    "ties out" flag was true by construction and hid missing payrolls."""
+
+    def test_exact_bulk_match(self):
+        code, text = _verdict(Decimal("0"), 4, 534)
+        assert code == "EXACT" and "exactly" in text
+
+    def test_near_bulk_match(self):
+        code, text = _verdict(Decimal("50338.65"), 4, 534)
+        assert code == "NEAR" and "50,338.65" in text
+
+    def test_paid_individually(self):
+        code, text = _verdict(None, 510, 534)
+        assert code == "INDIVIDUAL" and "96%" in text  # 510/534 = 95.5 -> 96%
+
+    def test_not_found_is_loud(self):
+        # Nov/Dec case: no bulk transfer, almost no individual matches
+        code, text = _verdict(None, 4, 534)
+        assert code == "NOT_FOUND" and "another account" in text
 
 
 def _bank(idx, d, amt, narr):
@@ -68,7 +90,7 @@ def test_real_january_try_options():
     ev = try_options("2025-01", jan_tables, b.statement_lines)
     assert ev["options"]
     for opt in ev["options"]:
-        assert opt["ties_out"]                       # paid + failed == total always
+        assert opt["verdict"] and opt["verdict_code"]   # an honest verdict, always
     # the key real-data result: a TO BANK option ties to a bulk transfer near-exactly,
     # which is the evidence that answers "which figure is authoritative"
     tobank = [o for o in ev["options"] if "TO_BANK" in o["source"]]

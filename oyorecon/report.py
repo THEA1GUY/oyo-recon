@@ -116,18 +116,21 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wsal.write(r, 0, "SALARY BATCH RECONCILIATION (payroll vs bank)", title_f)
         r += 1
         wsal.write(r, 0, "Each staff entry matched to a bank transfer by exact "
-                         "amount + name. paid + unpaid always equals the total.")
+                         "amount + name. The Verdict says whether the payroll "
+                         "money was actually found in the bank — red means it "
+                         "was NOT found in this account for that period.")
         r += 2
         opt_cols = ["Period", "Source", "Support total", "Bulk transfer",
-                    "Off by", "Mechanism", "Staff", "Matched", "Unpaid", "Ties out"]
+                    "Off by", "Staff", "Matched", "% matched", "Unpaid",
+                    "Verdict"]
         wsal.write_row(r, 0, opt_cols, head)
         r += 1
         unpaid_blocks = []   # (period, source, [(name, amount)]) to list below
         for sec in salary:
             for o in sec["options"]:
-                ties = o["ties_out"]
-                fmt = tie_ok if (o["bulk_off_by"] is not None
-                                 and o["bulk_off_by"] < 1) else None
+                code = o["verdict_code"]
+                fmt = tie_ok if code == "EXACT" else (
+                    risk_hi if code == "NOT_FOUND" else None)
                 wsal.write(r, 0, sec["period"])
                 wsal.write(r, 1, o["source"])
                 wsal.write_number(r, 2, _f(o["support_total"]), naira)
@@ -135,11 +138,11 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
                     if o["bulk_amount"] is not None else wsal.write(r, 3, "—")
                 wsal.write_number(r, 4, _f(o["bulk_off_by"]), naira) \
                     if o["bulk_off_by"] is not None else wsal.write(r, 4, "—")
-                wsal.write(r, 5, o["mechanism"], fmt)
-                wsal.write_number(r, 6, o["staff_total"])
-                wsal.write_number(r, 7, o["matched_n"])
+                wsal.write_number(r, 5, o["staff_total"])
+                wsal.write_number(r, 6, o["matched_n"])
+                wsal.write_number(r, 7, o["pct_matched"])
                 wsal.write_number(r, 8, o["failed_n"])
-                wsal.write(r, 9, "YES" if ties else "NO")
+                wsal.write(r, 9, o["verdict"], fmt)
                 r += 1
                 if o["failures"]:
                     unpaid_blocks.append((sec["period"], o["source"], o["failures"]))
@@ -162,7 +165,8 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
                 r += 1
         wsal.set_column(0, 0, 32)
         wsal.set_column(1, 1, 18)
-        wsal.set_column(2, 5, 18)
+        wsal.set_column(2, 4, 18)
+        wsal.set_column(9, 9, 60)
 
     # ---------- Reconciliation sheet (the books-vs-bank tie-out statement) ----
     if wrec is not None:

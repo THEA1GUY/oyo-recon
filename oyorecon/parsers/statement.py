@@ -35,8 +35,14 @@ def _is_fee(narration: str) -> bool:
     return any(p in n for p in _FEE_PATTERNS) or n.startswith(("COMM", "VAT"))
 
 
+_REVERSAL_RE = re.compile(r"^\s*(?:REV|REVERSAL)\b", re.IGNORECASE)
+
+
 def _is_reversal(narration: str) -> bool:
-    return narration.upper().lstrip().startswith("REV")
+    # "REV" must be a standalone token ("REV ...", "REV:", "REV-") — a bare
+    # prefix test wrongly flags narrations like "REVENUE SALARY ..." and hides
+    # real payments from the salary tie-out.
+    return bool(_REVERSAL_RE.match(narration))
 
 
 def parse_statement_header(pdf_path: str) -> dict:
