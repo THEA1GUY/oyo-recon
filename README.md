@@ -31,7 +31,15 @@ OPENAI_MODEL=gpt-4o-mini
 .venv\Scripts\python.exe -m oyorecon.cli plan        # the factual recon plan (approve before reconciling)
 .venv\Scripts\python.exe -m oyorecon.cli brief       # AI plain-English version of the plan
 .venv\Scripts\python.exe -m oyorecon.cli reconcile   # full run -> stores to DB + writes Excel report
+.venv\Scripts\python.exe -m oyorecon.cli accountant  # AI accountant: proposes its plan, may ask YOU
+                                                     # questions mid-work, writes an audited report
+.venv\Scripts\python.exe -m oyorecon.cli ask "where did the gap come from?"   # one investigated answer
 ```
+
+The web screen (`python -m oyorecon.web`) has the same "Ask the accountant"
+box at the bottom of the page. Every figure in an answer must come from a
+tool the code actually ran — anything unproven is flagged, and a human's
+answer to the AI counts as testimony, never proof.
 
 The Excel report lands in `output/oyo_reconciliation.xlsx` (Summary, Exceptions,
 Matches, Unmatched — with live formulas).
