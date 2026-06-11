@@ -348,6 +348,7 @@ def _page() -> str:
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OYO Recon</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧾</text></svg>">
 <style>
   :root {{ --blue:#2563eb; --ink:#1a1a1a; --line:#e3e6ea; --bg:#f4f6f9; }}
   * {{ box-sizing: border-box; }}
