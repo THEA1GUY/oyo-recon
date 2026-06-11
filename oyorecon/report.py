@@ -177,15 +177,18 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
                          "and where they differ — every naira of the gap localised "
                          "to a month.")
         # opening / closing positions
+        # Live formulas throughout (with cached values for viewers that don't
+        # recalc): an auditor can click any difference / gap / proof cell and
+        # see exactly which cells it is derived from.
         wrec.write_row(3, 0, ["", "Bank", "Books (cashbook)", "Difference"], head)
         wrec.write(4, 0, "Opening balance", bold)
         wrec.write_number(4, 1, _f(tieout.bank_opening), naira)
         wrec.write_number(4, 2, _f(tieout.cashbook_opening), naira)
-        wrec.write_number(4, 3, _f(tieout.opening_difference), naira)
+        wrec.write_formula(4, 3, "=B5-C5", naira, _f(tieout.opening_difference))
         wrec.write(5, 0, "Closing balance", bold)
         wrec.write_number(5, 1, _f(tieout.bank_closing), naira)
         wrec.write_number(5, 2, _f(tieout.cashbook_closing), naira)
-        wrec.write_number(5, 3, _f(tieout.closing_difference), naira)
+        wrec.write_formula(5, 3, "=B6-C6", naira, _f(tieout.closing_difference))
         # monthly movement table
         mcols2 = ["Month", "Bank net", "Books net", "Difference",
                   "Running gap", "Status"]
@@ -193,24 +196,35 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wrec.write_row(hr, 0, mcols2, head)
         for i, m in enumerate(tieout.months, start=hr + 1):
             fmt = good if m.status == "TIES" else (warn if m.status == "REVIEW" else None)
+            x = i + 1                        # this row in Excel's 1-based terms
             wrec.write(i, 0, m.period)
             wrec.write_number(i, 1, _f(m.bank_net), naira)
             wrec.write_number(i, 2, _f(m.cashbook_net), naira)
-            wrec.write_number(i, 3, _f(m.difference), naira)
-            wrec.write_number(i, 4, _f(m.cumulative_difference), naira)
+            wrec.write_formula(i, 3, f"=B{x}-C{x}", naira, _f(m.difference))
+            running_f = (f"=D{x}" if i == hr + 1 else f"=E{x - 1}+D{x}")
+            wrec.write_formula(i, 4, running_f, naira,
+                               _f(m.cumulative_difference))
             wrec.write(i, 5, m.status, fmt)
         tr = hr + 1 + len(tieout.months) + 1
         wrec.write(tr, 0, "TOTAL movement", bold)
-        wrec.write_formula(tr, 1, f"=SUM(B{hr + 2}:B{tr})", naira)
-        wrec.write_formula(tr, 2, f"=SUM(C{hr + 2}:C{tr})", naira)
-        wrec.write_formula(tr, 3, f"=SUM(D{hr + 2}:D{tr})", naira)
+        wrec.write_formula(tr, 1, f"=SUM(B{hr + 2}:B{tr})", naira,
+                           _f(tieout.total_bank_net))
+        wrec.write_formula(tr, 2, f"=SUM(C{hr + 2}:C{tr})", naira,
+                           _f(tieout.total_cashbook_net))
+        wrec.write_formula(tr, 3, f"=SUM(D{hr + 2}:D{tr})", naira,
+                           _f(tieout.total_difference))
         wrec.write(tr + 2, 0, "PROOF: opening gap + all monthly movements "
                               "= closing gap", bold)
         wrec.write(tr + 3, 0, "Arithmetic consistent (no naira lost)")
-        wrec.write(tr + 3, 1, "YES" if tieout.consistent else "NO",
-                   good if tieout.consistent else risk_hi)
+        wrec.write_formula(
+            tr + 3, 1,
+            f'=IF(ROUND(D5+D{tr + 1}-D6,2)=0,"YES","NO")',
+            good if tieout.consistent else risk_hi,
+            "YES" if tieout.consistent else "NO")
         wrec.write(tr + 4, 0, "Months needing review")
-        wrec.write_number(tr + 4, 1, tieout.months_to_review)
+        wrec.write_formula(tr + 4, 1,
+                           f'=COUNTIF(F{hr + 2}:F{tr},"REVIEW")',
+                           None, tieout.months_to_review)
         wrec.write(tr + 6, 0, "Note: 'REVIEW' does NOT mean an error — books and "
                               "bank legitimately differ by timing, and the cashbook "
                               "may track only part of the account. Each gap is for a "

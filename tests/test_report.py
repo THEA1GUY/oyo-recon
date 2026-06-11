@@ -41,6 +41,25 @@ def test_report_written_with_sheets_and_formulas(tmp_path):
     assert b"SUM(Matches" in blob
 
 
+def test_reconciliation_sheet_uses_live_formulas(tmp_path):
+    """The PRD's promise: an auditor can click any number and see where it came
+    from. Difference, running gap, the proof and the review count must be real
+    formulas — not pasted values."""
+    from oyorecon.tieout import build_tieout
+    bundle = _Bundle()
+    tie = build_tieout(bundle)
+    result = MatchResult(matches=[], unmatched_bank=[], unmatched_cashbook=[])
+    out = tmp_path / "rt.xlsx"
+    write_report(bundle, result, [], [], out, tieout=tie)
+    with ZipFile(out) as z:
+        blob = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xml"))
+    assert b"B5-C5" in blob                      # opening difference
+    assert b"B6-C6" in blob                      # closing difference
+    assert b"B9-C9" in blob                      # first month's difference
+    assert b"IF(ROUND(D5" in blob                # the arithmetic proof
+    assert b'"REVIEW"' in blob                   # live review counter
+
+
 def test_salary_sheet_stamped_with_tieout_and_unpaid(tmp_path):
     cb_rows = [CashbookRow(0, date(2025, 1, 10), "Publication", Decimal("-557280.00"))]
     result = MatchResult(matches=[], unmatched_bank=[], unmatched_cashbook=[])
