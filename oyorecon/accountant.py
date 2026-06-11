@@ -185,6 +185,17 @@ def _norm_fig(s: str) -> str:
     return m.group(0).replace(",", "") if m else str(s).strip()
 
 
+def _material_figs(text: str) -> list[str]:
+    """Money-like numbers in prose: has decimals or 4+ digits. Small counts
+    ('19 of 28 files') are not money and don't need grounding."""
+    out = []
+    for raw in _NUM_RE.findall(str(text)):
+        n = raw.replace(",", "").rstrip(".")
+        if "." in n or len(n.lstrip("-")) >= 4:
+            out.append(n)
+    return out
+
+
 class _Office:
     """The accountant's office: every tool, all deterministic, heavy artifacts
     cached across calls. Every figure a tool emits is registered so findings
@@ -401,16 +412,28 @@ class _Office:
 
     def t_record_finding(self, severity: str, title: str, detail: str,
                          figures: list):
-        ungrounded = [f for f in figures if _norm_fig(f) not in self._emitted]
-        self.findings.append(Finding(
-            severity=severity, title=title, detail=detail, figures=figures,
-            grounded=not ungrounded))
+        # every money figure must be grounded — both the ones the model LISTS
+        # and the ones it merely WRITES into the finding's text
+        cited = [_norm_fig(f) for f in figures]
+        in_text = _material_figs(f"{title} {detail}")
+        ungrounded = sorted({n for n in (*cited, *in_text)
+                             if n not in self._emitted})
+        f = Finding(severity=severity, title=title, detail=detail,
+                    figures=figures, grounded=not ungrounded)
+        for i, old in enumerate(self.findings):
+            if old.title.strip().lower() == title.strip().lower():
+                self.findings[i] = f       # re-record replaces, never duplicates
+                break
+        else:
+            self.findings.append(f)
         if ungrounded:
             return {"recorded": True, "grounded": False,
-                    "warning": ("these figures were NOT produced by any tool "
-                                f"this session: {ungrounded} — the finding is "
-                                "stamped UNVERIFIED. Re-check with a tool and "
-                                "record again, or drop the figure.")}
+                    "warning": ("these figures appear in the finding but were "
+                                "NOT produced by any tool this session: "
+                                f"{ungrounded} — the finding is stamped "
+                                "UNVERIFIED. Re-check with a tool, then record "
+                                "again under the SAME title to replace it, or "
+                                "drop the figure.")}
         return {"recorded": True, "grounded": True}
 
     def t_finish(self, verdict: str, summary: str):

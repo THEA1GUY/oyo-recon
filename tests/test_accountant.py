@@ -56,6 +56,40 @@ def test_norm_fig_strips_dressing():
     assert _norm_fig("-6,144,900.00") == "-6144900.00"
 
 
+def test_numbers_in_finding_text_must_be_grounded_even_if_not_listed():
+    """The model cannot smuggle an unchecked number into the prose by leaving
+    it out of the figures list."""
+    office = _Office()
+    office._j({"some_total": "100.00"})
+    out = json.loads(office.dispatch("record_finding", {
+        "severity": "warn", "title": "sneaky",
+        "detail": "the shortfall is ₦5,000,000.00", "figures": []}))
+    assert out["grounded"] is False
+    assert office.findings[0].grounded is False
+
+
+def test_small_counts_in_text_do_not_trip_grounding():
+    office = _Office()
+    out = json.loads(office.dispatch("record_finding", {
+        "severity": "info", "title": "files",
+        "detail": "19 of 28 support files are corrupt", "figures": []}))
+    assert out["grounded"] is True
+
+
+def test_rerecording_same_title_replaces_not_duplicates():
+    office = _Office()
+    office.dispatch("record_finding", {
+        "severity": "warn", "title": "Gap",
+        "detail": "the gap is ₦9,999,999.99", "figures": []})
+    assert office.findings[0].grounded is False
+    office._j({"gap": "1234.56"})
+    office.dispatch("record_finding", {
+        "severity": "warn", "title": "Gap",
+        "detail": "the gap is ₦1,234.56", "figures": ["₦1,234.56"]})
+    assert len(office.findings) == 1          # replaced, not appended
+    assert office.findings[0].grounded is True
+
+
 # ---- the loop ----------------------------------------------------------------
 
 def test_session_runs_tools_then_finishes():
