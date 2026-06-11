@@ -80,6 +80,33 @@ def _find_col(header: list, names: tuple) -> Optional[int]:
     return None
 
 
+def _find_cols(header: list, names: tuple) -> list[int]:
+    return [i for i, cell in enumerate(header) if _norm(cell) in names]
+
+
+def _pick_name_col(header: list, net: Optional[int], amount: Optional[int],
+                   gross: Optional[int]) -> Optional[int]:
+    """Pick the NAMES column that belongs to the amounts we will sum.
+
+    Real OYO WAGE sheets hold two blocks side by side (a transfer list and the
+    payroll proper), EACH with its own NAMES column. Taking the first one pairs
+    names from one block with money from the other — rows present in only one
+    block get silently dropped. So: of all NAMES columns, take the one nearest
+    to (preferably left of) the authoritative amount column.
+    """
+    name_cols = _find_cols(header, _NAME)
+    if not name_cols:
+        return None
+    if len(name_cols) == 1:
+        return name_cols[0]
+    # same preference order as the shape decision below: NET, AMOUNT, GROSS
+    target = next((c for c in (net, amount, gross) if c is not None), None)
+    if target is None:
+        return name_cols[0]
+    left = [c for c in name_cols if c < target]
+    return max(left) if left else min(name_cols, key=lambda c: abs(c - target))
+
+
 def _find_header_row(grid: list[list]) -> Optional[int]:
     for i, row in enumerate(grid[:8]):
         if any(_norm(c) in _NAME for c in row):
@@ -94,10 +121,13 @@ def _resolve_by_headers(grid: list[list]) -> Optional[_ColMap]:
     if hi is None:
         return None
     h = grid[hi]
+    amount = _find_col(h, _AMOUNT)
+    net = _find_col(h, _NET)
+    gross = _find_col(h, _GROSS)
     return _ColMap(
         header_row=hi, source="headers",
-        name=_find_col(h, _NAME), amount=_find_col(h, _AMOUNT),
-        net=_find_col(h, _NET), gross=_find_col(h, _GROSS),
+        name=_pick_name_col(h, net, amount, gross), amount=amount,
+        net=net, gross=gross,
         paye=_find_col(h, _PAYE), bank=_find_col(h, _BANK),
         acct=_find_col(h, _ACCT), ref=_find_col(h, _REF),
         station=_find_col(h, _STATION))

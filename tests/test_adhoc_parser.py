@@ -39,6 +39,32 @@ def test_tobank_table_found():
     assert len(t.entries) >= 400
 
 
+# ---- two side-by-side blocks, each with its own NAMES column (synthetic) ----
+
+def test_two_names_blocks_pair_names_with_their_own_amounts():
+    """The audit's Sept WAGE finding: a transfer-list block and the payroll
+    block sit side by side, both headed NAMES. Names must come from the SAME
+    block as the amounts being summed — not the first NAMES column found."""
+    grid = [
+        ["S/N", "NAMES", "AMOUNT", None,
+         "NAMES", "GROSS SALARY", "PAYE", "NET ALL."],
+        [1, "TRANSFER ONLY A", "100.00", None,
+         "PAYROLL STAFF A", "150.00", "50.00", "100.00"],
+        [2, "TRANSFER ONLY B", "200.00", None,
+         "PAYROLL STAFF B", "250.00", "50.00", "200.00"],
+        # in the payroll block but NOT the transfer list — the old pairing
+        # silently dropped rows like this one
+        [3, None, None, None,
+         "PAYROLL STAFF C", "60.00", "10.00", "50.00"],
+    ]
+    t = _parse_sheet("sept_wages.xlsx", "Sheet1", grid)
+    assert t is not None and t.shape == "WAGES"
+    assert [e.name for e in t.entries] == [
+        "PAYROLL STAFF A", "PAYROLL STAFF B", "PAYROLL STAFF C"]
+    assert t.total == Decimal("350.00")          # all 3 payroll rows counted
+    assert t.integrity_ok is True                # GROSS - PAYE == NET
+
+
 # ---- AI-mapped column detection (synthetic; no API/data needed) ----
 
 # A sheet whose headers OYO renamed so the exact-label matcher can't find them.
