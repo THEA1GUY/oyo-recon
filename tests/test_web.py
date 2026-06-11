@@ -1,9 +1,12 @@
-"""Web screen smoke tests — the page renders and the workflow gate holds.
+"""Web app tests — the JSON API the frontend talks to, and the static shell.
 
 These don't touch real data or the network: service calls are monkeypatched so
-we test the SCREEN (routing, gating, what it shows), not the engine (covered by
-the other suites).
+we test the API contract (what the screen consumes), not the engine (covered
+by the other suites).
 """
+import dataclasses
+import json
+
 from fastapi.testclient import TestClient
 
 from oyorecon import service, web
@@ -13,73 +16,109 @@ def _client():
     return TestClient(web.app)
 
 
-def test_home_renders(monkeypatch):
+def _tmp_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(web, "settings",
+                        dataclasses.replace(web.settings, output_dir=tmp_path))
+
+
+def _patch_state(monkeypatch, plan=None):
     monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "STATEMENT.pdf", "statement_present": True,
-        "cashbook_present": True, "cashbook_file": "CASHBOOK.xlsx",
-        "adhoc_files": ["ADHOC JANUARY WAGES.xlsx"], "unknown_files": []})
+        "statement_file": "S.pdf", "statement_present": True,
+        "cashbook_present": True, "cashbook_file": "C.xlsx",
+        "adhoc_files": [], "unknown_files": []})
     monkeypatch.setattr(service, "plan_status",
-                        lambda: {"exists": False, "approved": False, "plan_id": None})
+                        lambda: plan or {"exists": False, "approved": False,
+                                         "plan_id": None})
+
+
+# ---- the shell and static assets ---------------------------------------------
+
+def test_home_serves_the_app_shell():
     r = _client().get("/")
     assert r.status_code == 200
     assert "OYO Recon" in r.text
-    assert "Step 1" in r.text and "Step 4" in r.text
-    assert "STATEMENT.pdf" in r.text
+    assert "/static/app.js" in r.text and "/static/chart.js" in r.text
 
 
-def test_reconcile_refused_without_approval(monkeypatch):
+def test_static_assets_are_served_locally():
+    c = _client()
+    assert "Chart" in c.get("/static/chart.js").text[:4000]
+    assert ":root" in c.get("/static/app.css").text[:2000]
+    assert "OYO Recon" in c.get("/static/app.js").text[:2000]
+
+
+def test_unknown_static_name_is_not_served():
+    r = _client().get("/static/secrets.txt", follow_redirects=False)
+    assert r.status_code == 303          # bounced home, nothing leaked
+
+
+# ---- /api/state ----------------------------------------------------------------
+
+def test_state_reports_inputs_and_plan(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _patch_state(monkeypatch,
+                 plan={"exists": True, "approved": False, "plan_id": 7})
+    out = _client().get("/api/state").json()
+    assert out["inputs"]["statement_present"] is True
+    assert out["plan"]["exists"] is True and out["plan"]["approved"] is False
+    assert out["reconcile"] is None          # nothing cached yet
+    assert out["report_ready"] is False
+
+
+def test_state_serves_cached_reconcile_after_restart(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _patch_state(monkeypatch)
+    (tmp_path / "_last_reconcile.json").write_text(
+        json.dumps({"ok": True, "run_id": 5}), encoding="utf-8")
+    out = _client().get("/api/state").json()
+    assert out["reconcile"]["run_id"] == 5
+
+
+# ---- the workflow gate ----------------------------------------------------------
+
+def test_reconcile_refusal_passes_through_and_is_not_cached(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "run_reconcile",
                         lambda: {"ok": False, "error": "No approved plan."})
-    monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_present": True,
-        "cashbook_present": True, "cashbook_file": "C.xlsx",
-        "adhoc_files": [], "unknown_files": []})
-    monkeypatch.setattr(service, "plan_status",
-                        lambda: {"exists": True, "approved": False, "plan_id": 1})
-    c = _client()
-    # follow the redirect back to home; the refusal should be shown
-    c.post("/reconcile", follow_redirects=False)
-    r = c.get("/")
-    assert "No approved plan." in r.text
+    out = _client().post("/api/reconcile").json()
+    assert out["ok"] is False and "No approved plan" in out["error"]
+    assert not (tmp_path / "_last_reconcile.json").exists()
 
 
-def test_plan_then_approve_flow(monkeypatch):
-    state = {"approved": False}
+def test_reconcile_success_is_returned_and_cached(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    fake = {"ok": True, "run_id": 9, "matches": 61, "exceptions": 12,
+            "salary_lines": [], "salary_months": [], "exceptions_by_kind": {},
+            "tieout": {"closing_difference": "30590523.20", "consistent": True,
+                       "months_to_review": 12, "months": []},
+            "top": [], "report_path": "x.xlsx", "partition_holds": True}
+    monkeypatch.setattr(service, "run_reconcile", lambda: fake)
+    out = _client().post("/api/reconcile").json()
+    assert out["ok"] is True and out["run_id"] == 9
+    cached = json.loads((tmp_path / "_last_reconcile.json").read_text())
+    assert cached["tieout"]["closing_difference"] == "30590523.20"
+
+
+def test_plan_text_is_persisted_for_the_screen(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "make_plan",
                         lambda with_ai=True: {"plan_id": 7, "text": "PLAN BODY",
                                               "approved": False})
-
-    def _approve():
-        state["approved"] = True
-        return {"plan_id": 7, "approved": True}
-    monkeypatch.setattr(service, "approve_plan", _approve)
-    monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_present": True,
-        "cashbook_present": True, "cashbook_file": "C.xlsx",
-        "adhoc_files": [], "unknown_files": []})
-    monkeypatch.setattr(service, "plan_status",
-                        lambda: {"exists": True, "approved": state["approved"],
-                                 "plan_id": 7})
-    c = _client()
-    c.post("/plan", follow_redirects=False)
-    r = c.get("/")
-    assert "PLAN BODY" in r.text                 # the draft plan is shown
-    c.post("/approve", follow_redirects=False)
-    r = c.get("/")
-    assert "APPROVED" in r.text                  # gate flipped
+    out = _client().post("/api/plan").json()
+    assert out["ok"] is True and out["text"] == "PLAN BODY"
+    assert (tmp_path / "_last_plan.txt").read_text(encoding="utf-8") == "PLAN BODY"
 
 
-def _patch_home(monkeypatch):
-    monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_present": True,
-        "cashbook_present": True, "cashbook_file": "C.xlsx",
-        "adhoc_files": [], "unknown_files": []})
-    monkeypatch.setattr(service, "plan_status",
-                        lambda: {"exists": False, "approved": False,
-                                 "plan_id": None})
+def test_approve_without_plan_is_an_error(monkeypatch):
+    monkeypatch.setattr(service, "approve_plan",
+                        lambda: {"plan_id": None, "approved": False})
+    out = _client().post("/api/approve").json()
+    assert out["ok"] is False and "No plan" in out["error"]
 
 
-def test_ask_the_accountant_shows_checked_answer(monkeypatch):
+# ---- /api/ask -------------------------------------------------------------------
+
+def test_ask_returns_checked_answer_with_trail(monkeypatch):
     from oyorecon import accountant
     rep = accountant.AccountantReport(
         verdict="ANSWERED", summary="the closing gap is ₦30,590,523.20",
@@ -87,71 +126,24 @@ def test_ask_the_accountant_shows_checked_answer(monkeypatch):
         tool_log=[{"tool": "reconciliation_statement", "args": {}}])
     monkeypatch.setattr(accountant, "run_accountant",
                         lambda question=None, **kw: rep)
-    _patch_home(monkeypatch)
-    c = _client()
-    c.post("/ask", data={"question": "what is the gap?"},
-           follow_redirects=False)
-    r = c.get("/")
-    assert "what is the gap?" in r.text
-    assert "30,590,523.20" in r.text
-    assert "Careful" not in r.text               # everything was tool-proven
-    assert "reconciliation_statement" in r.text  # the audit trail is shown
+    out = _client().post("/api/ask", json={"question": "gap?"}).json()
+    assert out["ok"] is True
+    assert "30,590,523.20" in out["answer"]
+    assert out["unverified"] == []                      # all figures proven
+    assert out["trail"] == ["reconciliation_statement"]
 
 
-def test_dashboard_renders_charts_after_reconcile(monkeypatch, tmp_path):
-    import dataclasses
-    monkeypatch.setattr(web, "settings",
-                        dataclasses.replace(web.settings, output_dir=tmp_path))
-    fake = {
-        "ok": True, "run_id": 9, "partition_holds": True,
-        "matches": 61, "exceptions": 12,
-        "salary_lines": ["2025-09: EXACT"],
-        "salary_months": [
-            {"period": "2025-09", "verdict": "EXACT",
-             "support_total": "16494677.10", "off_by": "0", "pct_matched": "0"},
-            {"period": "2025-11", "verdict": "NOT_FOUND",
-             "support_total": "16505224.39", "off_by": "0", "pct_matched": "0"}],
-        "exceptions_by_kind": {"reversal": 5, "stale": 7},
-        "report_path": "x.xlsx",
-        "tieout": {"opening_difference": "802874.78",
-                   "closing_difference": "30590523.20",
-                   "total_difference": "0", "consistent": True,
-                   "months_to_review": 12,
-                   "months": [{"period": "2025-01", "bank_net": "100.00",
-                               "books_net": "90.00", "difference": "-10.00",
-                               "running": "-10.00", "status": "REVIEW"}]},
-        "top": [{"risk": 90, "kind": "reversal", "detail": "d"}],
-    }
-    monkeypatch.setattr(service, "run_reconcile", lambda: fake)
-    _patch_home(monkeypatch)
-    c = _client()
-    c.post("/reconcile", follow_redirects=False)
-    r = c.get("/")
-    # all four charts + the local Chart.js + the KPI cards are on the page
-    for cid in ("chartMonths", "chartGap", "chartSalary", "chartKinds"):
-        assert f'id="{cid}"' in r.text
-    assert "/static/chart.js" in r.text
-    assert "year-end gap" in r.text
-    assert "30,590,523.20" in r.text
-    # and the run is cached so the dashboard survives a restart
-    assert (tmp_path / "_last_reconcile.json").exists()
-
-
-def test_chartjs_is_served_locally():
-    r = _client().get("/static/chart.js")
-    assert r.status_code == 200
-    assert "Chart" in r.text[:4000]      # it's really the Chart.js bundle
-
-
-def test_ask_answer_with_unproven_figure_is_flagged(monkeypatch):
+def test_ask_flags_unproven_figures(monkeypatch):
     from oyorecon import accountant
     rep = accountant.AccountantReport(
         verdict="ANSWERED", summary="the gap is ₦7,777,777.77", finished=True,
         unverified_summary_figures=["7777777.77"])
     monkeypatch.setattr(accountant, "run_accountant",
                         lambda question=None, **kw: rep)
-    _patch_home(monkeypatch)
-    c = _client()
-    c.post("/ask", data={"question": "gap?"}, follow_redirects=False)
-    r = c.get("/")
-    assert "Careful" in r.text and "7777777.77" in r.text
+    out = _client().post("/api/ask", json={"question": "gap?"}).json()
+    assert out["unverified"] == ["7777777.77"]
+
+
+def test_ask_with_empty_question_is_rejected():
+    out = _client().post("/api/ask", json={"question": "  "}).json()
+    assert out["ok"] is False

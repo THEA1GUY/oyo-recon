@@ -142,6 +142,9 @@ def run_reconcile() -> dict:
             "months_to_review": tie.months_to_review,
             "months": [{"period": m.period, "bank_net": str(m.bank_net),
                         "books_net": str(m.cashbook_net),
+                        "bank_in": str(m.bank_in), "bank_out": str(m.bank_out),
+                        "books_in": str(m.cashbook_in),
+                        "books_out": str(m.cashbook_out),
                         "difference": str(m.difference),
                         "running": str(m.cumulative_difference),
                         "status": m.status}
