@@ -42,6 +42,7 @@ class CashbookResult:
     checksum_fails: list = field(default_factory=list)   # (row, desc, rowsum, total)
     balance_rows: int = 0
     summary_rows: int = 0
+    subtotal_rows: int = 0          # cumulative sub-total blocks (not transactions)
     # ordered flow for the running tie-out: ("txn", total) / ("balance", stated)
     flow: list = field(default_factory=list)
 
@@ -133,6 +134,15 @@ def parse_cashbook(path: str, sheet: Optional[str] = None) -> CashbookResult:
         ref = _norm(row[cols.ref]) if cols.ref is not None else None
         cells = {name: parse_money(row[i]) for i, name in cols.categories.items()}
         non_null = {k: v for k, v in cells.items() if v is not None}
+
+        # Cumulative sub-total blocks: money cells but NO date and NO
+        # description. They are the book's own running sub-totals, not
+        # transactions — storing them corrupts the DB, and counting them in
+        # the flow fakes a 'running balance break' that blames the record.
+        if not desc and date is None:
+            if non_null or total is not None:
+                result.subtotal_rows += 1
+            continue
 
         # skip wholly empty rows
         if not non_null and total is None and date is None:

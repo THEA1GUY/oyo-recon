@@ -49,3 +49,20 @@ def test_running_balance_mostly_ties(result):
 def test_checksum_catches_real_breaks_only(result):
     # after quantizing, float dust is gone; only genuine breaks remain (a handful)
     assert len(result.checksum_fails) <= 5
+
+
+def test_subtotal_blocks_not_stored_as_transactions(result):
+    """The audit found cumulative sub-total blocks (money cells, no date, no
+    description) persisted as transactions and corrupting the running-balance
+    flow. They must be classified and skipped."""
+    assert result.subtotal_rows >= 2
+    assert not any(e.date is None and not e.description for e in result.entries)
+
+
+def test_residual_drift_is_the_books_own_break_only(result):
+    # with sub-totals out of the flow, every remaining checkpoint mismatch is
+    # the book's own constant ₦117,215.55 break (zero-TOTAL Bank Charges rows)
+    # — a RECORD problem, not a parser artifact
+    tie = verify_running_balance(result)
+    drifts = {m[3] for m in tie.mismatches}
+    assert drifts <= {"117215.55"}, f"unexpected drifts: {drifts}"
