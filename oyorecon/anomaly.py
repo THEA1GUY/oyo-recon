@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from typing import Optional
 
 from .money import format_naira
 from .dates import period_key
@@ -103,6 +104,77 @@ def detect_reversals(bank_lines: list[BankLine]) -> list[ExceptionRecord]:
     return out
 
 
+def statement_span(bank_lines) -> tuple[Optional[date], Optional[date]]:
+    """First and last dated transaction on the statement."""
+    ds = [ln.date for ln in bank_lines if ln.date is not None]
+    return (min(ds), max(ds)) if ds else (None, None)
+
+
+def cross_year_typos(bundle, slack_days: int = 31) -> list[dict]:
+    """Cashbook entries dated OUTSIDE the statement period — almost always a
+    year typo (e.g. '2024-08-12' written in a 2025 book).
+
+    For each, look for the typo's 'twin': a bank line with the identical
+    amount on the same day and month but a different year, inside the period.
+    Exactly one twin = high confidence the entry belongs to the twin's date.
+
+    Returns [{"entry", "twins", "corrected_date"}]; corrected_date is None
+    unless the twin is unique.
+    """
+    if not getattr(bundle, "cashbook", None):
+        return []
+    start, end = statement_span(bundle.statement_lines)
+    if start is None:
+        return []
+    lo = start - timedelta(days=slack_days)
+    hi = end + timedelta(days=slack_days)
+
+    by_amount_md: dict[tuple, list] = defaultdict(list)
+    for ln in bundle.statement_lines:
+        if ln.date is not None:
+            by_amount_md[(ln.amount, ln.date.month, ln.date.day)].append(ln)
+
+    out = []
+    for e in bundle.cashbook.entries:
+        if e.date is None or lo <= e.date <= hi:
+            continue
+        twins = [ln for ln in by_amount_md.get((e.amount, e.date.month, e.date.day), [])
+                 if ln.date.year != e.date.year]
+        out.append({
+            "entry": e,
+            "twins": twins,
+            "corrected_date": twins[0].date if len(twins) == 1 else None,
+        })
+    return out
+
+
+def detect_implausible_dates(bundle) -> list[ExceptionRecord]:
+    """A cashbook date outside the statement period is a RECORD problem: it
+    creates a phantom month in the tie-out and missates the real month's gap."""
+    out = []
+    for t in cross_year_typos(bundle):
+        e = t["entry"]
+        desc = getattr(e, "description", "")[:30]
+        if t["corrected_date"] is not None:
+            out.append(ExceptionRecord(
+                kind="ANOMALY", risk_score=70,
+                reason_code="date outside statement period (likely year typo)",
+                detail=f"{format_naira(e.amount)} '{desc}' dated {e.date}, but the "
+                       f"bank shows the identical amount on {t['corrected_date']} — "
+                       f"treated as {period_key(t['corrected_date'])} in the tie-out; "
+                       f"fix the date in the cashbook",
+                attribution="RECORD", period=period_key(t["corrected_date"])))
+        else:
+            out.append(ExceptionRecord(
+                kind="ANOMALY", risk_score=60,
+                reason_code="date outside statement period",
+                detail=f"{format_naira(e.amount)} '{desc}' dated {e.date} — outside "
+                       f"the statement period and no matching bank line found; "
+                       f"confirm the date with the cashbook keeper",
+                attribution="RECORD", period=period_key(e.date)))
+    return out
+
+
 def detect_cashbook_breaks(cashbook_result) -> list[ExceptionRecord]:
     """The cashbook's own internal maths failing = a RECORD problem to fix."""
     from .parsers.cashbook import verify_running_balance
@@ -162,6 +234,7 @@ def run_all(bundle, match_result, cb_rows, as_of: date) -> list[ExceptionRecord]
     exceptions: list[ExceptionRecord] = []
     exceptions += detect_duplicate_payments(bundle.statement_lines)
     exceptions += detect_reversals(bundle.statement_lines)
+    exceptions += detect_implausible_dates(bundle)
     if bundle.cashbook:
         exceptions += detect_cashbook_breaks(bundle.cashbook)
     stale = stale_outstanding(match_result, bundle.statement_lines, cb_rows, as_of)

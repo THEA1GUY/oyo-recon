@@ -1,20 +1,74 @@
 """Anomaly layer tests — duplicates, reversals, risk scoring, real-data sanity."""
 import glob
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from oyorecon.config import DATA_DIR
-from oyorecon.models import BankLine
+from oyorecon.models import BankLine, CashbookEntry
 from oyorecon.anomaly import (
-    detect_duplicate_payments, detect_reversals, _risk_from_amount,
+    detect_duplicate_payments, detect_implausible_dates, detect_reversals,
+    _risk_from_amount,
 )
 
 
 def _b(idx, d, amt, narr="", fee=False, rev=False):
     return BankLine(idx, 0, d, f"T{idx}", narr, Decimal(amt), None,
                     is_fee=fee, is_reversal=rev)
+
+
+@dataclass
+class _Cash:
+    entries: list = field(default_factory=list)
+
+
+@dataclass
+class _Bundle:
+    statement_lines: list = field(default_factory=list)
+    cashbook: object = None
+
+
+def _e(idx, d, amt, desc="Office Running"):
+    return CashbookEntry(idx, d, desc, "OFFICE", Decimal(amt))
+
+
+def test_year_typo_with_bank_twin_flagged_as_record_problem():
+    bundle = _Bundle(
+        statement_lines=[_b(0, date(2025, 1, 5), "100.00"),
+                         _b(1, date(2025, 8, 12), "-6144900.00", "FT OFFICE"),
+                         _b(2, date(2025, 12, 20), "50.00")],
+        cashbook=_Cash(entries=[_e(0, date(2024, 8, 12), "-6144900.00")]),
+    )
+    ex = detect_implausible_dates(bundle)
+    assert len(ex) == 1
+    assert ex[0].attribution == "RECORD"
+    assert "year typo" in ex[0].reason_code
+    assert "2025-08-12" in ex[0].detail            # points at the bank twin
+    assert ex[0].period == "2025-08"
+
+
+def test_out_of_period_date_without_twin_still_flagged():
+    bundle = _Bundle(
+        statement_lines=[_b(0, date(2025, 3, 1), "5.00")],
+        cashbook=_Cash(entries=[_e(0, date(2024, 8, 1), "-7.00")]),
+    )
+    ex = detect_implausible_dates(bundle)
+    assert len(ex) == 1
+    assert "outside the statement period" in ex[0].detail
+    assert ex[0].attribution == "RECORD"
+
+
+def test_in_period_dates_not_flagged():
+    bundle = _Bundle(
+        statement_lines=[_b(0, date(2025, 1, 5), "100.00"),
+                         _b(1, date(2025, 12, 20), "50.00")],
+        # within the period, and one inside the ±31-day slack
+        cashbook=_Cash(entries=[_e(0, date(2025, 6, 1), "-7.00"),
+                                _e(1, date(2026, 1, 10), "-9.00")]),
+    )
+    assert detect_implausible_dates(bundle) == []
 
 
 def test_risk_bands():

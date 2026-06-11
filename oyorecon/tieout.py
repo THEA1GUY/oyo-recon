@@ -55,6 +55,7 @@ class TieOutReport:
     total_cashbook_net: Decimal = _ZERO
     total_difference: Decimal = _ZERO       # total_bank_net - total_cashbook_net
     consistent: bool = False                # opening_diff + sum(diffs) == closing_diff
+    redated: list = field(default_factory=list)  # disclosed date-typo corrections
 
     @property
     def months_to_review(self) -> int:
@@ -74,7 +75,24 @@ def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
     tolerance: a month whose |bank_net - cashbook_net| is within this is marked
     TIES (default ₦1.00 — kobo-level rounding only). Everything else is REVIEW.
     """
+    from .anomaly import cross_year_typos
+
     rep = TieOutReport()
+
+    # Cashbook dates outside the statement period with exactly ONE identical-
+    # amount bank line on the same day+month of another year are treated as
+    # year typos: counted in the twin's month (else they fabricate a phantom
+    # month and misstate the real month's gap). Every correction is disclosed
+    # in rep.redated and raised as a RECORD exception — never silent.
+    redate = {}
+    for t in cross_year_typos(bundle):
+        if t["corrected_date"] is not None:
+            e = t["entry"]
+            redate[id(e)] = t["corrected_date"]
+            rep.redated.append(
+                f"{getattr(e, 'description', '')[:30]} {e.amount} dated {e.date} "
+                f"counted as {period_key(t['corrected_date'])} (bank shows the "
+                f"identical amount on {t['corrected_date']})")
 
     # ---- gather per-month amounts (skip undated rows; they can't be placed) ----
     bank: dict[str, list[Decimal]] = {}
@@ -84,8 +102,9 @@ def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
             bank.setdefault(period_key(ln.date), []).append(ln.amount)
     if bundle.cashbook:
         for e in bundle.cashbook.entries:
-            if e.date is not None:
-                cash.setdefault(period_key(e.date), []).append(e.amount)
+            d = redate.get(id(e), e.date)
+            if d is not None:
+                cash.setdefault(period_key(d), []).append(e.amount)
 
     # ---- balances / opening positions ----
     rep.bank_opening = bundle.statement_header.get("opening", _ZERO) or _ZERO
@@ -145,6 +164,8 @@ def render_tieout_text(rep: TieOutReport) -> str:
           f"   diff {rep.total_difference}",
           f"  Arithmetic consistent (opening diff + movements = closing diff): "
           f"{rep.consistent}",
-          f"  Months needing review: {rep.months_to_review}",
-          "=" * 72]
+          f"  Months needing review: {rep.months_to_review}"]
+    for note in rep.redated:
+        L.append(f"  DATE CORRECTED: {note}")
+    L.append("=" * 72)
     return "\n".join(L)

@@ -215,6 +215,10 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
                               "bank legitimately differ by timing, and the cashbook "
                               "may track only part of the account. Each gap is for a "
                               "human to explain.")
+        nr = tr + 7
+        for note in getattr(tieout, "redated", []):
+            nr += 1
+            wrec.write(nr, 0, f"DATE CORRECTED: {note}", warn)
         wrec.set_column(0, 0, 22)
         wrec.set_column(1, 4, 18)
 

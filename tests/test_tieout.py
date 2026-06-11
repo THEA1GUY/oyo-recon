@@ -77,6 +77,48 @@ def test_missing_side_is_flagged_not_an_error():
     assert rep.consistent is True
 
 
+def test_year_typo_is_redated_to_its_bank_twin():
+    """The audit's real case: a cashbook row dated 2024-08-12 whose identical
+    amount sits in the bank on 2025-08-12. It must be counted in 2025-08 (no
+    phantom 2024-08 month), and the correction must be disclosed."""
+    bundle = _Bundle(
+        statement_lines=[
+            _Bank(date(2025, 1, 5), Decimal("100.00")),
+            _Bank(date(2025, 8, 12), Decimal("-6144900.00")),
+            _Bank(date(2025, 12, 20), Decimal("50.00")),
+        ],
+        cashbook=_Cash(opening=Decimal("0.00"), entries=[
+            _Entry(date(2025, 1, 5), Decimal("100.00")),
+            _Entry(date(2024, 8, 12), Decimal("-6144900.00")),   # year typo
+        ]),
+        statement_header={"opening": Decimal("0.00"),
+                          "closing": Decimal("-6144750.00")},
+    )
+    rep = build_tieout(bundle)
+    periods = [m.period for m in rep.months]
+    assert "2024-08" not in periods                    # no phantom month
+    by = {m.period: m for m in rep.months}
+    assert by["2025-08"].cashbook_net == Decimal("-6144900.00")
+    assert by["2025-08"].status == "TIES"              # books now meet the bank
+    assert rep.consistent is True
+    assert len(rep.redated) == 1                       # and it's disclosed
+    assert "2024-08-12" in rep.redated[0]
+
+
+def test_out_of_period_entry_without_twin_is_left_alone():
+    # no identical bank amount on that day+month -> too risky to move; the
+    # phantom month stays visible (and the anomaly layer flags it)
+    bundle = _Bundle(
+        statement_lines=[_Bank(date(2025, 3, 1), Decimal("5.00"))],
+        cashbook=_Cash(opening=Decimal("0.00"), entries=[
+            _Entry(date(2024, 8, 1), Decimal("-7.00"))]),
+        statement_header={"opening": Decimal("0.00"), "closing": Decimal("5.00")},
+    )
+    rep = build_tieout(bundle)
+    assert "2024-08" in [m.period for m in rep.months]
+    assert rep.redated == []
+
+
 def test_undated_rows_do_not_crash():
     bundle = _Bundle(
         statement_lines=[_Bank(None, Decimal("9.00")),
