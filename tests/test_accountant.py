@@ -147,3 +147,88 @@ def test_model_exception_ends_honestly():
     rep = run_accountant(chat_fn=chat, max_turns=3)
     assert rep.error and "network down" in rep.error
     assert rep.finished is False
+
+
+# ---- the plan step and asking the human --------------------------------------
+
+def test_plan_is_proposed_and_human_response_recorded():
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "propose_plan",
+                                             steps=["survey", "prove", "tie out"])]},
+        {"content": "", "tool_calls": [_call(2, "finish", verdict="INCOMPLETE",
+                                             summary="s")]},
+    ])
+    rep = run_accountant(chat_fn=chat, max_turns=5,
+                         ask_fn=lambda q: "approved — also check March")
+    assert rep.plan == ["survey", "prove", "tie out"]
+    assert "approved" in rep.plan_response
+    assert "ENGAGEMENT PLAN" in render_report_text(rep)
+
+
+def test_ask_human_relays_answer_and_logs_question():
+    asked = []
+
+    def ask(q):
+        asked.append(q)
+        return "the cashbook covers only the adhoc fund"
+
+    chat = _scripted([
+        {"content": "", "tool_calls": [
+            _call(1, "ask_human", question="is the cashbook the whole account?")]},
+        {"content": "", "tool_calls": [_call(2, "finish",
+                                             verdict="RELIABLE WITH CAVEATS",
+                                             summary="s")]},
+    ])
+    rep = run_accountant(chat_fn=chat, ask_fn=ask, max_turns=5)
+    assert asked == ["is the cashbook the whole account?"]
+    assert rep.questions[0]["answer"].startswith("the cashbook covers")
+    assert "QUESTIONS ASKED OF THE HUMAN" in render_report_text(rep)
+
+
+def test_ask_human_with_nobody_there_becomes_open_question():
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "ask_human", question="scope?")]},
+        {"content": "", "tool_calls": [_call(2, "finish", verdict="INCOMPLETE",
+                                             summary="s")]},
+    ])
+    rep = run_accountant(chat_fn=chat, max_turns=5)      # no ask_fn
+    assert "OPEN QUESTION" in rep.questions[0]["answer"]
+    assert rep.finished is True
+
+
+def test_human_answer_figures_are_testimony_not_proof():
+    """A number the HUMAN said must not silently become a verified figure."""
+    office = _Office(ask_fn=lambda q: "we paid 5,000,000.00 from the GTB account")
+    office.dispatch("ask_human", {"question": "where was it paid from?"})
+    out = json.loads(office.dispatch("record_finding", {
+        "severity": "info", "title": "per management",
+        "detail": "management says ₦5,000,000.00 was paid from GTB",
+        "figures": []}))
+    assert out["grounded"] is False
+
+
+# ---- question mode (ask the accountant) ---------------------------------------
+
+def test_question_mode_answer_is_grounding_checked():
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "finish", verdict="ANSWERED",
+                                             summary="the gap is ₦7,777,777.77")]},
+    ])
+    rep = run_accountant(chat_fn=chat, question="what is the gap?", max_turns=3)
+    assert rep.verdict == "ANSWERED"
+    assert rep.unverified_summary_figures == ["7777777.77"]
+    assert "CAUTION" in render_report_text(rep)
+
+
+def test_question_mode_grounded_answer_carries_no_caution():
+    chat = _scripted([
+        {"content": "", "tool_calls": [
+            _call(1, "record_finding", severity="info", title="t",
+                  detail="no such line in the bank", figures=[]),
+            _call(2, "finish", verdict="ANSWERED",
+                  summary="no bank line of that size exists"),
+        ]},
+    ])
+    rep = run_accountant(chat_fn=chat, question="any line of 100?", max_turns=3)
+    assert rep.unverified_summary_figures == []
+    assert "CAUTION" not in render_report_text(rep)

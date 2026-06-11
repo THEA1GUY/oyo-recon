@@ -34,23 +34,32 @@ not by assumption.
 
 Work exactly like a careful accountant:
 1. Survey the records (list_files, ingest_summary). Note corrupt/unreadable files.
-2. PROVE the readings before trusting them (verify_parsing). A reading whose \
+2. Propose your engagement plan (propose_plan) and take the human's response \
+on board BEFORE deep investigation — if they redirect you, follow them.
+3. PROVE the readings before trusting them (verify_parsing). A reading whose \
 proof fails is unproven — say so; never build conclusions on it silently.
-3. Build the reconciliation statement (reconciliation_statement). Examine the \
+4. Build the reconciliation statement (reconciliation_statement). Examine the \
 opening gap, each month's movement gap, and the closing gap.
-4. Tie out the payrolls (salary_tieout). For any payroll NOT FOUND in the bank, \
+5. Tie out the payrolls (salary_tieout). For any payroll NOT FOUND in the bank, \
 investigate (search_bank) before concluding.
-5. Review anomalies (anomalies). Investigate material items with search_bank / \
+6. Review anomalies (anomalies). Investigate material items with search_bank / \
 search_cashbook / preview_sheet.
-6. Record every material conclusion with record_finding BEFORE finishing — \
+7. When the records cannot answer something material — what a book's scope is, \
+where a missing payroll was paid from — ask_human BEFORE settling on a \
+verdict. Exhaust your tools and the human before giving up. If no answer \
+comes, record the open question as a finding; never drop it silently.
+8. Record every material conclusion with record_finding BEFORE finishing — \
 cite each money figure exactly as a tool returned it.
-7. End with finish(verdict, summary). verdict is about the RECORDS, one of: \
+9. End with finish(verdict, summary). verdict is about the RECORDS, one of: \
 RELIABLE | RELIABLE WITH CAVEATS | NOT RELIABLE | INCOMPLETE.
 
 IRON RULES:
 - You cannot calculate. Every number you state must appear in a tool result \
 from this session, copied exactly. Findings citing numbers no tool produced \
 are stamped UNVERIFIED.
+- A human's answer is TESTIMONY, not proof. Verify any figure a human gives \
+you against the records (search_bank / search_cashbook) before citing it, or \
+name the human as the source and treat it as unverified.
 - Never soften a failed proof or an unexplained gap; never claim agreement you \
 have not proven.
 - Plain language — the reader is not an accountant. Naira amounts, full dates.
@@ -133,6 +142,27 @@ _TOOLS = [
             "period": {"type": "string", "description": "YYYY-MM"},
             "limit": {"type": "integer", "description": "default 15"}}}}},
     {"type": "function", "function": {
+        "name": "propose_plan",
+        "description": "Propose your engagement plan (ordered steps) to the "
+                       "human BEFORE deep investigation. Returns the human's "
+                       "response — adjust your plan if they redirect you.",
+        "parameters": {"type": "object", "properties": {
+            "steps": {"type": "array", "items": {"type": "string"},
+                      "description": "the investigation steps, in order"},
+            "note": {"type": "string", "description":
+                     "anything the human should know before you start"}},
+            "required": ["steps"]}}},
+    {"type": "function", "function": {
+        "name": "ask_human",
+        "description": "Ask the human ONE clear question when the records "
+                       "cannot answer something material (a book's scope, "
+                       "missing context, where to look next). Their answer is "
+                       "testimony, not proof — verify any figure in it before "
+                       "citing it.",
+        "parameters": {"type": "object", "properties": {
+            "question": {"type": "string"}},
+            "required": ["question"]}}},
+    {"type": "function", "function": {
         "name": "record_finding",
         "description": "Record one material conclusion of the engagement. Cite "
                        "every money figure exactly as a tool returned it; "
@@ -150,7 +180,8 @@ _TOOLS = [
                        "plain-language summary for a non-accountant.",
         "parameters": {"type": "object", "properties": {
             "verdict": {"type": "string", "enum": [
-                "RELIABLE", "RELIABLE WITH CAVEATS", "NOT RELIABLE", "INCOMPLETE"]},
+                "RELIABLE", "RELIABLE WITH CAVEATS", "NOT RELIABLE",
+                "INCOMPLETE", "ANSWERED"]},
             "summary": {"type": "string"}},
             "required": ["verdict", "summary"]}}},
 ]
@@ -174,6 +205,10 @@ class AccountantReport:
     turns: int = 0
     finished: bool = False
     error: Optional[str] = None
+    plan: list = field(default_factory=list)        # engagement plan as proposed
+    plan_response: str = ""                         # what the human said to it
+    questions: list = field(default_factory=list)   # [{"question", "answer"}]
+    unverified_summary_figures: list = field(default_factory=list)
 
 
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
@@ -201,11 +236,15 @@ class _Office:
     cached across calls. Every figure a tool emits is registered so findings
     can be ground-checked against what the code actually said."""
 
-    def __init__(self):
+    def __init__(self, ask_fn: Optional[Callable[[str], str]] = None):
         self._bundle = None
         self._rows = None
         self._emitted: set[str] = set()
         self.findings: list[Finding] = []
+        self.ask_fn = ask_fn               # how to reach the human; None = absent
+        self.plan: list[str] = []
+        self.plan_response: str = ""
+        self.questions: list[dict] = []
 
     # ---- plumbing ----------------------------------------------------------
     def _j(self, obj) -> str:
@@ -233,11 +272,16 @@ class _Office:
         if fn is None:
             return self._j({"error": f"unknown tool '{name}'"})
         try:
-            return self._j(fn(**args))
+            out = fn(**args)
         except TypeError as e:
             return self._j({"error": f"bad arguments for {name}: {e}"})
         except Exception as e:  # noqa: BLE001 — a tool error must not kill the session
             return self._j({"error": f"{type(e).__name__}: {e}"})
+        if name in ("ask_human", "propose_plan"):
+            # a human's words are testimony, not computation — numbers in them
+            # must NOT become "grounded" figures
+            return json.dumps(out, default=str)[:_TOOL_OUTPUT_CAP]
+        return self._j(out)
 
     # ---- tools -------------------------------------------------------------
     def t_list_files(self):
@@ -410,6 +454,32 @@ class _Office:
                              "category": e.category}
                             for e in hits[:max(1, min(limit, 40))]]}
 
+    def t_propose_plan(self, steps: list, note: str = ""):
+        self.plan = [str(s) for s in steps]
+        if self.ask_fn is None:
+            self.plan_response = ("(no human is present in this run — plan "
+                                  "noted; proceed with it)")
+        else:
+            text = "I propose this engagement plan:\n" + "\n".join(
+                f"  {i}. {s}" for i, s in enumerate(self.plan, 1))
+            if note:
+                text += f"\nNote: {note}"
+            text += "\nApprove, or tell me what to change:"
+            self.plan_response = str(self.ask_fn(text))
+        return {"human_response": self.plan_response}
+
+    def t_ask_human(self, question: str):
+        if self.ask_fn is None:
+            answer = ("no human is available in this run — treat this as an "
+                      "OPEN QUESTION: record it with record_finding and "
+                      "continue with what the records alone can prove")
+        else:
+            answer = str(self.ask_fn(question))
+        self.questions.append({"question": question, "answer": answer})
+        return {"human_answer": answer,
+                "reminder": "testimony, not proof — verify any figure in it "
+                            "before citing it as fact"}
+
     def t_record_finding(self, severity: str, title: str, detail: str,
                          figures: list):
         # every money figure must be grounded — both the ones the model LISTS
@@ -465,9 +535,13 @@ def _real_chat(messages: list, tools: list) -> dict:
 
 
 def run_accountant(chat_fn: Optional[Callable] = None,
-                   max_turns: int = MAX_TURNS) -> AccountantReport:
-    """Run one full engagement. `chat_fn(messages, tools) -> {"content",
-    "tool_calls"}` is injectable for tests; defaults to OpenAI."""
+                   max_turns: int = MAX_TURNS,
+                   ask_fn: Optional[Callable[[str], str]] = None,
+                   question: Optional[str] = None) -> AccountantReport:
+    """Run one full engagement, or answer one `question` about the records.
+    `chat_fn(messages, tools) -> {"content", "tool_calls"}` is injectable for
+    tests; defaults to OpenAI. `ask_fn(question) -> answer` is how the AI
+    reaches the human mid-work (None = no human present)."""
     from .ai import ai_available
     report = AccountantReport()
     if chat_fn is None and not ai_available():
@@ -475,13 +549,21 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                        "(the deterministic `reconcile` works without one)"
         return report
     chat = chat_fn or _real_chat
-    office = _Office()
+    office = _Office(ask_fn=ask_fn)
+    if question:
+        task = (f"The human asks: {question.strip()}\n"
+                "Investigate with your tools until you can answer with proven "
+                "figures — do not guess, and do not give up while a tool or "
+                "ask_human could still tell you more. No propose_plan needed "
+                "for a question. Then call finish(verdict='ANSWERED', "
+                "summary=<the answer, in plain language>).")
+    else:
+        task = ("Carry out the reconciliation engagement on the records in "
+                "the data folder now. Propose your plan first; investigate "
+                "before concluding; record findings; then finish.")
     messages = [
         {"role": "system", "content": _SYSTEM},
-        {"role": "user", "content":
-            "Carry out the reconciliation engagement on the records in the "
-            "data folder now. Investigate before concluding; record findings; "
-            "then finish."},
+        {"role": "user", "content": task},
     ]
     nudged = False
     for turn in range(1, max_turns + 1):
@@ -528,6 +610,12 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             break
 
     report.findings = office.findings
+    report.plan = office.plan
+    report.plan_response = office.plan_response
+    report.questions = office.questions
+    # the final summary is held to the same standard as a finding
+    report.unverified_summary_figures = sorted(
+        {n for n in _material_figs(report.summary) if n not in office._emitted})
     if not report.finished and not report.error and not report.summary:
         report.error = f"turn budget ({max_turns}) exhausted before finish"
     return report
@@ -541,6 +629,19 @@ def render_report_text(rep: AccountantReport) -> str:
         L.append(f"VERDICT: {rep.verdict}")
     if rep.summary:
         L += ["", rep.summary.strip()]
+        if rep.unverified_summary_figures:
+            L.append("  [CAUTION] figures in this summary NOT produced by any "
+                     "tool: " + ", ".join(rep.unverified_summary_figures))
+    if rep.plan:
+        L += ["", "-" * 72, "ENGAGEMENT PLAN (as proposed to the human)"]
+        L += [f"  {i}. {s}" for i, s in enumerate(rep.plan, 1)]
+        if rep.plan_response:
+            L.append(f"  human's response: {rep.plan_response}")
+    if rep.questions:
+        L += ["", "-" * 72, "QUESTIONS ASKED OF THE HUMAN"]
+        for q in rep.questions:
+            L.append(f"  Q: {q['question']}")
+            L.append(f"  A: {q['answer']}")
     if rep.findings:
         L += ["", "-" * 72, "FINDINGS"]
         for f in rep.findings:

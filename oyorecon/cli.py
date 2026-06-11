@@ -7,6 +7,8 @@ Workflow (approval-gated):
     python -m oyorecon.cli reconcile   # REFUSES unless a plan is approved
     python -m oyorecon.cli brief        # plain-English narration of the plan
     python -m oyorecon.cli accountant  # the AI accountant runs the engagement
+                                       # (plans first, may ask you questions)
+    python -m oyorecon.cli ask "..."   # ask the accountant one question
 """
 from __future__ import annotations
 
@@ -100,18 +102,47 @@ def cmd_reconcile() -> None:
         print(f"  [{e['risk']:3}] {e['kind']:16} {e['detail'][:72]}")
 
 
+def _ask_on_terminal(question: str) -> str:
+    """The accountant's line to the human: print the question, wait for typing."""
+    print("\n" + "=" * 64)
+    print("THE ACCOUNTANT NEEDS YOU:")
+    print(question)
+    print("=" * 64)
+    try:
+        answer = input("your answer (press Enter to skip)> ").strip()
+    except EOFError:
+        answer = ""
+    return answer or "(the human gave no answer — treat as an open question)"
+
+
 def cmd_accountant() -> None:
     """The AI accountant performs the whole engagement with code as its tools.
-    Every number it cites is checked against what the tools actually returned;
-    the full tool log is the audit trail. Saved to output/accountant_report.txt."""
+    It proposes its plan first and can ask YOU questions mid-work (answer in
+    this window). Every number it cites is checked against what the tools
+    actually returned; the full tool log is the audit trail. Saved to
+    output/accountant_report.txt."""
     from .accountant import render_report_text, run_accountant
-    rep = run_accountant()
+    ask = _ask_on_terminal if sys.stdin.isatty() else None
+    rep = run_accountant(ask_fn=ask)
     text = render_report_text(rep)
     print(text)
     out = settings.output_dir / "accountant_report.txt"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     print(f"\nsaved: {out}")
+
+
+def cmd_ask(question: str) -> int:
+    """Ask the AI accountant one question about the records. It investigates
+    with the code-checked tools (search, proofs, tie-out) before answering."""
+    from .accountant import render_report_text, run_accountant
+    if not question.strip():
+        print('usage: python -m oyorecon.cli ask "your question here"')
+        return 1
+    ask = _ask_on_terminal if sys.stdin.isatty() else None
+    rep = run_accountant(ask_fn=ask, question=question)
+    print(render_report_text(rep))
+    return 1 if rep.error else 0
 
 
 _COMMANDS = {"ingest": cmd_ingest, "plan": cmd_plan, "approve": cmd_approve,
@@ -123,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     _utf8()
     argv = argv if argv is not None else sys.argv[1:]
     cmd = argv[0] if argv else "plan"
+    if cmd == "ask":
+        return cmd_ask(" ".join(argv[1:]))
     fn = _COMMANDS.get(cmd)
     if fn is None:
         print(__doc__)
