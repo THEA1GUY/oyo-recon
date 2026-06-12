@@ -1,0 +1,38 @@
+# Render deploy (free tier, TESTING ONLY).
+#
+# Known free-tier trade-offs, all mitigated:
+#   * disk is wiped on every restart/deploy  -> backup.py pushes the state to
+#     Supabase Storage and pulls it back on boot (set SUPABASE_URL/KEY)
+#   * service sleeps after 15 min idle       -> ping /login every 10 min with
+#     a free monitor (e.g. UptimeRobot)
+#   * 512 MB RAM                              -> the 120-page PDF parse may OOM;
+#     if it does, free hosting is off the table
+#
+# Secrets (set in the Render dashboard, never in this file):
+#   OPENAI_API_KEY      - the AI features
+#   OYORECON_PASSWORD   - REQUIRED: the sign-in password (real bank data!)
+#   SUPABASE_URL        - https://<project>.supabase.co
+#   SUPABASE_KEY        - a service-role key for the storage bucket
+services:
+  - type: web
+    name: oyo-recon
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m oyorecon.web
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: HOST
+        value: 0.0.0.0
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OYORECON_PASSWORD
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: oyorecon

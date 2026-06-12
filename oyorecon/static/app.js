@@ -370,6 +370,7 @@ function renderRail() {
 async function refresh(showSkeleton = false) {
   if (showSkeleton) skeletonDash();
   const r = await fetch("/api/state");
+  if (r.status === 401) { location.href = "/login"; return; }   // session ended
   STATE = await r.json();
   renderRail();
   renderDash(STATE.reconcile);

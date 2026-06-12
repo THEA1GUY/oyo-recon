@@ -131,6 +131,68 @@ def test_approve_without_plan_is_an_error(monkeypatch):
     assert out["ok"] is False and "No plan" in out["error"]
 
 
+# ---- the password gate -----------------------------------------------------------
+
+def test_no_password_means_open_local_use(monkeypatch):
+    monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
+    assert _client().get("/", follow_redirects=False).status_code == 200
+
+
+def test_password_locks_pages_and_api(monkeypatch):
+    monkeypatch.setenv("OYORECON_PASSWORD", "s3cret")
+    c = _client()
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert c.get("/api/state").status_code == 401
+    assert c.get("/login").status_code == 200          # the door itself is open
+    # static assets stay public (no data in them)
+    assert c.get("/static/app.css").status_code == 200
+
+
+def test_wrong_password_rejected_right_password_grants_session(monkeypatch):
+    monkeypatch.setenv("OYORECON_PASSWORD", "s3cret")
+    _patch_state(monkeypatch)
+    c = _client()
+    assert c.post("/login", data={"password": "nope"}).status_code == 401
+    r = c.post("/login", data={"password": "s3cret"}, follow_redirects=False)
+    assert r.status_code == 303
+    # the session cookie now opens everything
+    assert c.get("/", follow_redirects=False).status_code == 200
+    assert c.get("/api/state").status_code == 200
+
+
+# ---- backup / restore (survive ephemeral hosting) ---------------------------------
+
+def test_backup_zip_roundtrip(monkeypatch, tmp_path):
+    from oyorecon import backup
+    monkeypatch.setattr(backup, "settings", dataclasses.replace(
+        web.settings, db_path=tmp_path / "a" / "oyorecon.db",
+        data_dir=tmp_path / "a" / "data", output_dir=tmp_path / "a" / "output"))
+    (tmp_path / "a" / "data").mkdir(parents=True)
+    (tmp_path / "a" / "output").mkdir(parents=True)
+    (tmp_path / "a" / "oyorecon.db").write_bytes(b"DBDATA")
+    (tmp_path / "a" / "data" / "CASHBOOK.xlsx").write_bytes(b"XLSX")
+    (tmp_path / "a" / "output" / "_last_reconcile.json").write_text('{"ok":true}')
+    blob = backup.make_zip()
+
+    # restore onto a second, empty machine
+    monkeypatch.setattr(backup, "settings", dataclasses.replace(
+        web.settings, db_path=tmp_path / "b" / "oyorecon.db",
+        data_dir=tmp_path / "b" / "data", output_dir=tmp_path / "b" / "output"))
+    n = backup.apply_zip(blob)
+    assert n == 3
+    assert (tmp_path / "b" / "oyorecon.db").read_bytes() == b"DBDATA"
+    assert (tmp_path / "b" / "data" / "CASHBOOK.xlsx").read_bytes() == b"XLSX"
+
+
+def test_backup_is_off_without_supabase_env(monkeypatch):
+    from oyorecon import backup
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+    assert backup.available() is False
+    assert backup.backup_now() is False        # no-op, no crash, no network
+
+
 # ---- the run archive ------------------------------------------------------------
 
 def test_runs_archive_lists_and_serves_past_results(monkeypatch):
