@@ -52,6 +52,16 @@ def test_no_hardcoded_category_names_in_code_findings():
     assert sign_flips  # detected generically
 
 
+def test_months_human_compresses_ranges():
+    from oyorecon.planning import months_human
+    assert months_human(["2025-01", "2025-02", "2025-03"]) == "Jan 2025–Mar 2025"
+    assert months_human(["2025-01", "2025-02", "2025-06"]) \
+        == "Jan 2025–Feb 2025 and Jun 2025"
+    assert months_human(["2024-12", "2025-01"]) == "Dec 2024–Jan 2025"
+    assert months_human(["2025-05"]) == "May 2025"
+    assert months_human([]) == "none"
+
+
 def test_human_reply_is_recorded_and_shown_in_the_draft():
     from oyorecon.pipeline import IngestBundle
     plan = build_plan(IngestBundle(), with_ai=False,

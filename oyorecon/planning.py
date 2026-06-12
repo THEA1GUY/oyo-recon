@@ -34,6 +34,45 @@ class DraftPlan:
         return asdict(self)
 
 
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _fmt_month(ym: str) -> str:
+    """'2025-03' -> 'Mar 2025' (anything unparseable passes through)."""
+    try:
+        y, m = ym.split("-")
+        return f"{_MONTHS[int(m) - 1]} {y}"
+    except (ValueError, IndexError):
+        return ym
+
+
+def months_human(months) -> str:
+    """['2025-01','2025-02','2025-03','2025-06'] -> 'Jan–Mar 2025 and Jun 2025'.
+    Turns raw period lists into readable ranges so the plan reads like a
+    document, not a data dump."""
+    keys = sorted(set(months or []))
+    if not keys:
+        return "none"
+    nums = []
+    for k in keys:
+        try:
+            y, m = k.split("-")
+            nums.append(int(y) * 12 + int(m) - 1)
+        except ValueError:
+            return ", ".join(keys)          # unknown shape — show as-is
+    runs, start = [], 0
+    for i in range(1, len(nums) + 1):
+        if i == len(nums) or nums[i] != nums[i - 1] + 1:
+            a, b = keys[start], keys[i - 1]
+            runs.append(_fmt_month(a) if a == b
+                        else f"{_fmt_month(a)}–{_fmt_month(b)}")
+            start = i
+    if len(runs) == 1:
+        return runs[0]
+    return ", ".join(runs[:-1]) + " and " + runs[-1]
+
+
 def _deterministic_findings(facts: Facts) -> list:
     """Findings derived directly from the facts — generic, no hardcoded names.
     These always appear, with or without AI."""
@@ -44,12 +83,15 @@ def _deterministic_findings(facts: Facts) -> list:
             "text": f"{c['period']} {c['shape']}: conflicting totals "
                     f"{c['differing_totals']} — {c['note']}"})
     for s in facts.sign_flips:
+        n_in = len(s["months_money_in"])
+        n_out = len(s["months_money_out"])
         out.append({
             "kind": "SIGN_FLIP",
-            "text": f"'{s['category']}' flows BOTH ways across months "
-                    f"(money-in: {s['months_money_in']}, "
-                    f"money-out: {s['months_money_out']}). Possible mixed "
-                    f"funding/payment in one column — verify."})
+            "text": f"'{s['category']}' carries money BOTH ways — in during "
+                    f"{n_in} month(s) ({months_human(s['months_money_in'])}), "
+                    f"out during {n_out} month(s) "
+                    f"({months_human(s['months_money_out'])}). One column may "
+                    f"be mixing funding with payments — verify."})
     tie = facts.integrity.get("cashbook_tieout")
     if tie and tie["breaks"]:
         out.append({
@@ -65,8 +107,9 @@ def _deterministic_findings(facts: Facts) -> list:
     if miss:
         out.append({
             "kind": "COVERAGE",
-            "text": f"No adhoc/salary backup for {miss} — those months can't be "
-                    f"salary-reconciled until the files are provided."})
+            "text": f"No salary backup files for {len(miss)} month(s) "
+                    f"({months_human(miss)}) — those months can't be "
+                    f"salary-checked until the files are provided."})
     return out
 
 
@@ -114,49 +157,75 @@ def build_plan(bundle, with_ai: bool = True,
 
 
 def render_plan_text(plan: DraftPlan) -> str:
+    bar = "-" * 70
     L = ["=" * 70,
-         "RECONCILIATION PLAN  (review & edit, then approve before reconciling)",
-         "=" * 70, ""]
+         "RECONCILIATION PLAN",
+         "Review it, reply with any changes, then approve before reconciling.",
+         "=" * 70]
     if getattr(plan, "human_feedback", ""):
-        L += [f"YOUR INSTRUCTION, APPLIED TO THIS DRAFT: {plan.human_feedback}", ""]
-    L.append("INPUTS:")
-    for i in plan.facts.get("inputs", []):
-        L.append(f"  • {i.get('file')}  [{i.get('kind')}]  "
-                 f"months {i.get('months')}")
-    cov = plan.facts.get("coverage", {})
-    L += ["", "COVERAGE:",
-          f"  statement: {cov.get('statement_months')}",
-          f"  cashbook:  {cov.get('cashbook_months')}",
-          f"  adhoc:     {cov.get('adhoc_months')}"]
+        L += ["", "YOUR INSTRUCTION, APPLIED TO THIS DRAFT:",
+              f"  {plan.human_feedback}"]
 
-    L += ["", "DETERMINISTIC FINDINGS (code-certain):"]
-    for f in plan.deterministic_findings:
-        L.append(f"  • [{f['kind']}] {f['text']}")
+    L += ["", "WHAT WAS PROVIDED", bar]
+    kind_names = {"bank_statement": "Bank statement", "cashbook_matrix": "Cashbook",
+                  "adhoc": "Salary backup"}
+    for i in plan.facts.get("inputs", []):
+        months = str(i.get("months") or "")
+        if ".." in months:
+            a, _, b = months.partition("..")
+            months = f"{_fmt_month(a)} to {_fmt_month(b)}"
+        kind = kind_names.get(str(i.get("kind")), str(i.get("kind")))
+        L.append(f"  {kind:14} {i.get('file')}")
+        if months:
+            L.append(f"  {'':14} covers {months}")
+    cov = plan.facts.get("coverage", {})
+
+    def _cov(label, months):
+        if not months:
+            return f"  {label}: none"
+        return f"  {label}: {months_human(months)}  ({len(months)} months)"
+    L += ["",
+          _cov("Months in the bank statement ", cov.get("statement_months")),
+          _cov("Months in the cashbook       ", cov.get("cashbook_months")),
+          _cov("Months with salary backup    ", cov.get("adhoc_months"))]
+
+    L += ["", "WHAT THE CODE IS CERTAIN ABOUT", bar]
+    if plan.deterministic_findings:
+        for f in plan.deterministic_findings:
+            L.append(f"  • [{f['kind']}] {f['text']}")
+    else:
+        L.append("  • nothing flagged")
 
     if plan.batch_evidence:
-        L += ["", "SALARY BATCH DRY-RUN (tried each source vs the bank):"]
+        L += ["", "SALARY DRY-RUN (each payroll file tried against the bank)", bar]
         for ev in plan.batch_evidence:
-            L.append(f"  {ev['period']}:")
+            L.append(f"  {_fmt_month(ev['period'])}:")
             for o in ev["options"]:
                 bulk = o["bulk_payment_candidates"]
-                near = f"matches bank {bulk[0]['amount']} (off {bulk[0]['off_by']})" \
-                    if bulk else "no bulk match found"
-                L.append(f"      {o['source']:14} total {o['support_total']:>14} "
-                         f"-> {near}")
+                near = (f"matches a bank transfer of {bulk[0]['amount']} "
+                        f"(off by {bulk[0]['off_by']})"
+                        if bulk else "no matching bank transfer found")
+                L.append(f"      {o['source']:14} total {o['support_total']:>14}"
+                         f"  ->  {near}")
             L.append(f"      ? {ev['question']}")
 
-    L += ["", f"AI FINDINGS (verified — every number grounded){'' if plan.used_ai else ' [AI off]'}:"]
-    for o in plan.ai_findings:
-        sev = o.get("severity", "info").upper()
-        L.append(f"  • [{sev}] {o.get('title')}: {o.get('detail')}")
+    L += ["", "WHAT THE AI NOTICED (every number re-checked by the code)"
+             + ("" if plan.used_ai else "  [AI off]"), bar]
+    if plan.ai_findings:
+        for o in plan.ai_findings:
+            sev = o.get("severity", "info").upper()
+            L.append(f"  • [{sev}] {o.get('title')}: {o.get('detail')}")
+    else:
+        L.append("  • nothing beyond the code-certain findings above")
     if plan.unverified_flags:
-        L += ["", "⚠ AI FLAGS THAT COULD NOT BE GROUNDED (verify manually, NOT trusted):"]
+        L += ["", "AI SUSPICIONS THE CODE COULD NOT VERIFY (caution — not proven)", bar]
         for u in plan.unverified_flags:
             o = u["observation"]
-            L.append(f"  • {o.get('title')}: {o.get('detail')}  "
-                     f"(ungrounded: {u['ungrounded']})")
+            L.append(f"  • {o.get('title')}: {o.get('detail')}")
+            L.append("    (figures it could not verify: "
+                     f"{', '.join(map(str, u['ungrounded']))})")
 
-    L += ["", "QUESTIONS FOR YOU (edit/answer before approving):"]
+    L += ["", "QUESTIONS FOR YOU (answer or reply before approving)", bar]
     for q in plan.questions:
         if isinstance(q, dict):
             L.append(f"  ? {q.get('question')}")
