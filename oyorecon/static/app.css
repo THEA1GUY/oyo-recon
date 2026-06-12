@@ -106,6 +106,11 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .topbar { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 26px; gap: 14px; }
 .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--mut); margin-bottom: 5px; }
 .topbar h1 { font-size: 19px; font-weight: 650; }
+#runSelect {
+  background: #fff; border: 1px solid var(--line2); border-radius: 8px;
+  padding: 8px 10px; font-size: 12.5px; font-family: inherit; color: var(--ink);
+  cursor: pointer;
+}
 
 /* hero — an editorial stat, not a billboard */
 .hero { padding: 6px 0 22px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }

@@ -109,6 +109,12 @@ CREATE TABLE IF NOT EXISTS exception (
     attribution TEXT NOT NULL DEFAULT 'UNKNOWN'  -- SYSTEM | RECORD | UNKNOWN
 );
 
+CREATE TABLE IF NOT EXISTS run_result (
+    run_id      INTEGER PRIMARY KEY REFERENCES runs(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    result_json TEXT NOT NULL              -- the full reconcile summary, as shown
+);
+
 CREATE INDEX IF NOT EXISTS idx_bankline_run    ON bank_line(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_cashbook_run    ON cashbook_entry(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_exception_run   ON exception(run_id);
@@ -229,6 +235,31 @@ def approve_latest_plan(conn, approved_by: str = "user") -> Optional[int]:
         return None
     approve_plan(conn, row["id"], approved_by)
     return row["id"]
+
+
+def save_run_result(conn, run_id: int, result_json: str) -> None:
+    """Keep the full reconcile summary so past runs can be viewed later."""
+    conn.execute(
+        "INSERT OR REPLACE INTO run_result(run_id, result_json) VALUES (?,?)",
+        (run_id, result_json))
+    conn.execute("UPDATE runs SET status='reconciled' WHERE id=?", (run_id,))
+    conn.commit()
+
+
+def list_runs(conn) -> list[dict]:
+    """Every run, newest first, with whether a viewable result is stored."""
+    rows = conn.execute(
+        """SELECT r.id, r.created_at, r.label, r.status,
+                  EXISTS(SELECT 1 FROM run_result rr WHERE rr.run_id = r.id)
+                      AS has_result
+           FROM runs r ORDER BY r.id DESC""").fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_run_result(conn, run_id: int) -> Optional[str]:
+    row = conn.execute("SELECT result_json FROM run_result WHERE run_id=?",
+                       (run_id,)).fetchone()
+    return row["result_json"] if row else None
 
 
 def save_adhoc_table(conn, run_id: int, table, period: Optional[str] = None) -> int:

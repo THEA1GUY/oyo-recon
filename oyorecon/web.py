@@ -136,11 +136,28 @@ def api_approve() -> dict:
 
 @app.post("/api/reconcile")
 def api_reconcile() -> dict:
-    out = service.run_reconcile()
+    try:
+        out = service.run_reconcile()
+    except Exception as e:  # noqa: BLE001 — a bad input file must not 500 the app
+        return {"ok": False, "error": f"Reconcile failed: {type(e).__name__}: {e}"}
     if out.get("ok"):
         _reconcile_cache().parent.mkdir(parents=True, exist_ok=True)
         _reconcile_cache().write_text(json.dumps(out, default=str),
                                       encoding="utf-8")
+    return out
+
+
+@app.get("/api/runs")
+def api_runs() -> dict:
+    """Past runs, newest first — the archive."""
+    return {"runs": service.list_runs()}
+
+
+@app.get("/api/runs/{run_id}")
+def api_run(run_id: int) -> dict:
+    out = service.get_run_result(run_id)
+    if out is None:
+        return {"ok": False, "error": f"Run #{run_id} has no stored result."}
     return out
 
 

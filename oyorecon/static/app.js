@@ -353,15 +353,15 @@ function renderRail() {
 
   $("#btnPlan").disabled = !haveFiles;
   $("#btnApprove").disabled = !(plan.exists && !plan.approved);
-  $("#btnReconcile").disabled = !plan.approved;
+  $("#btnReconcile").disabled = !(plan.approved && haveFiles);
   $("#btnViewPlan").hidden = !plan.text;
 
   const top = $("#topStatus");
   if (rec && rec.ok) top.textContent = `Run #${rec.run_id} — reconciled`;
+  else if (!haveFiles) top.textContent = "Add your files to begin";
   else if (plan.approved) top.textContent = "Plan approved — ready to reconcile";
   else if (plan.exists) top.textContent = "Plan built — awaiting your approval";
-  else if (haveFiles) top.textContent = "Files ready — build the plan";
-  else top.textContent = "Add your files to begin";
+  else top.textContent = "Files ready — build the plan";
 
   $("#btnDownload").hidden = !s.report_ready;
 }
@@ -373,6 +373,22 @@ async function refresh(showSkeleton = false) {
   STATE = await r.json();
   renderRail();
   renderDash(STATE.reconcile);
+  loadRuns();
+}
+
+/* ---------- run history (the archive) ---------- */
+async function loadRuns() {
+  try {
+    const out = await (await fetch("/api/runs")).json();
+    const runs = (out.runs || []).filter((r) => r.has_result);
+    const sel = $("#runSelect");
+    sel.hidden = !runs.length;
+    if (!runs.length) return;
+    sel.innerHTML = runs.map((r) =>
+      `<option value="${r.id}">Run #${r.id} · ${
+        esc(String(r.created_at || "").slice(0, 16))}</option>`).join("");
+    if (STATE?.reconcile?.run_id) sel.value = String(STATE.reconcile.run_id);
+  } catch { /* the archive is optional — never break the page over it */ }
 }
 
 /* ---------- actions ---------- */
@@ -423,6 +439,16 @@ function wire() {
     } catch { toast("Reconcile failed — is the server still running?", "bad"); }
     busy($("#btnReconcile"), false);
     refresh();
+  };
+
+  $("#runSelect").onchange = async (e) => {
+    const id = e.target.value;
+    try {
+      const out = await (await fetch("/api/runs/" + id)).json();
+      if (out.ok === false) { toast(out.error, "bad"); return; }
+      renderDash(out);
+      toast(`Showing run #${id} from the archive.`);
+    } catch { toast("Could not load that run.", "bad"); }
   };
 
   $("#askForm").onsubmit = ask;

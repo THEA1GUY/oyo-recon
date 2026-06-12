@@ -116,6 +116,35 @@ def test_approve_without_plan_is_an_error(monkeypatch):
     assert out["ok"] is False and "No plan" in out["error"]
 
 
+# ---- the run archive ------------------------------------------------------------
+
+def test_runs_archive_lists_and_serves_past_results(monkeypatch):
+    monkeypatch.setattr(service, "list_runs", lambda: [
+        {"id": 15, "created_at": "2026-06-12 11:00:00", "label": "reconcile",
+         "status": "reconciled", "has_result": 1},
+        {"id": 14, "created_at": "2026-06-12 10:00:00", "label": "reconcile",
+         "status": "reconciled", "has_result": 0}])
+    monkeypatch.setattr(service, "get_run_result",
+                        lambda rid: {"ok": True, "run_id": rid} if rid == 15 else None)
+    c = _client()
+    runs = c.get("/api/runs").json()["runs"]
+    assert [r["id"] for r in runs] == [15, 14]
+    assert c.get("/api/runs/15").json()["run_id"] == 15
+    out = c.get("/api/runs/14").json()
+    assert out["ok"] is False and "no stored result" in out["error"]
+
+
+def test_run_result_roundtrip_through_sqlite(tmp_path):
+    from oyorecon import storage
+    conn = storage.connect(tmp_path / "t.db")
+    rid = storage.create_run(conn, label="reconcile")
+    storage.save_run_result(conn, rid, json.dumps({"ok": True, "run_id": rid}))
+    runs = storage.list_runs(conn)
+    assert runs[0]["id"] == rid and runs[0]["has_result"]
+    assert json.loads(storage.get_run_result(conn, rid))["ok"] is True
+    assert storage.get_run_result(conn, rid + 99) is None
+
+
 # ---- /api/remove ---------------------------------------------------------------
 
 def test_remove_deletes_a_data_file(monkeypatch, tmp_path):

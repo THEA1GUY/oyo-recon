@@ -124,7 +124,7 @@ def run_reconcile() -> dict:
     for e in exceptions:
         by_kind[e.kind] = by_kind.get(e.kind, 0) + 1
 
-    return {
+    out = {
         "ok": True,
         "run_id": run_id,
         "partition_holds": check_partition(result, bundle.statement_lines, rows),
@@ -153,3 +153,17 @@ def run_reconcile() -> dict:
         "top": [{"risk": e.risk_score, "kind": e.kind, "detail": e.detail[:90]}
                 for e in exceptions[:10]],
     }
+    # archive the summary so past runs stay viewable (money kept as strings)
+    storage.save_run_result(conn, run_id, json.dumps(out, default=str))
+    return out
+
+
+def list_runs() -> list[dict]:
+    """Every past run, newest first."""
+    return storage.list_runs(storage.connect())
+
+
+def get_run_result(run_id: int) -> dict | None:
+    """The stored summary of one past run (or None if it has none)."""
+    raw = storage.get_run_result(storage.connect(), run_id)
+    return json.loads(raw) if raw else None
