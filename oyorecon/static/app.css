@@ -44,7 +44,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .brand { display: flex; align-items: center; gap: 11px; }
 .mark {
   width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
-  background: var(--ink); color: #fff; font-size: 17px; font-family: Georgia, serif;
+  background: var(--ink); color: #fff; font-size: 16px; font-weight: 600;
 }
 .brand-name { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
 .brand-sub { font-size: 11.5px; color: var(--mut); }
@@ -188,14 +188,40 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .fade { animation: fade .25s ease-out both; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
-/* ===== ask chat ===== */
-.askwrap {
-  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
-  padding: 20px 22px; margin-top: 8px;
+/* ===== ask chat — floating panel, always within reach ===== */
+.ask-launch {
+  position: fixed; right: 22px; bottom: 22px; width: 48px; height: 48px;
+  border-radius: 50%; background: var(--ink); color: #fff; border: 0;
+  cursor: pointer; display: grid; place-items: center; z-index: 60;
+  box-shadow: 0 8px 24px rgba(28, 25, 23, .28); transition: transform .15s;
 }
-.ask-head h2 { font-size: 14px; margin-bottom: 4px; }
-.chat { display: flex; flex-direction: column; gap: 14px; margin: 16px 0 4px; }
-.chat:empty { margin: 0; }
+.ask-launch:hover { transform: scale(1.06); }
+.ask-launch .dot {
+  position: absolute; top: 1px; right: 1px; width: 11px; height: 11px;
+  border-radius: 50%; background: var(--red); border: 2px solid #fff;
+}
+.ask-panel {
+  position: fixed; right: 22px; bottom: 82px;
+  width: min(400px, calc(100vw - 32px));
+  height: min(540px, calc(100vh - 120px));
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(28, 25, 23, .22);
+  display: flex; flex-direction: column; z-index: 60;
+  animation: rise .18s ease-out both;
+}
+.ask-panel[hidden] { display: none; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.ask-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 14px 16px 11px; border-bottom: 1px solid var(--line);
+}
+.ask-head h2 { font-size: 13.5px; margin-bottom: 3px; }
+.ask-head .x { background: none; border: 0; color: var(--mut); font-size: 13px; cursor: pointer; padding: 2px 4px; }
+.ask-head .x:hover { color: var(--ink); }
+.chat {
+  flex: 1; overflow-y: auto; display: flex; flex-direction: column;
+  gap: 14px; padding: 14px 16px;
+}
 .msg { max-width: 86%; font-size: 13.5px; line-height: 1.6; animation: fade .25s both; }
 .msg.user {
   align-self: flex-end; background: var(--paper); border: 1px solid var(--line);
@@ -215,7 +241,10 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .typing i:nth-child(2) { animation-delay: .2s; }
 .typing i:nth-child(3) { animation-delay: .4s; }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-.ask-form { display: flex; gap: 10px; margin-top: 12px; }
+.ask-form {
+  display: flex; gap: 8px; padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
 .ask-form input {
   flex: 1; background: #fff; color: var(--ink); border: 1px solid var(--line2);
   border-radius: 8px; padding: 10px 14px; font-size: 13.5px; outline: none;

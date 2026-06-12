@@ -420,6 +420,8 @@ function wire() {
   };
 
   $("#askForm").onsubmit = ask;
+  $("#askLaunch").onclick = toggleAsk;
+  $("#askClose").onclick = () => { $("#askPanel").hidden = true; };
 }
 
 async function approve() {
@@ -435,14 +437,31 @@ function openPlan(text) {
   $("#planModal").hidden = false;
 }
 
-/* ---------- ask the accountant ---------- */
+/* ---------- ask the accountant (floating panel) ---------- */
 function bubble(html, cls) {
+  const chat = $("#chat");
   const el = document.createElement("div");
   el.className = "msg " + cls;
   el.innerHTML = html;
-  $("#chat").appendChild(el);
-  el.scrollIntoView({ behavior: "smooth", block: "end" });
+  chat.appendChild(el);
+  chat.scrollTop = chat.scrollHeight;     // scroll the panel, not the page
   return el;
+}
+
+function openAsk() {
+  $("#askPanel").hidden = false;
+  $("#askDot").hidden = true;
+  if (!$("#chat").children.length) {
+    bubble("Ask me anything about the records — for example: " +
+           "“where did the gap come from?” or " +
+           "“was the March payroll actually paid?”", "bot");
+  }
+  $("#askInput").focus();
+}
+
+function toggleAsk() {
+  if ($("#askPanel").hidden) openAsk();
+  else $("#askPanel").hidden = true;
 }
 
 async function ask(e) {
@@ -474,6 +493,8 @@ async function ask(e) {
     }
   } catch { wait.innerHTML = "<b>Problem:</b> the request failed — is the server running?"; }
   $("#askBtn").disabled = false;
+  $("#chat").scrollTop = $("#chat").scrollHeight;
+  if ($("#askPanel").hidden) $("#askDot").hidden = false;   // unread mark
 }
 
 /* ---------- boot ---------- */

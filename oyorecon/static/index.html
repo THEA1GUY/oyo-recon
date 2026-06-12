@@ -84,23 +84,32 @@
     </header>
 
     <section id="dash"><!-- dashboard renders here --></section>
-
-    <!-- ===== ask the accountant ===== -->
-    <section class="askwrap">
-      <div class="ask-head">
-        <h2>Ask the accountant</h2>
-        <p class="hint">Ask anything — “where did the gap come from?”, “was the
-           March payroll actually paid?”. It investigates with the code-checked
-           tools before answering; any figure it can't prove is flagged.</p>
-      </div>
-      <div class="chat" id="chat"></div>
-      <form class="ask-form" id="askForm">
-        <input type="text" id="askInput" placeholder="Ask a question about the records…"
-               autocomplete="off">
-        <button class="btn" id="askBtn" type="submit">Ask</button>
-      </form>
-    </section>
   </main>
+</div>
+
+<!-- ===== ask the accountant — floating, always within reach ===== -->
+<button class="ask-launch" id="askLaunch" aria-label="Ask the accountant">
+  <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+    <path d="M10 2.5c-4.4 0-8 2.9-8 6.5 0 1.6.7 3 1.9 4.1-.2 1-.7 2-1.5 2.9 1.6-.1 3-.6 4-1.3.6.2 1.2.3 1.8.3.6 1.7 2.7 3 5.2 3 .5 0 1-.1 1.5-.2.8.5 1.8.9 3 1-.6-.7-1-1.4-1.1-2.1.9-.8 1.4-1.8 1.4-2.9 0-1.7-1.3-3.2-3.2-3.9C14.6 5.5 12.5 2.5 10 2.5z"
+          fill="currentColor"/></svg>
+  <span class="dot" id="askDot" hidden></span>
+</button>
+
+<div class="ask-panel" id="askPanel" hidden>
+  <div class="ask-head">
+    <div>
+      <h2>Ask the accountant</h2>
+      <p class="hint">Every figure in an answer is checked by the code;
+         anything unproven is flagged.</p>
+    </div>
+    <button class="x" id="askClose" aria-label="Close">✕</button>
+  </div>
+  <div class="chat" id="chat"></div>
+  <form class="ask-form" id="askForm">
+    <input type="text" id="askInput" placeholder="Ask about the records…"
+           autocomplete="off">
+    <button class="btn" id="askBtn" type="submit">Ask</button>
+  </form>
 </div>
 
 <!-- plan modal -->
