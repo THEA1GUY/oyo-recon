@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OYO Recon — Reconciliation Dashboard</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧾</text></svg>">
+<title>OYO Recon — Reconciliation</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%231c1917'/><text x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='Georgia'>₦</text></svg>">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <div class="app">
 
-  <!-- ===== left rail: the 4-step workflow ===== -->
+  <!-- ===== left rail: the workflow ===== -->
   <aside class="side">
     <div class="brand">
-      <div class="logo">₦</div>
+      <div class="mark">₦</div>
       <div>
         <div class="brand-name">OYO Recon</div>
-        <div class="brand-sub">Books vs Bank · IRS</div>
+        <div class="brand-sub">Internal Revenue Service</div>
       </div>
     </div>
 
@@ -24,75 +24,80 @@
       <div class="step" id="step-files">
         <div class="step-head"><span class="step-dot" data-dot>1</span>
           <span class="step-title">Add your files</span>
-          <span class="chip" data-chip>…</span></div>
+          <span class="status" data-chip></span></div>
         <div class="step-body">
           <div class="filelist" id="fileList"><div class="skeleton sk-line"></div></div>
           <input type="file" id="fileInput" multiple hidden>
-          <button class="btn ghost sm" id="btnUpload">⬆ Upload files</button>
+          <button class="btn ghost sm" id="btnUpload">Upload files</button>
         </div>
       </div>
 
       <div class="step" id="step-plan">
         <div class="step-head"><span class="step-dot" data-dot>2</span>
           <span class="step-title">Build the plan</span>
-          <span class="chip" data-chip>…</span></div>
+          <span class="status" data-chip></span></div>
         <div class="step-body">
           <p class="hint">The AI looks for problems; the code checks every
              number it reports.</p>
-          <button class="btn sm" id="btnPlan">Build / rebuild plan</button>
-          <button class="btn ghost sm" id="btnViewPlan" hidden>Read the plan</button>
+          <div class="row">
+            <button class="btn ghost sm" id="btnPlan">Build plan</button>
+            <button class="btn link sm" id="btnViewPlan" hidden>Read it</button>
+          </div>
         </div>
       </div>
 
       <div class="step" id="step-approve">
         <div class="step-head"><span class="step-dot" data-dot>3</span>
           <span class="step-title">Approve it</span>
-          <span class="chip" data-chip>…</span></div>
+          <span class="status" data-chip></span></div>
         <div class="step-body">
           <p class="hint">Your decision. Nothing reconciles until you approve.</p>
-          <button class="btn sm" id="btnApprove">Approve plan</button>
+          <button class="btn ghost sm" id="btnApprove">Approve plan</button>
         </div>
       </div>
 
       <div class="step" id="step-recon">
         <div class="step-head"><span class="step-dot" data-dot>4</span>
           <span class="step-title">Reconcile</span>
-          <span class="chip" data-chip>…</span></div>
+          <span class="status" data-chip></span></div>
         <div class="step-body">
           <p class="hint">Books vs bank, month by month, to the kobo.</p>
-          <button class="btn primary sm" id="btnReconcile">▶ Run reconciliation</button>
+          <button class="btn sm" id="btnReconcile">Run reconciliation</button>
         </div>
       </div>
     </nav>
 
-    <div class="side-foot">🔒 Runs only on this computer.<br>Your files never go online.</div>
+    <div class="side-foot">
+      <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5A1.5 1.5 0 0 1 12.5 15h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4zm2 0h4V5a2 2 0 1 0-4 0v2z" fill="currentColor"/></svg>
+      Runs only on this computer. Your files never go online.
+    </div>
   </aside>
 
   <!-- ===== main column ===== -->
   <main class="main">
-    <header class="topbar fade-up">
+    <header class="topbar">
       <div>
-        <h1>Reconciliation Dashboard</h1>
-        <span class="chip big" id="topStatus">loading…</span>
+        <div class="eyebrow">Bank reconciliation</div>
+        <h1 id="topStatus">Loading…</h1>
       </div>
-      <a class="btn ghost" id="btnDownload" href="/download" hidden>⬇ Excel report</a>
+      <a class="btn ghost" id="btnDownload" href="/download" hidden>Download Excel report</a>
     </header>
 
     <section id="dash"><!-- dashboard renders here --></section>
 
     <!-- ===== ask the accountant ===== -->
-    <section class="askwrap fade-up">
+    <section class="askwrap">
       <div class="ask-head">
-        <h2>💬 Ask the accountant</h2>
+        <h2>Ask the accountant</h2>
         <p class="hint">Ask anything — “where did the gap come from?”, “was the
            March payroll actually paid?”. It investigates with the code-checked
-           tools before answering; any figure it can't prove gets flagged.</p>
+           tools before answering; any figure it can't prove is flagged.</p>
       </div>
       <div class="chat" id="chat"></div>
       <form class="ask-form" id="askForm">
-        <input type="text" id="askInput" placeholder="Type your question…"
+        <input type="text" id="askInput" placeholder="Ask a question about the records…"
                autocomplete="off">
-        <button class="btn primary" id="askBtn" type="submit">Ask</button>
+        <button class="btn" id="askBtn" type="submit">Ask</button>
       </form>
     </section>
   </main>
@@ -103,11 +108,11 @@
   <div class="modal">
     <div class="modal-head">
       <h3>The draft plan</h3>
-      <button class="x" id="planClose">✕</button>
+      <button class="x" id="planClose" aria-label="Close">✕</button>
     </div>
     <pre id="planText"></pre>
     <div class="modal-foot">
-      <button class="btn primary" id="planApprove">Approve this plan</button>
+      <button class="btn" id="planApprove">Approve this plan</button>
     </div>
   </div>
 </div>
