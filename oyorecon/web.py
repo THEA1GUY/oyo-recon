@@ -102,6 +102,20 @@ async def api_upload(files: list[UploadFile]) -> dict:
     return {"ok": True, "saved": saved}
 
 
+@app.post("/api/remove")
+def api_remove(payload: dict = Body(...)) -> dict:
+    """Delete an input file from the data folder. Only bare file names inside
+    the data folder are accepted — no paths, nothing outside it."""
+    name = Path(str(payload.get("name", ""))).name     # strip any path tricks
+    if not name:
+        return {"ok": False, "error": "No file named."}
+    src = settings.data_dir / name
+    if not src.is_file():
+        return {"ok": False, "error": f"'{name}' is not in the data folder."}
+    src.unlink()
+    return {"ok": True, "removed": name}
+
+
 @app.post("/api/plan")
 def api_plan() -> dict:
     try:

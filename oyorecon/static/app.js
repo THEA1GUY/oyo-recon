@@ -317,13 +317,19 @@ function renderRail() {
   const haveFiles = !!(inp && inp.statement_present && inp.cashbook_present);
 
   if (inp) {
-    const name = (p) => esc(String(p).split(/[\\/]/).pop());
-    $("#fileList").innerHTML =
-      `<div><span class="lbl">Statement</span>${inp.statement_file
-          ? "<b>" + name(inp.statement_file) + "</b>" : "<i>none yet</i>"}</div>
-       <div><span class="lbl">Cashbook</span>${inp.cashbook_file
-          ? "<b>" + name(inp.cashbook_file) + "</b>" : "<i>none yet</i>"}</div>
-       <div><span class="lbl">Support</span>${inp.adhoc_files.length} file(s)</div>`;
+    const name = (p) => String(p).split(/[\\/]/).pop();
+    const row = (lbl, path) => path
+      ? `<div class="frow"><span class="lbl">${lbl}</span>
+         <b>${esc(name(path))}</b>
+         <button class="frm" data-rm="${esc(name(path))}"
+                 title="Remove this file">✕</button></div>`
+      : `<div class="frow"><span class="lbl">${lbl}</span><i>none yet</i></div>`;
+    let h = row("Statement", inp.statement_file) +
+            row("Cashbook", inp.cashbook_file);
+    if (inp.adhoc_files.length)
+      inp.adhoc_files.forEach((f) => { h += row("Support", f); });
+    else h += row("Support", null);
+    $("#fileList").innerHTML = h;
   } else {
     $("#fileList").innerHTML = `<i>${esc(s.error || "could not read the folder")}</i>`;
   }
@@ -422,6 +428,21 @@ function wire() {
   $("#askForm").onsubmit = ask;
   $("#askLaunch").onclick = toggleAsk;
   $("#askClose").onclick = () => { $("#askPanel").hidden = true; };
+
+  // one handler for every ✕ in the file list (the list re-renders often)
+  $("#fileList").onclick = async (e) => {
+    const btn = e.target.closest("[data-rm]");
+    if (!btn) return;
+    const f = btn.dataset.rm;
+    if (!confirm(`Remove "${f}" from the system?`)) return;
+    try {
+      const out = await (await fetch("/api/remove", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: f }) })).json();
+      toast(out.ok ? `Removed ${f}.` : out.error, out.ok ? "" : "bad");
+    } catch { toast("Remove failed.", "bad"); }
+    refresh();
+  };
 }
 
 async function approve() {

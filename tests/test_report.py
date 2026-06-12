@@ -53,11 +53,14 @@ def test_reconciliation_sheet_uses_live_formulas(tmp_path):
     write_report(bundle, result, [], [], out, tieout=tie)
     with ZipFile(out) as z:
         blob = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xml"))
-    assert b"B5-C5" in blob                      # opening difference
-    assert b"B6-C6" in blob                      # closing difference
-    assert b"B9-C9" in blob                      # first month's difference
-    assert b"IF(ROUND(D5" in blob                # the arithmetic proof
+    assert b"B6-C6" in blob                      # opening difference
+    assert b"B7-C7" in blob                      # closing difference
+    assert b"B10-C10" in blob                    # first month's difference
+    assert b"IF(ROUND(D6" in blob                # the arithmetic proof
     assert b'"REVIEW"' in blob                   # live review counter
+    # and it prints as a formal document
+    assert b"BANK RECONCILIATION STATEMENT" in blob
+    assert b"Prepared by" in blob                # signature block
 
 
 def test_salary_sheet_stamped_with_tieout_and_unpaid(tmp_path):

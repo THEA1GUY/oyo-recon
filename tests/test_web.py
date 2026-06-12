@@ -116,6 +116,28 @@ def test_approve_without_plan_is_an_error(monkeypatch):
     assert out["ok"] is False and "No plan" in out["error"]
 
 
+# ---- /api/remove ---------------------------------------------------------------
+
+def test_remove_deletes_a_data_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(web, "settings",
+                        dataclasses.replace(web.settings, data_dir=tmp_path))
+    f = tmp_path / "CASHBOOK.xlsx"
+    f.write_text("x")
+    out = _client().post("/api/remove", json={"name": "CASHBOOK.xlsx"}).json()
+    assert out["ok"] is True
+    assert not f.exists()
+
+
+def test_remove_rejects_paths_outside_the_data_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(web, "settings",
+                        dataclasses.replace(web.settings, data_dir=tmp_path))
+    secret = tmp_path.parent / "secret.txt"
+    secret.write_text("x")
+    out = _client().post("/api/remove", json={"name": "../secret.txt"}).json()
+    assert out["ok"] is False
+    assert secret.exists()                  # path tricks change nothing
+
+
 # ---- /api/ask -------------------------------------------------------------------
 
 def test_ask_returns_checked_answer_with_trail(monkeypatch):

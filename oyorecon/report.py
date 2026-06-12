@@ -24,6 +24,19 @@ def _f(d) -> float:
     return float(d) if d is not None else 0.0
 
 
+def _print_setup(ws, landscape: bool = False, repeat_header_row: int | None = None):
+    """Make a sheet print like a document: A4, one page wide, numbered pages,
+    and the header row repeated at the top of every printed page."""
+    ws.set_paper(9)                      # A4
+    if landscape:
+        ws.set_landscape()
+    ws.fit_to_pages(1, 0)                # one page wide, as many pages long
+    ws.set_margins(left=0.6, right=0.6, top=0.75, bottom=0.75)
+    ws.set_footer("&LOYO Recon&CPage &P of &N&R&D")
+    if repeat_header_row is not None:
+        ws.repeat_rows(repeat_header_row)
+
+
 def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
                  salary=None, tieout=None) -> str:
     out_path = Path(out_path)
@@ -66,6 +79,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     ws.set_column(3, 3, 70)
     ws.autofilter(0, 0, max(len(exceptions), 1), len(cols) - 1)
     ws.freeze_panes(1, 0)
+    _print_setup(ws, landscape=True, repeat_header_row=0)
     n_exc = len(exceptions)
 
     # ---------- Matches sheet ----
@@ -83,6 +97,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     wm.set_column(2, 2, 16)
     wm.set_column(5, 5, 50)
     wm.freeze_panes(1, 0)
+    _print_setup(wm, landscape=True, repeat_header_row=0)
     n_match = len(result.matches)
 
     # ---------- Unmatched sheet ----
@@ -107,6 +122,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     wu.set_column(2, 2, 16)
     wu.set_column(3, 3, 60)
     wu.freeze_panes(1, 0)
+    _print_setup(wu, repeat_header_row=0)
 
     # ---------- Salary sheet (batch tie-out proof + unpaid worklist) ----
     if wsal is not None:
@@ -167,32 +183,50 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wsal.set_column(1, 1, 18)
         wsal.set_column(2, 4, 18)
         wsal.set_column(9, 9, 60)
+        _print_setup(wsal, landscape=True)
 
-    # ---------- Reconciliation sheet (the books-vs-bank tie-out statement) ----
+    # ---------- Reconciliation sheet — a formal, print-ready statement ----
     if wrec is not None:
+        from datetime import date as _date
         good = wb.add_format({"bg_color": "#C6EFCE"})      # green = ties
         warn = wb.add_format({"bg_color": "#FFEB9C"})      # amber = review
-        wrec.write(0, 0, "OYO RECON — RECONCILIATION STATEMENT (books vs bank)", title)
-        wrec.write(1, 0, "Where the cashbook (books) and the bank statement agree, "
-                         "and where they differ — every naira of the gap localised "
-                         "to a month.")
-        # opening / closing positions
+        org = wb.add_format({"bold": True, "font_size": 16})
+        doc = wb.add_format({"bold": True, "font_size": 12,
+                             "font_color": "#444444"})
+        sub = wb.add_format({"italic": True, "font_color": "#777777"})
+        sig = wb.add_format({"top": 1})
+        sig_lbl = wb.add_format({"font_color": "#777777", "font_size": 9})
+
+        wrec.hide_gridlines(2)           # a document, not a spreadsheet grid
+        p_from = tieout.months[0].period if tieout.months else ""
+        p_to = tieout.months[-1].period if tieout.months else ""
+        wrec.write(0, 0, "OYO STATE INTERNAL REVENUE SERVICE", org)
+        wrec.write(1, 0, "BANK RECONCILIATION STATEMENT — BOOKS vs BANK", doc)
+        wrec.write(2, 0, f"Period covered: {p_from} to {p_to}     ·     "
+                         f"Prepared: {_date.today().isoformat()}", sub)
+
+        # opening / closing positions.
         # Live formulas throughout (with cached values for viewers that don't
         # recalc): an auditor can click any difference / gap / proof cell and
         # see exactly which cells it is derived from.
-        wrec.write_row(3, 0, ["", "Bank", "Books (cashbook)", "Difference"], head)
-        wrec.write(4, 0, "Opening balance", bold)
-        wrec.write_number(4, 1, _f(tieout.bank_opening), naira)
-        wrec.write_number(4, 2, _f(tieout.cashbook_opening), naira)
-        wrec.write_formula(4, 3, "=B5-C5", naira, _f(tieout.opening_difference))
-        wrec.write(5, 0, "Closing balance", bold)
-        wrec.write_number(5, 1, _f(tieout.bank_closing), naira)
-        wrec.write_number(5, 2, _f(tieout.cashbook_closing), naira)
-        wrec.write_formula(5, 3, "=B6-C6", naira, _f(tieout.closing_difference))
+        hd = 4
+        op, cl = hd + 1, hd + 2          # 0-based rows for opening / closing
+        wrec.write_row(hd, 0, ["", "Bank", "Books (cashbook)", "Difference"], head)
+        wrec.write(op, 0, "Opening balance", bold)
+        wrec.write_number(op, 1, _f(tieout.bank_opening), naira)
+        wrec.write_number(op, 2, _f(tieout.cashbook_opening), naira)
+        wrec.write_formula(op, 3, f"=B{op + 1}-C{op + 1}", naira,
+                           _f(tieout.opening_difference))
+        wrec.write(cl, 0, "Closing balance", bold)
+        wrec.write_number(cl, 1, _f(tieout.bank_closing), naira)
+        wrec.write_number(cl, 2, _f(tieout.cashbook_closing), naira)
+        wrec.write_formula(cl, 3, f"=B{cl + 1}-C{cl + 1}", naira,
+                           _f(tieout.closing_difference))
+
         # monthly movement table
         mcols2 = ["Month", "Bank net", "Books net", "Difference",
                   "Running gap", "Status"]
-        hr = 7
+        hr = cl + 2
         wrec.write_row(hr, 0, mcols2, head)
         for i, m in enumerate(tieout.months, start=hr + 1):
             fmt = good if m.status == "TIES" else (warn if m.status == "REVIEW" else None)
@@ -218,7 +252,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wrec.write(tr + 3, 0, "Arithmetic consistent (no naira lost)")
         wrec.write_formula(
             tr + 3, 1,
-            f'=IF(ROUND(D5+D{tr + 1}-D6,2)=0,"YES","NO")',
+            f'=IF(ROUND(D{op + 1}+D{tr + 1}-D{cl + 1},2)=0,"YES","NO")',
             good if tieout.consistent else risk_hi,
             "YES" if tieout.consistent else "NO")
         wrec.write(tr + 4, 0, "Months needing review")
@@ -233,8 +267,20 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         for note in getattr(tieout, "redated", []):
             nr += 1
             wrec.write(nr, 0, f"DATE CORRECTED: {note}", warn)
+
+        # signature block — the document is only finished when humans sign it
+        sr = nr + 4
+        for c0, who in ((0, "Prepared by"), (2, "Reviewed by"),
+                        (4, "Approved by")):
+            wrec.merge_range(sr, c0, sr, c0 + 1, "", sig)
+            wrec.write(sr + 1, c0, f"{who} — name / signature / date", sig_lbl)
+
         wrec.set_column(0, 0, 22)
         wrec.set_column(1, 4, 18)
+        wrec.set_column(5, 5, 12)
+        wrec.set_tab_color("#1F6B3B")
+        wrec.activate()                  # the document opens on the statement
+        _print_setup(wrec, landscape=False, repeat_header_row=hr)
 
     # ---------- Summary sheet (LIVE formulas) ----
     s.write(0, 0, "OYO RECON — RECONCILIATION SUMMARY", title)
@@ -270,6 +316,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     s.write_formula(row + 2, 1, '=COUNTIF(Exceptions!A2:A100000,">=80")')
     s.set_column(0, 0, 34)
     s.set_column(1, 1, 18)
+    _print_setup(s)
 
     wb.close()
     return str(out_path)
