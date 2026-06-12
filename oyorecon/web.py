@@ -117,9 +117,12 @@ def api_remove(payload: dict = Body(...)) -> dict:
 
 
 @app.post("/api/plan")
-def api_plan() -> dict:
+def api_plan(payload: dict = Body(default={})) -> dict:
+    """Build (or rebuild) the draft plan. `feedback` in the body is the
+    human's reply to the previous draft — their instruction is applied."""
+    feedback = str(payload.get("feedback", "")).strip() or None
     try:
-        out = service.make_plan(with_ai=True)
+        out = service.make_plan(with_ai=True, feedback=feedback)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"Plan failed: {type(e).__name__}: {e}"}
     _plan_text_cache().parent.mkdir(parents=True, exist_ok=True)

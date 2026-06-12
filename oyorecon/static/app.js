@@ -424,6 +424,25 @@ function wire() {
 
   $("#btnApprove").onclick = approve;
   $("#planApprove").onclick = () => { $("#planModal").hidden = true; approve(); };
+
+  $("#planRevise").onclick = async () => {
+    const fb = $("#planFeedback").value.trim();
+    if (!fb) { toast("Type what you want changed first."); return; }
+    busy($("#planRevise"), true, "Rebuilding…");
+    try {
+      const out = await (await fetch("/api/plan", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback: fb }) })).json();
+      if (out.ok) {
+        $("#planText").textContent = out.text;
+        $("#planFeedback").value = "";
+        $("#planApprove").hidden = false;       // new draft needs new approval
+        toast(`Plan #${out.plan_id} rebuilt with your reply — read it, then approve.`);
+      } else toast(out.error, "bad");
+    } catch { toast("Rebuild failed — is the server still running?", "bad"); }
+    busy($("#planRevise"), false);
+    refresh();
+  };
   $("#btnViewPlan").onclick = () => openPlan(STATE.plan.text);
   $("#planClose").onclick = () => { $("#planModal").hidden = true; };
   $("#planModal").onclick = (e) => { if (e.target.id === "planModal") $("#planModal").hidden = true; };

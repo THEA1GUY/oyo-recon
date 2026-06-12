@@ -44,10 +44,12 @@ def list_inputs() -> dict:
     }
 
 
-def make_plan(with_ai: bool = True) -> dict:
-    """Build the draft plan, save it UNAPPROVED, return its text + id."""
+def make_plan(with_ai: bool = True, feedback: str | None = None) -> dict:
+    """Build the draft plan, save it UNAPPROVED, return its text + id.
+    `feedback` is the human's reply to the previous draft — the AI must take
+    it on board when rebuilding."""
     bundle = ingest(settings.data_dir)
-    plan = build_plan(bundle, with_ai=with_ai)
+    plan = build_plan(bundle, with_ai=with_ai, feedback=feedback)
     conn = storage.connect()
     run_id = storage.create_run(conn, label="plan")
     plan_id = storage.save_plan(conn, run_id,

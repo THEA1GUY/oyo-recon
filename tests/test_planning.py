@@ -52,6 +52,14 @@ def test_no_hardcoded_category_names_in_code_findings():
     assert sign_flips  # detected generically
 
 
+def test_human_reply_is_recorded_and_shown_in_the_draft():
+    from oyorecon.pipeline import IngestBundle
+    plan = build_plan(IngestBundle(), with_ai=False,
+                      feedback="focus on March; ignore bank fees")
+    assert plan.human_feedback == "focus on March; ignore bank fees"
+    assert "focus on March" in render_plan_text(plan)
+
+
 def test_approval_gate(tmp_path):
     conn = storage.connect(tmp_path / "t.db")
     run_id = storage.create_run(conn)

@@ -102,11 +102,26 @@ def test_reconcile_success_is_returned_and_cached(monkeypatch, tmp_path):
 def test_plan_text_is_persisted_for_the_screen(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "make_plan",
-                        lambda with_ai=True: {"plan_id": 7, "text": "PLAN BODY",
-                                              "approved": False})
+                        lambda with_ai=True, feedback=None: {
+                            "plan_id": 7, "text": "PLAN BODY",
+                            "approved": False})
     out = _client().post("/api/plan").json()
     assert out["ok"] is True and out["text"] == "PLAN BODY"
     assert (tmp_path / "_last_plan.txt").read_text(encoding="utf-8") == "PLAN BODY"
+
+
+def test_plan_reply_reaches_the_builder(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    seen = {}
+
+    def fake_make_plan(with_ai=True, feedback=None):
+        seen["feedback"] = feedback
+        return {"plan_id": 8, "text": "REVISED DRAFT", "approved": False}
+    monkeypatch.setattr(service, "make_plan", fake_make_plan)
+    out = _client().post("/api/plan",
+                         json={"feedback": "focus on March"}).json()
+    assert out["ok"] is True and out["text"] == "REVISED DRAFT"
+    assert seen["feedback"] == "focus on March"
 
 
 def test_approve_without_plan_is_an_error(monkeypatch):

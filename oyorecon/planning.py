@@ -28,6 +28,7 @@ class DraftPlan:
     unverified_flags: list = field(default_factory=list)   # AI couldn't ground these
     questions: list = field(default_factory=list)
     used_ai: bool = False
+    human_feedback: str = ""                # the human's reply this draft answered
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -84,9 +85,10 @@ def _safety_questions(facts: Facts) -> list:
     return qs
 
 
-def build_plan(bundle, with_ai: bool = True) -> DraftPlan:
+def build_plan(bundle, with_ai: bool = True,
+               feedback: str | None = None) -> DraftPlan:
     facts = build_facts(bundle)
-    plan = DraftPlan(facts=facts.to_dict())
+    plan = DraftPlan(facts=facts.to_dict(), human_feedback=feedback or "")
     plan.deterministic_findings = _deterministic_findings(facts)
     plan.questions = _safety_questions(facts)
 
@@ -101,7 +103,7 @@ def build_plan(bundle, with_ai: bool = True) -> DraftPlan:
             try_options(per, tables, bundle.statement_lines))
 
     if with_ai and ai_available():
-        res = run_analysis(facts)
+        res = run_analysis(facts, human_feedback=feedback)
         plan.used_ai = True
         plan.ai_findings = res.verified
         plan.unverified_flags = [
@@ -115,6 +117,8 @@ def render_plan_text(plan: DraftPlan) -> str:
     L = ["=" * 70,
          "RECONCILIATION PLAN  (review & edit, then approve before reconciling)",
          "=" * 70, ""]
+    if getattr(plan, "human_feedback", ""):
+        L += [f"YOUR INSTRUCTION, APPLIED TO THIS DRAFT: {plan.human_feedback}", ""]
     L.append("INPUTS:")
     for i in plan.facts.get("inputs", []):
         L.append(f"  • {i.get('file')}  [{i.get('kind')}]  "

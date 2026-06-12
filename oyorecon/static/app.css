@@ -278,11 +278,21 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .modal .x { background: none; border: 0; color: var(--mut); font-size: 14px; cursor: pointer; }
 .modal .x:hover { color: var(--ink); }
 .modal pre {
-  margin: 0; padding: 16px 20px; overflow: auto; flex: 1;
+  margin: 0; padding: 16px 20px; overflow-y: auto; flex: 1;
   font-size: 12px; line-height: 1.55; color: var(--ink2);
   font-family: ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; word-break: break-word;   /* wrap — never sideways scroll */
 }
-.modal-foot { padding: 12px 20px; border-top: 1px solid var(--line); text-align: right; }
+.modal-foot {
+  padding: 12px 20px; border-top: 1px solid var(--line);
+  display: flex; gap: 8px; align-items: center;
+}
+.modal-foot input {
+  flex: 1; background: #fff; color: var(--ink); border: 1px solid var(--line2);
+  border-radius: 8px; padding: 9px 13px; font-size: 13px; outline: none;
+  font-family: inherit;
+}
+.modal-foot input:focus { border-color: var(--ink); }
 
 /* ===== toasts ===== */
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 10px; z-index: 80; }

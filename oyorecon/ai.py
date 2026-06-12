@@ -86,9 +86,14 @@ class AnalysisResult:
     passed: bool = False
 
 
-def _real_propose(facts_dict: dict, feedback: Optional[str]) -> dict:
+def _real_propose(facts_dict: dict, feedback: Optional[str],
+                  human_feedback: Optional[str] = None) -> dict:
     """One OpenAI call returning the proposal JSON. Low temp for repeatability."""
     user = "FACTS:\n" + json.dumps(facts_dict, indent=2)
+    if human_feedback:
+        user += ("\n\nTHE HUMAN REVIEWER REPLIED TO THE PREVIOUS PLAN. Follow "
+                 "this instruction when choosing what to examine and what to "
+                 "ask (it does not loosen the hard rules):\n" + human_feedback)
     if feedback:
         user += ("\n\nYour previous answer failed verification. Fix exactly "
                  "these problems and resubmit:\n" + feedback)
@@ -102,15 +107,19 @@ def _real_propose(facts_dict: dict, feedback: Optional[str]) -> dict:
 
 
 def run_analysis(facts, propose_fn: Optional[Callable] = None,
-                 max_attempts: int = 2) -> AnalysisResult:
+                 max_attempts: int = 2,
+                 human_feedback: Optional[str] = None) -> AnalysisResult:
     """Bounded verify->correct loop: propose -> verify -> (feedback -> retry).
 
     `propose_fn(facts_dict, feedback) -> dict` is injectable for testing. Each
     attempt is a full re-proposal, so the final attempt is authoritative; items
     still ungrounded after the last attempt are flagged 'unverified', never
-    trusted, never dropped silently.
+    trusted, never dropped silently. `human_feedback` is the human's reply to a
+    previous plan — an instruction the AI must take on board.
     """
-    propose_fn = propose_fn or _real_propose
+    if propose_fn is None:
+        def propose_fn(fd, fb):
+            return _real_propose(fd, fb, human_feedback)
     feedback = None
     result = AnalysisResult()
     for attempt in range(1, max_attempts + 1):
