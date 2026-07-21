@@ -510,13 +510,10 @@ def reconcile(bank_lines: list[BankLine], cb_rows: list[CashbookRow]) -> MatchRe
                      window=settings.match.outstanding_window_days)
     r4 = match_grouped(bank_lines, cb_rows, prior=r3,
                        window=settings.match.outstanding_window_days)
-    # 4. aggregate — LAST, and only on what line-level evidence could not pair.
-    #    This is where granularity mismatches (one cashbook line vs many bank
-    #    transfers) stop inflating the variance. It runs last on purpose: every
-    #    line-level method gets first refusal, because a line-level match is
-    #    stronger evidence than a group total agreeing.
-    from .aggregate import match_aggregate
-    return match_aggregate(bank_lines, cb_rows, prior=r4)
+    # This flat matcher now only supports anomaly detection and the Excel matches
+    # sheet. Explaining the variance is the variance-first engine's job, so the
+    # granularity-mismatch (aggregate) step lives there, not here.
+    return r4
 
 
 def stale_outstanding(result: MatchResult, bank_lines, cb_rows, as_of: date) -> dict:

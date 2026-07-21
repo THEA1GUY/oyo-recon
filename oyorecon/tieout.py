@@ -260,8 +260,10 @@ def build_tieout(bundle, match_result: MatchResult, cb_rows: list[CashbookRow],
         quantize(rep.opening_difference + rep.total_difference)
         == rep.closing_difference)
 
-    from .breakdown import build_gap_breakdown
-    rep.gap_breakdown = build_gap_breakdown(bundle, match_result, cb_rows)
+    # The gap breakdown (categorising the gap by judgement) has moved to the
+    # variance-first engine, which explains the gap with evidence rather than
+    # keyword categories. The tie-out keeps only the arithmetic balance proof.
+    rep.gap_breakdown = []
     return rep
 
 

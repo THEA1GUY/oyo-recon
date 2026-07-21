@@ -139,7 +139,7 @@ def test_audit_accepts_a_schedule_once_it_has_a_period(tmp_path):
 
 def test_unusable_schedules_are_named_not_counted():
     """A stated gap is a finding; a silent one is a false result."""
-    from oyorecon.orchestrator import unusable_schedules
+    from oyorecon.periods import unusable_schedules
 
     tables = [_Table("placed.xlsx", [_Entry("5")], period="2025-01"),
               _Table("orphan.xlsx", [_Entry("9000000")], period=None)]

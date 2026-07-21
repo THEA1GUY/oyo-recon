@@ -171,7 +171,7 @@ function renderDash(r) {
   // ============= NEW: Month-by-month reconciliation cards =============
   const monthCards = monthly.map((m, idx) => {
     const mLabel = monthName(m.period);
-    const statusCls = m.status === "TIES" ? "ok" : m.status === "REVIEW" ? "warn" : "mut";
+    const statusCls = m.status === "RECONCILED" ? "ok" : m.status === "REVIEW" ? "warn" : "mut";
     const variance = Number(m.variance);
     const varianceCls = variance > 0 ? "pos" : variance < 0 ? "neg" : "";
 
@@ -194,10 +194,9 @@ function renderDash(r) {
           <span class="tag ${statusCls}">${esc(m.status)}</span>
         </div>
         <div class="month-kpis">
-          <span class="mkpi"><b>Bank:</b> ${naira(m.bank_closing)}</span>
-          <span class="mkpi"><b>Books:</b> ${naira(m.cashbook_closing)}</span>
-          <span class="mkpi ${varianceCls}"><b>Variance:</b> ${naira(m.variance)}</span>
-          <span class="mkpi"><b>Matched:</b> ${m.match_rate ?? 0}%</span>
+          <span class="mkpi"><b>Difference (bank−books):</b> ${naira(m.difference)}</span>
+          <span class="mkpi ${varianceCls}"><b>Unreconciled:</b> ${naira(m.variance)}</span>
+          <span class="mkpi"><b>To investigate:</b> ${m.needs_confirmation_count ?? 0}</span>
         </div>
         <button class="btn link sm open-stmt"
                 onclick="event.stopPropagation();gotoMonth('${esc(m.period)}')"

@@ -198,7 +198,15 @@ _TOOLS = [
         "parameters": {"type": "object", "properties": {
             "term": {"type": "string", "description": "the name as it appears"},
             "why": {"type": "string",
-                    "description": "what you cannot decide without this"}},
+                    "description": "what you cannot decide without this"},
+            "hypothesis": {"type": "string",
+                           "description": "the precise question to answer, e.g. "
+                           "'money comes IN to a tax authority — collector "
+                           "remitting proceeds, or funder?'. A sharp question "
+                           "gets a sharp answer."},
+            "industry_hint": {"type": "string",
+                              "description": "narrow the search if the name is "
+                              "ambiguous (optional)"}},
             "required": ["term"]}}},
     {"type": "function", "function": {
         "name": "supporting_schedules",
@@ -314,8 +322,12 @@ class _Office:
 
     def _get_bundle(self):
         if self._bundle is None:
-            from .pipeline import ingest
-            self._bundle = ingest(settings.data_dir)
+            # Shared signature-keyed cache: a new chat reuses the parse when the
+            # files are unchanged, so the investigator does not pay the full
+            # 3-4 minute re-parse on its first tool call. The fingerprint means
+            # a changed dataset still re-parses on its own.
+            from .service import _ingest_cached
+            self._bundle = _ingest_cached()
         return self._bundle
 
     def _get_rows(self):
@@ -573,14 +585,20 @@ class _Office:
             self.plan_response = str(self.ask_fn(text))
         return {"human_response": self.plan_response}
 
-    def t_research_term(self, term: str, why: str = ""):
+    def t_research_term(self, term: str, why: str = "",
+                        hypothesis: str = "", industry_hint: str = ""):
         """Look up an organisation or term the records do not explain.
 
-        The agent decides what is worth researching — see research.TOOL_POLICY
-        for when that is appropriate and how far the answer may be trusted. The
-        tool supplies the account holder's context and the observed direction of
-        the money automatically, because an identification made without the
-        direction describes the wrong relationship.
+        You control the framing. `hypothesis` is the specific question you want
+        answered — e.g. "money comes IN to a tax authority: is this a revenue
+        collector remitting what it collected, or a funder?". A precise question
+        gets a precise answer; a bare name gets a vague one (which is how a
+        collector gets mislabelled a 'funder'). `industry_hint` narrows the
+        search when a name is ambiguous.
+
+        What you do NOT control is the observed direction and a sample narration
+        — those are read from the books, not your prompt, so the identification
+        can never contradict what the money actually did.
         """
         from . import research
         if not research.research_available():
@@ -588,23 +606,26 @@ class _Office:
                     "reason": "no research provider configured for this "
                               "deployment — reason from the records alone"}
 
-        # Direction and a sample narration come from the data, not the model's
-        # recollection: the evidence must match the books, not the prompt.
         lines = [l for l in self._get_bundle().statement_lines
                  if term.upper() in (l.narration or "").upper()]
-        evidence = None
+        evidence = {}
         if lines:
             inflow = sum(1 for l in lines if l.amount > 0)
-            evidence = {
-                "direction": ("money flows IN from this entity"
-                              if inflow > len(lines) / 2
-                              else "money flows OUT to this entity"),
-                "occurrences": str(len(lines)),
-                "sample_narration": (lines[0].narration or "")[:120],
-            }
+            evidence["direction"] = ("money flows IN from this entity"
+                                     if inflow > len(lines) / 2
+                                     else "money flows OUT to this entity")
+            evidence["occurrences"] = str(len(lines))
+            evidence["sample_narration"] = (lines[0].narration or "")[:120]
+        # The investigator's own framing, passed through so research answers the
+        # question actually being asked rather than a generic "what is this".
+        if hypothesis:
+            evidence["question"] = hypothesis[:300]
+        if industry_hint:
+            evidence["industry_hint"] = industry_hint[:60]
+
         f = research.research_entity(
             term, context=settings.client_context,
-            country=settings.client_country, evidence=evidence)
+            country=settings.client_country, evidence=evidence or None)
         return {**f, "occurrences_in_statement": len(lines),
                 "caution": "evidence, not proof — where this disagrees with "
                            "the transactions, the transactions win"}

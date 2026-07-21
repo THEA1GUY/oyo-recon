@@ -177,3 +177,26 @@ def dedupe_tables(tables) -> tuple[list, list]:
 def _zero():
     from decimal import Decimal
     return Decimal("0")
+
+
+def unusable_schedules(adhoc_tables) -> list[dict]:
+    """Schedules that cannot reach the reconciliation, and why.
+
+    Surfaced so an unplaceable file becomes a stated finding rather than a
+    silent omission. This is the completeness rule's teeth: the system is
+    allowed to fail to use a document, but never allowed to hide that it did.
+    """
+    from pathlib import Path
+    out = []
+    for t in adhoc_tables or []:
+        if not getattr(t, "period", None):
+            out.append({
+                "file": Path(getattr(t, "file", "") or "").name,
+                "sheet": getattr(t, "sheet", ""),
+                "entries": len(getattr(t, "entries", []) or []),
+                "total": getattr(t, "total", _zero()),
+                "reason": "no month could be established — this schedule is "
+                          "excluded from matching and its value is NOT "
+                          "represented in the reconciliation",
+            })
+    return out

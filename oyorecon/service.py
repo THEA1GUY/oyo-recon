@@ -100,7 +100,7 @@ def make_plan(with_ai: bool = True, feedback: str | None = None,
     running discussion thread so far — together they let each rebuild build on
     the last instead of starting fresh. The updated thread is returned so the
     caller can persist it for the next round."""
-    bundle = ingest(settings.data_dir)
+    bundle = _ingest_cached()
     plan = build_plan(bundle, with_ai=with_ai, feedback=feedback, history=history)
     conn = storage.connect()
     run_id = storage.create_run(conn, label="plan")
@@ -139,6 +139,26 @@ def _data_signature() -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
+# Parsing 30 files takes minutes, and every request re-did it — which timed the
+# UI out. Cache the parsed bundle, but key it on the FILE FINGERPRINT, never
+# blindly: the moment any file is added, removed or edited the signature
+# changes, this misses, and we re-parse. So a different dataset can NEVER be
+# served the previous one's parse — the safety the fingerprint buys is exactly
+# what makes caching allowable here.
+_BUNDLE_CACHE: dict = {"sig": None, "bundle": None}
+
+
+def _ingest_cached():
+    """Ingest, reusing the last parse when the files are unchanged."""
+    sig = _data_signature()
+    if _BUNDLE_CACHE["sig"] == sig and _BUNDLE_CACHE["bundle"] is not None:
+        return _BUNDLE_CACHE["bundle"]
+    bundle = ingest(settings.data_dir)
+    _BUNDLE_CACHE["sig"] = sig
+    _BUNDLE_CACHE["bundle"] = bundle
+    return bundle
+
+
 def available_periods() -> dict:
     """The months (YYYY-MM) actually present in the data, so the UI can offer a
     range to reconcile within and default to the full detected span.
@@ -160,7 +180,7 @@ def available_periods() -> dict:
         except Exception:  # noqa: BLE001 — a corrupt cache just means recompute
             pass
 
-    bundle = ingest(settings.data_dir)
+    bundle = _ingest_cached()
     seen: set[str] = set()
     for ln in bundle.statement_lines:
         p = period_key(ln.date)
@@ -237,6 +257,38 @@ def _apply_period_window(bundle, period_from: str | None,
     return (lo, hi, quantize(bank_carry), quantize(cb_carry))
 
 
+def run_variance_only() -> dict:
+    """The variance-first reconciliation with no plan and no matching stack —
+    just the exact gap and its decomposition. Read-only, so it is the quickest
+    way to see the investigator engine's output while testing."""
+    from .dates import period_key
+    from .matching import cashbook_rows
+    from .variance import EvidenceIndex, explain_year, residual_items
+
+    bundle = _ingest_cached()
+    rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
+    periods = sorted({period_key(l.date) for l in bundle.statement_lines if l.date})
+    idx = EvidenceIndex(bundle.statement_lines, rows, bundle.adhoc_tables)
+    year = explain_year(bundle.statement_lines, rows, bundle.adhoc_tables,
+                        periods, index=idx)
+    return {
+        "ok": True,
+        "files_used": bundle.usage.get("summary", ""),
+        "annual_variance": str(year.total_variance),
+        "residual_unreconciled": str(year.residual),
+        "invariant_holds": all(m.consistent for m in year.months),
+        "months": [
+            {"period": m.period, "variance": str(m.variance),
+             "residual": str(m.residual),
+             "explained_items": len(m.explained),
+             "unexplained_items": len(m.unexplained)}
+            for m in year.months],
+        "residual_worklist": [
+            {"period": i["period"], "amount": str(i["amount"]), "line": i["line"]}
+            for i in residual_items(year, limit=30)],
+    }
+
+
 def run_reconcile(period_from: str | None = None,
                   period_to: str | None = None,
                   ai_review: bool = False) -> dict:
@@ -250,7 +302,6 @@ def run_reconcile(period_from: str | None = None,
     from .anomaly import run_all
     from .batch import salary_section
     from .matching import cashbook_rows, reconcile, check_partition
-    from .orchestrator import run_orchestrated_reconciliation
     from .report import write_report, default_output_path
     from .tieout import build_tieout
 
@@ -261,36 +312,27 @@ def run_reconcile(period_from: str | None = None,
                 "error": "No approved plan. Build a plan, review it, then approve "
                          "it before reconciling."}
 
-    bundle = ingest(settings.data_dir)
+    bundle = _ingest_cached()
     window = _apply_period_window(bundle, period_from, period_to)
     rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
 
-    # --- NEW: Run the orchestrated month-by-month reconciliation ---
-    bank_opening = bundle.statement_header.get("opening", Decimal("0")) or Decimal("0")
-    cashbook_opening = (bundle.cashbook.opening if bundle.cashbook
-                        and bundle.cashbook.opening is not None else Decimal("0"))
-    # Roll pre-window movement into the opening balances, so windowing to a
-    # later start does not silently drop (and thereby distort) prior entries.
-    if window:
-        bank_opening = quantize(bank_opening + window[2])
-        cashbook_opening = quantize(cashbook_opening + window[3])
-    year_summary = run_orchestrated_reconciliation(
-        bank_lines=bundle.statement_lines,
-        cashbook_entries=bundle.cashbook.entries if bundle.cashbook else [],
-        bank_opening_balance=bank_opening,
-        cashbook_opening_balance=cashbook_opening,
-        # OFF by default: reconciliation is pure arithmetic and must never wait
-        # on the network. Turn it on to have the AI audit the rule-based reason
-        # tags (one call per month). If the key is missing or the call fails,
-        # itemise.py silently keeps the deterministic tags either way.
-        ai_review=ai_review,
-        # The supporting schedules anchor the batch matching (their totals tie a
-        # bank outflow to a cashbook outflow). Windowing already dropped any that
-        # fall outside the period.
-        adhoc_tables=bundle.adhoc_tables,
-    )
+    # --- The reconciliation: VARIANCE-FIRST ---
+    # The gap is bank_net - cashbook_net (exact); reconciling items always sum
+    # back to it. Reversals, schedule-backed transfers and cross-month timing are
+    # settled deterministically; what remains is the residual worklist a human
+    # (or the AI investigator) explains. There is no separate matching "engine"
+    # deciding the number — matching only ever EXPLAINS the gap.
+    from .dates import period_key
+    from .variance import EvidenceIndex, explain_year, residual_items
 
-    # --- LEGACY: Still run the flat matching + tieout for backward compat ---
+    vperiods = sorted({period_key(l.date) for l in bundle.statement_lines if l.date})
+    vidx = EvidenceIndex(bundle.statement_lines, rows, bundle.adhoc_tables)
+    vyear = explain_year(bundle.statement_lines, rows, bundle.adhoc_tables,
+                         vperiods, index=vidx)
+
+    # Findings (duplicates, stale items, implausible dates) come from the
+    # arithmetic anomaly detectors; the flat match + tie-out are kept only for
+    # the Excel matches sheet and the balance proof, NOT for deciding variance.
     result = reconcile(bundle.statement_lines, rows)
     as_of = max((l.date for l in bundle.statement_lines), default=date.today())
     exceptions = run_all(bundle, result, rows, as_of=as_of)
@@ -306,7 +348,7 @@ def run_reconcile(period_from: str | None = None,
     tie = build_tieout(bundle, result, rows)
     report_path = write_report(bundle, result, exceptions, rows,
                                default_output_path(), salary=salary, tieout=tie,
-                               year_summary=year_summary)
+                               year_summary=None)
 
     # one honest line per month: take the strongest option's verdict
     _rank = {"EXACT": 0, "INDIVIDUAL": 1, "NEAR": 2, "NOT_FOUND": 3}
@@ -327,57 +369,55 @@ def run_reconcile(period_from: str | None = None,
     for e in exceptions:
         by_kind[e.kind] = by_kind.get(e.kind, 0) + 1
 
-    # --- Build the new month-by-month output for the API ---
+    # --- Per-month output, driven by the VARIANCE-FIRST engine ---
+    #   difference     = the exact gap (bank_net - cashbook_net) that month
+    #   variance       = the UNRECONCILED residual after explanation (sign-off #)
+    #   variance_items = the still-unexplained items — the investigator's worklist
     monthly_output = []
-    for m in year_summary.monthly_results:
+    for m in vyear.months:
+        unexplained = sorted(m.unexplained, key=lambda i: -abs(i.contribution))
         monthly_output.append({
             "period": m.period,
-            "status": m.status,
-            "bank_opening": str(m.bank_opening),
-            "bank_closing": str(m.bank_closing),
-            "bank_credits": str(m.bank_credits),
-            "bank_debits": str(m.bank_debits),
-            "bank_net": str(m.bank_net),
-            "cashbook_opening": str(m.cashbook_opening),
-            "cashbook_closing": str(m.cashbook_closing),
-            "cashbook_credits": str(m.cashbook_credits),
-            "cashbook_debits": str(m.cashbook_debits),
-            "cashbook_net": str(m.cashbook_net),
-            "adjusted_bank_balance": str(m.adjusted_bank_balance),
-            "adjusted_cashbook_balance": str(m.adjusted_cashbook_balance),
-            "variance": str(m.variance),
-            "unrecorded_bank_credits": str(m.unrecorded_bank_credits),
-            "unrecorded_bank_debits": str(m.unrecorded_bank_debits),
-            "outstanding_deposits": str(m.outstanding_deposits),
-            "outstanding_payments": str(m.outstanding_payments),
-            "matched_count": m.matched_count,
-            "unmatched_bank_count": m.unmatched_bank_count,
-            "unmatched_cashbook_count": m.unmatched_cashbook_count,
-            "match_rate": m.match_rate,
-            "bank_line_count": m.bank_line_count,
-            "cashbook_line_count": m.cashbook_line_count,
-            "difference": str(m.difference),
-            "explained_total": str(m.explained_total),
-            "unreconciled_variance": str(m.unreconciled_variance),
-            "reconciling_groups": m.reconciling_groups,
-            "needs_confirmation_count": m.needs_confirmation_count,
-            # Section H: every transaction causing the gap, + the unexplained rest
-            "reconciling_items": m.reconciling_items,
-            "variance_residual": str(m.variance_residual),
+            "status": "RECONCILED" if m.residual == Decimal("0") else "REVIEW",
+            "variance": str(m.residual),           # unreconciled residual
+            "difference": str(m.variance),         # exact bank - cashbook gap
+            "explained_total": str(quantize(m.variance - m.residual)),
+            "unreconciled_variance": str(m.residual),
+            "match_rate": None,
+            "needs_confirmation_count": len(unexplained),
             "variance_items": [
-                {"group": vi.group, "description": vi.description,
-                 "amount": str(vi.amount), "root_cause": vi.root_cause,
-                 "action_required": vi.action_required}
-                for vi in m.variance_items
+                {"group": (i.reason.split("—")[0].strip() if i.reason
+                           else "unexplained"),
+                 "description": i.label,
+                 "amount": str(i.contribution),
+                 "root_cause": (i.evidence or
+                                "no explanation yet — needs investigation"),
+                 "action_required": ("confirm" if i.reason else "investigate")}
+                for i in unexplained[:40]
             ],
-            "narrative": m.narrative,
-            "action_plan": m.action_plan,
+            "narrative": "", "action_plan": [],
         })
+
+    variance_first = {
+        "annual_variance": str(vyear.total_variance),
+        "residual_unreconciled": str(vyear.residual),
+        "invariant_holds": all(m.consistent for m in vyear.months),
+        "months": [
+            {"period": m.period, "variance": str(m.variance),
+             "residual": str(m.residual),
+             "explained_items": len(m.explained),
+             "unexplained_items": len(m.unexplained)}
+            for m in vyear.months],
+        "residual_worklist": [
+            {"period": i["period"], "amount": str(i["amount"]), "line": i["line"]}
+            for i in residual_items(vyear, limit=30)],
+    }
 
     out = {
         "ok": True,
         "run_id": run_id,
         "window": {"from": window[0], "to": window[1]} if window else None,
+        "variance_first": variance_first,
         "partition_holds": check_partition(result, bundle.statement_lines, rows),
         "matches": len(result.matches),
         "exceptions": len(exceptions),
@@ -402,38 +442,22 @@ def run_reconcile(period_from: str | None = None,
                         "status": m.status}
                        for m in tie.months],
         },
-        # NEW: month-by-month constellation results
+        # month-by-month, from the variance-first engine
         "monthly_results": monthly_output,
         "year_summary": {
-            "period_from": year_summary.period_from,
-            "period_to": year_summary.period_to,
-            "total_months": year_summary.total_months,
-            "months_that_tie": year_summary.months_that_tie,
-            "months_needing_review": year_summary.months_needing_review,
-            "total_variance": str(year_summary.total_variance),
-            "arithmetic_consistent": year_summary.arithmetic_consistent,
-            "overall_match_rate": year_summary.overall_match_rate,
-            "total_matched_lines": year_summary.total_matched_lines,
-            "total_lines": year_summary.total_lines,
-            "total_difference": str(year_summary.total_difference),
-            "total_explained": str(year_summary.total_explained),
-            "total_unreconciled_variance": str(year_summary.total_unreconciled_variance),
-            "total_needs_confirmation": year_summary.total_needs_confirmation,
-            "total_bank_credits": str(year_summary.total_bank_credits),
-            "total_bank_debits": str(year_summary.total_bank_debits),
-            "total_cashbook_credits": str(year_summary.total_cashbook_credits),
-            "total_cashbook_debits": str(year_summary.total_cashbook_debits),
+            "period_from": vperiods[0] if vperiods else "",
+            "period_to": vperiods[-1] if vperiods else "",
+            "total_months": len(vyear.months),
+            "months_that_tie": sum(1 for m in vyear.months if m.residual == Decimal("0")),
+            "months_needing_review": sum(1 for m in vyear.months if m.residual != Decimal("0")),
+            # total_variance drives the headline: the UNRECONCILED residual, the
+            # number a client signs — not the raw gap and not a match artefact.
+            "total_variance": str(vyear.residual),
+            "total_difference": str(vyear.total_variance),   # exact bank - cashbook
+            "arithmetic_consistent": all(m.consistent for m in vyear.months),
+            "total_explained": str(quantize(vyear.total_variance - vyear.residual)),
+            "total_unreconciled_variance": str(vyear.residual),
             "gap_convention": "BANK_MINUS_CASHBOOK",
-            "gap_breakdown": [
-                {
-                    "category": b.category,
-                    "description": b.description,
-                    "item_count": b.item_count,
-                    "amount": str(b.amount),
-                    "impact_on_gap": str(b.impact_on_gap),
-                    "sign_convention": b.sign_convention,
-                } for b in getattr(year_summary, "gap_breakdown", [])
-            ],
         },
         "top": [{"risk": e.risk_score, "kind": e.kind, "detail": e.detail[:90]}
                 for e in exceptions[:10]],

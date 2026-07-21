@@ -390,6 +390,17 @@ def api_reconcile(payload: dict = Body(default={})) -> dict:
     return out
 
 
+@app.get("/api/variance")
+def api_variance() -> dict:
+    """The variance-first reconciliation on its own: exact gap, per-month
+    residual, and the residual worklist for the investigator. Read-only — does
+    not need an approved plan, so it is safe to poke at while testing."""
+    try:
+        return service.run_variance_only()
+    except Exception as e:  # noqa: BLE001 — surface the real error to the tester
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 @app.get("/api/runs")
 def api_runs() -> dict:
     """Past runs, newest first — the archive."""
@@ -406,14 +417,12 @@ def api_run(run_id: int) -> dict:
 
 @app.get("/api/runs/{run_a}/compare/{run_b}")
 def api_compare_runs(run_a: int, run_b: int) -> dict:
-    """Diff two runs. Runs are immutable versions, so where two disagree is
-    exactly where the system is least certain — those become ranked questions
-    for the accountant rather than a number that silently moved."""
-    from .rundiff import agreement_report
-    try:
-        return agreement_report(run_a, run_b)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    """Diff two runs. Being reworked for the variance-first engine (it compared
+    the retired matching runs); returns a clear notice until then rather than a
+    stale comparison."""
+    return {"ok": False,
+            "error": "Run comparison is being rebuilt for the variance-first "
+                     "engine and is temporarily unavailable."}
 
 
 @app.post("/api/rules/review")
