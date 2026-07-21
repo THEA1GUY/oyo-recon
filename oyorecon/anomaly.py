@@ -19,9 +19,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from .money import format_naira
+from .config import settings
 from .dates import period_key
 from .models import BankLine, ExceptionRecord
+from .money import format_naira
 
 
 def _risk_from_amount(amount: Decimal) -> int:
@@ -212,21 +213,35 @@ def detect_stale_outstanding(stale: dict, bank_lines, cb_rows, as_of: date,
         ln = bank_by.get(i)
         if (ln and ln.amount < 0 and abs(ln.amount) >= bank_min
                 and not ln.is_fee and not ln.is_reversal):
+            days = (as_of - ln.date).days
+            risk = _risk_from_aging(days)
             out.append(ExceptionRecord(
-                kind="STALE_OUTSTANDING", risk_score=_risk_from_amount(ln.amount),
-                reason_code="large bank payment not found in cashbook (>90 days)",
-                detail=f"{format_naira(ln.amount)} on {ln.date}: {ln.narration[:40]}",
+                kind="STALE_OUTSTANDING", risk_score=risk,
+                reason_code=f"large bank payment not found in cashbook (>90 days)",
+                detail=f"{format_naira(ln.amount)} on {ln.date} ({days} days outstanding): {ln.narration[:40]}",
                 attribution="UNKNOWN", period=period_key(ln.date)))
     for i in stale.get("cashbook", []):
         r = cb_by.get(i)
         if r and r.date:
+            days = (as_of - r.date).days
+            risk = _risk_from_aging(days)
             out.append(ExceptionRecord(
-                kind="STALE_OUTSTANDING", risk_score=_risk_from_amount(r.total),
+                kind="STALE_OUTSTANDING", risk_score=risk,
                 reason_code="cashbook entry unmatched > 90 days",
-                detail=f"{format_naira(r.total)} on {r.date}: {r.description[:40]}",
+                detail=f"{format_naira(r.total)} on {r.date} ({days} days outstanding): {r.description[:40]}",
                 attribution="UNKNOWN", period=period_key(r.date)))
     return out
 
+
+def _risk_from_aging(days: int) -> int:
+    aging = settings.aging
+    if days > aging.high_days:
+        return aging.critical_score
+    if days > aging.medium_days:
+        return aging.high_score
+    if days > aging.low_days:
+        return aging.medium_score
+    return aging.low_score
 
 def run_all(bundle, match_result, cb_rows, as_of: date) -> list[ExceptionRecord]:
     """Run every detector and return all exceptions, highest risk first."""

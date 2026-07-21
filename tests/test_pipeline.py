@@ -7,7 +7,7 @@ crash ingest or be silently misread.
 """
 from pathlib import Path
 
-from oyorecon.facts import _adhoc_period
+from oyorecon.dates import adhoc_period as _adhoc_period
 from oyorecon.pipeline import _is_junk, classify, ingest
 
 

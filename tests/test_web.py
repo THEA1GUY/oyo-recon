@@ -36,8 +36,10 @@ def _patch_state(monkeypatch, plan=None):
 def test_home_serves_the_app_shell():
     r = _client().get("/")
     assert r.status_code == 200
-    assert "OYO Recon" in r.text
-    assert "/static/app.js" in r.text and "/static/chart.js" in r.text
+    # The front door is the conversation now; assert on what must always be
+    # there (the product name and its scripts), not on a passing headline.
+    assert "Luxeron" in r.text
+    assert "/static/app.js" in r.text and "/static/chat.js" in r.text
 
 
 def test_static_assets_are_served_locally():
@@ -79,7 +81,7 @@ def test_state_serves_cached_reconcile_after_restart(monkeypatch, tmp_path):
 def test_reconcile_refusal_passes_through_and_is_not_cached(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "run_reconcile",
-                        lambda: {"ok": False, "error": "No approved plan."})
+                        lambda **kw: {"ok": False, "error": "No approved plan."})
     out = _client().post("/api/reconcile").json()
     assert out["ok"] is False and "No approved plan" in out["error"]
     assert not (tmp_path / "_last_reconcile.json").exists()
@@ -92,7 +94,7 @@ def test_reconcile_success_is_returned_and_cached(monkeypatch, tmp_path):
             "tieout": {"closing_difference": "30590523.20", "consistent": True,
                        "months_to_review": 12, "months": []},
             "top": [], "report_path": "x.xlsx", "partition_holds": True}
-    monkeypatch.setattr(service, "run_reconcile", lambda: fake)
+    monkeypatch.setattr(service, "run_reconcile", lambda **kw: fake)
     out = _client().post("/api/reconcile").json()
     assert out["ok"] is True and out["run_id"] == 9
     cached = json.loads((tmp_path / "_last_reconcile.json").read_text())
@@ -102,7 +104,7 @@ def test_reconcile_success_is_returned_and_cached(monkeypatch, tmp_path):
 def test_plan_text_is_persisted_for_the_screen(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "make_plan",
-                        lambda with_ai=True, feedback=None: {
+                        lambda with_ai=True, feedback=None, **kw: {
                             "plan_id": 7, "text": "PLAN BODY",
                             "approved": False})
     out = _client().post("/api/plan").json()
@@ -114,7 +116,7 @@ def test_plan_reply_reaches_the_builder(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     seen = {}
 
-    def fake_make_plan(with_ai=True, feedback=None):
+    def fake_make_plan(with_ai=True, feedback=None, **kw):
         seen["feedback"] = feedback
         return {"plan_id": 8, "text": "REVISED DRAFT", "approved": False}
     monkeypatch.setattr(service, "make_plan", fake_make_plan)

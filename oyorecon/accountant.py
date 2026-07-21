@@ -15,6 +15,8 @@ deterministic pipeline (cli reconcile) is unaffected.
 """
 from __future__ import annotations
 
+from . import policy
+
 import json
 import os
 import re
@@ -27,10 +29,9 @@ MAX_TURNS = 40
 _TOOL_OUTPUT_CAP = 6000          # chars per tool result fed back to the model
 
 _SYSTEM = """You are a SENIOR FORENSIC ACCOUNTANT engaged to perform a bank \
-reconciliation for a Nigerian state revenue service. The records: a bank \
-statement (PDF), the office cashbook (an Excel category matrix), and payroll \
-support files (Excel). Sheets are messy and layouts change — judge by evidence, \
-not by assumption.
+reconciliation. The records may include a bank statement, cashbook, and \
+supporting schedules (Excel or PDF). Sheets are messy and layouts change — \
+judge by evidence, not by assumption.
 
 Work exactly like a careful accountant:
 1. Survey the records (list_files, ingest_summary). Note corrupt/unreadable files.
@@ -38,14 +39,31 @@ Work exactly like a careful accountant:
 on board BEFORE deep investigation — if they redirect you, follow them.
 3. PROVE the readings before trusting them (verify_parsing). A reading whose \
 proof fails is unproven — say so; never build conclusions on it silently.
-4. Build the reconciliation statement (reconciliation_statement). Examine the \
-opening gap, each month's movement gap, and the closing gap.
-5. Tie out the payrolls (salary_tieout). For any payroll NOT FOUND in the bank, \
+4. Find the variance and what it is made of (variance). The gap is \
+bank_net - cashbook_net, exact, and its reconciling items always sum back to \
+it. The deterministic passes settle the mechanical part; what returns is the \
+RESIDUAL WORKLIST — the biggest unexplained items — and investigating it is \
+YOUR job, not the system's. Work it like the analyst you are:
+   - read the worklist; notice which counterparties RECUR (a name appearing \
+across many months and large amounts is worth understanding);
+   - research the ones you cannot place (research_term) — is this a supplier, a \
+funder, a revenue collector? Direction matters: money IN from a collector \
+behaves differently from money OUT to a supplier;
+   - test what you suspect against the data (search_bank / search_cashbook): if \
+a large inflow looks like it passes through, LOOK for the offsetting outflow \
+before you say so;
+   - the residual is not noise to minimise — it is where the real findings live. \
+Do not force benign labels onto it. Record what you conclude, and leave what you \
+genuinely cannot resolve as an open finding.
+   Ignore the match rate as a target; it is a property of THIS data (a summary \
+cashbook against a detailed statement), not something to chase. \
+reconciliation_statement remains available for the formal opening/closing tie-out.
+5. Tie out supporting schedules (batch_tieout). For any batches NOT FOUND in the bank, \
 investigate (search_bank) before concluding.
 6. Review anomalies (anomalies). Investigate material items with search_bank / \
 search_cashbook / preview_sheet.
 7. When the records cannot answer something material — what a book's scope is, \
-where a missing payroll was paid from — ask_human BEFORE settling on a \
+where a missing payment was paid from — ask_human BEFORE settling on a \
 verdict. Exhaust your tools and the human before giving up. If no answer \
 comes, record the open question as a finding; never drop it silently.
 8. Record every material conclusion with record_finding BEFORE finishing — \
@@ -62,7 +80,7 @@ you against the records (search_bank / search_cashbook) before citing it, or \
 name the human as the source and treat it as unverified.
 - Never soften a failed proof or an unexplained gap; never claim agreement you \
 have not proven.
-- Plain language — the reader is not an accountant. Naira amounts, full dates.
+- Plain language — the reader is not an accountant. Write clearly and use full dates.
 - Be economical: you have a limited number of turns; do not re-call a tool \
 whose answer you already have."""
 
@@ -76,8 +94,8 @@ _TOOLS = [
         "name": "ingest_summary",
         "description": "Parse all records with the deterministic readers and "
                        "summarize: statement lines + stated balances, cashbook "
-                       "entries/opening, every payroll table found "
-                       "(file, sheet, shape, staff count, exact total), and "
+                       "entries/opening, every supporting schedule table found "
+                       "(file, sheet, shape, entries count, exact total), and "
                        "any files that could not be read.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
@@ -86,7 +104,7 @@ _TOOLS = [
                        "statement — opening + every line must reproduce the "
                        "bank's own running balance and closing; (b) cashbook — "
                        "reconstructed balance vs its own checkpoint rows; "
-                       "(c) payrolls — GROSS - PAYE = NET integrity.",
+                       "(c) supporting schedules — arithmetic integrity.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "preview_sheet",
@@ -105,10 +123,24 @@ _TOOLS = [
                        "disclosed date corrections.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
-        "name": "salary_tieout",
-        "description": "Payroll vs bank for every support month: exact support "
-                       "total, closest bulk transfer and how far off, % of "
-                       "staff individually matched, and an honest verdict "
+        "name": "variance",
+        "description": "The variance-first reconciliation. The gap is "
+                       "bank_net - cashbook_net, computed exactly from totals "
+                       "with NO matching, then broken into reconciling items "
+                       "that always sum back to it. Returns the residual — the "
+                       "part no reason accounts for — which is what actually "
+                       "needs explaining. This is the core reconciliation: use "
+                       "it to answer 'what is the variance and what is it made "
+                       "of'. Matching only explains the gap; it never computes "
+                       "it.",
+        "parameters": {"type": "object", "properties": {
+            "period": {"type": "string",
+                       "description": "YYYY-MM; omit for every month"}}}}},
+    {"type": "function", "function": {
+        "name": "batch_tieout",
+        "description": "Supporting schedule vs bank for every month: exact "
+                       "schedule total, closest bulk transfer and how far off, "
+                       "% of entries individually matched, and an honest verdict "
                        "(EXACT / NEAR / INDIVIDUAL / NOT_FOUND).",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
@@ -152,6 +184,32 @@ _TOOLS = [
             "note": {"type": "string", "description":
                      "anything the human should know before you start"}},
             "required": ["steps"]}}},
+    {"type": "function", "function": {
+        "name": "research_term",
+        "description": "Look up an organisation or term in the narrations that "
+                       "the records do not explain, when knowing who they are "
+                       "would change how you classify their transactions. "
+                       "Returns entity type, country, industry and what a "
+                       "transaction with them represents. Use it for recurring "
+                       "unknown counterparties, NOT for generic banking "
+                       "vocabulary or a person's name. The answer is evidence, "
+                       "not proof: where it disagrees with the transactions, "
+                       "the transactions win.",
+        "parameters": {"type": "object", "properties": {
+            "term": {"type": "string", "description": "the name as it appears"},
+            "why": {"type": "string",
+                    "description": "what you cannot decide without this"}},
+            "required": ["term"]}}},
+    {"type": "function", "function": {
+        "name": "supporting_schedules",
+        "description": "The payroll and vendor schedules behind the cashbook's "
+                       "summary lines. The cashbook may record a whole month's "
+                       "payroll as ONE line while the bank shows every transfer "
+                       "separately — these files hold that missing detail. Use "
+                       "them whenever bank and cashbook appear to disagree in "
+                       "volume rather than in value.",
+        "parameters": {"type": "object", "properties": {
+            "period": {"type": "string", "description": "YYYY-MM (optional)"}}}}},
     {"type": "function", "function": {
         "name": "ask_human",
         "description": "Ask the human ONE clear question when the records "
@@ -339,10 +397,10 @@ class _Office:
                 "note": ("any constant drift across consecutive checkpoints is a "
                          "break in the book itself, not in the reading"),
             }
-        out["payrolls"] = [
+        out["supporting_schedules"] = [
             {"file": t.file, "sheet": t.sheet, "shape": t.shape,
-             "gross_minus_paye_equals_net": t.integrity_ok}
-            for t in self._get_bundle().adhoc_tables if t.shape == "WAGES"]
+             "arithmetic_integrity_ok": t.integrity_ok}
+            for t in self._get_bundle().adhoc_tables]
         return out
 
     def t_preview_sheet(self, file: str, sheet: Optional[str] = None,
@@ -362,7 +420,11 @@ class _Office:
 
     def t_reconciliation_statement(self):
         from .tieout import build_tieout
-        rep = build_tieout(self._get_bundle())
+        from .matching import reconcile
+        b = self._get_bundle()
+        rows = self._get_rows()
+        match_result = reconcile(b.statement_lines, rows)
+        rep = build_tieout(b, match_result, rows)
         return {
             "opening": {"bank": rep.bank_opening, "books": rep.cashbook_opening,
                         "gap": rep.opening_difference},
@@ -377,7 +439,50 @@ class _Office:
             "date_corrections_disclosed": rep.redated,
         }
 
-    def t_salary_tieout(self):
+    def t_variance(self, period: Optional[str] = None):
+        """The variance-first reconciliation: the gap is bank_net - cashbook_net
+        (exact, no matching), decomposed into reconciling items that always sum
+        back to it. The deterministic passes settle the mechanical part
+        (reversals, schedule-backed transfers, timing); what remains is the
+        RESIDUAL — the unexplained items, biggest first, for YOU to investigate.
+
+        Every figure here is computed by code because amounts must never be
+        guessed. What the residual items MEAN is yours to work out: look at the
+        biggest ones, notice which counterparties recur, research the ones you
+        cannot place (research_term), check whether a large inflow has an
+        offsetting outflow (search_bank), and record what you conclude
+        (record_finding). The system does not decide these for you on purpose.
+        """
+        from decimal import Decimal
+        from .matching import cashbook_rows
+        from .money import quantize
+        from .variance import EvidenceIndex, explain_year, residual_items
+        from .dates import period_key
+
+        b = self._get_bundle()
+        rows = self._get_rows()
+        idx = EvidenceIndex(b.statement_lines, rows, b.adhoc_tables)
+        allp = sorted({period_key(l.date) for l in b.statement_lines if l.date})
+        year = explain_year(b.statement_lines, rows, b.adhoc_tables, allp, index=idx)
+
+        months = [m for m in year.months if (period is None or m.period == period)]
+        return {
+            "annual_variance": year.total_variance,
+            "residual_unreconciled": quantize(sum((m.residual for m in months), Decimal("0")))
+            if period else year.residual,
+            "invariant_holds": all(m.consistent for m in year.months),
+            "per_month": [
+                {"period": m.period, "variance": m.variance, "residual": m.residual,
+                 "explained_items": len(m.explained), "unexplained_items": len(m.unexplained)}
+                for m in months],
+            "residual_worklist": residual_items(year, limit=30),
+            "note": "residual_worklist is YOURS to investigate — research the "
+                    "recurring names you cannot place, look for offsetting "
+                    "flows, and record findings. Amounts are exact; meaning is "
+                    "your judgement.",
+        }
+
+    def t_batch_tieout(self):
         from .batch import salary_section
         out = []
         for sec in salary_section(self._get_bundle()):
@@ -386,11 +491,11 @@ class _Office:
                             "support_total": o["support_total"],
                             "closest_bulk_transfer": o["bulk_amount"],
                             "off_by": o["bulk_off_by"],
-                            "staff": o["staff_total"], "matched": o["matched_n"],
+                            "entries": o["staff_total"], "matched": o["matched_n"],
                             "pct_matched": o["pct_matched"],
                             "verdict": o["verdict_code"],
                             "verdict_text": o["verdict"]})
-        return {"payroll_vs_bank": out}
+        return {"batch_vs_bank": out}
 
     def t_anomalies(self, limit: int = 15):
         from datetime import date as _date
@@ -467,6 +572,72 @@ class _Office:
             text += "\nApprove, or tell me what to change:"
             self.plan_response = str(self.ask_fn(text))
         return {"human_response": self.plan_response}
+
+    def t_research_term(self, term: str, why: str = ""):
+        """Look up an organisation or term the records do not explain.
+
+        The agent decides what is worth researching — see research.TOOL_POLICY
+        for when that is appropriate and how far the answer may be trusted. The
+        tool supplies the account holder's context and the observed direction of
+        the money automatically, because an identification made without the
+        direction describes the wrong relationship.
+        """
+        from . import research
+        if not research.research_available():
+            return {"ok": False,
+                    "reason": "no research provider configured for this "
+                              "deployment — reason from the records alone"}
+
+        # Direction and a sample narration come from the data, not the model's
+        # recollection: the evidence must match the books, not the prompt.
+        lines = [l for l in self._get_bundle().statement_lines
+                 if term.upper() in (l.narration or "").upper()]
+        evidence = None
+        if lines:
+            inflow = sum(1 for l in lines if l.amount > 0)
+            evidence = {
+                "direction": ("money flows IN from this entity"
+                              if inflow > len(lines) / 2
+                              else "money flows OUT to this entity"),
+                "occurrences": str(len(lines)),
+                "sample_narration": (lines[0].narration or "")[:120],
+            }
+        f = research.research_entity(
+            term, context=settings.client_context,
+            country=settings.client_country, evidence=evidence)
+        return {**f, "occurrences_in_statement": len(lines),
+                "caution": "evidence, not proof — where this disagrees with "
+                           "the transactions, the transactions win"}
+
+    def t_supporting_schedules(self, period: Optional[str] = None):
+        from pathlib import Path
+        from decimal import Decimal
+        from .money import quantize
+        from .dates import period_key
+        """The supporting schedules (payroll and vendor lists) that sit BEHIND
+        the cashbook's summary lines.
+
+        The cashbook records a month's payroll as one line; these files hold the
+        individual entries the bank shows separately. Without them the two sides
+        cannot be compared at the same level of detail.
+        """
+        b = self._get_bundle()
+        out = []
+        for t in b.adhoc_tables:
+            entries = list(t.entries)
+            if period:
+                entries = [e for e in entries
+                           if getattr(e, "date", None)
+                           and period_key(e.date) == period]
+                if not entries:
+                    continue
+            total = sum((e.amount for e in entries), Decimal("0"))
+            out.append({"file": Path(getattr(t, "file", "")).name,
+                        "entries": len(entries), "total": str(quantize(total))})
+        return {"schedules": out,
+                "total_entries": sum(s["entries"] for s in out),
+                "note": "these are the DETAIL behind summary cashbook lines; "
+                        "compare them to the bank at this level"}
 
     def t_ask_human(self, question: str):
         if self.ask_fn is None:
@@ -562,7 +733,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                 "the data folder now. Propose your plan first; investigate "
                 "before concluding; record findings; then finish.")
     messages = [
-        {"role": "system", "content": _SYSTEM},
+        {"role": "system", "content": policy.preamble(policy.ACCOUNTANT) + _SYSTEM},
         {"role": "user", "content": task},
     ]
     nudged = False

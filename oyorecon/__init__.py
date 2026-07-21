@@ -1,4 +1,8 @@
-"""OYO Recon — bank-statement / cashbook reconciliation for OYO State IRS.
+"""Luxeron Recon — bank-statement / cashbook reconciliation.
+
+A multi-tenant product: every client-specific detail (organisation name,
+currency, country, vocabulary) comes from configuration or the data, never
+from code. See config.Settings for the tenant identity block.
 
 Foundation is plain deterministic code (parsing + exact math). The AI layer
 (OpenAI) plugs in on top for judgment-only tasks: plan generation, fuzzy

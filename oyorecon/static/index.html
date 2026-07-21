@@ -3,32 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OYO Recon — Reconciliation</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%231c1917'/><text x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='Georgia'>₦</text></svg>">
-<link rel="stylesheet" href="/static/app.css">
+<title>Luxeron — Reconciliation</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232563eb'/><text x='50' y='70' font-size='54' text-anchor='middle' fill='white' font-family='Georgia'>₦</text></svg>">
+<link rel="stylesheet" href="/static/app.css?v=5">
+<link rel="stylesheet" href="/static/chat.css?v=3">
 </head>
-<body>
+<body data-route="convo">
 <div class="app">
 
   <!-- ===== left rail: the workflow ===== -->
   <aside class="side">
     <div class="brand">
-      <div class="mark">₦</div>
+      <div class="mark">
+        <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+          <g stroke="rgba(255,255,255,.55)" stroke-width="1.6">
+            <line x1="9" y1="11" x2="16" y2="7"/><line x1="16" y1="7" x2="23" y2="12"/>
+            <line x1="9" y1="11" x2="13" y2="21"/><line x1="23" y1="12" x2="20" y2="22"/>
+            <line x1="13" y1="21" x2="20" y2="22"/><line x1="16" y1="7" x2="16" y2="16"/></g>
+          <g fill="#fff">
+            <circle cx="16" cy="7" r="3.2"/><circle cx="9" cy="11" r="2.8"/>
+            <circle cx="23" cy="12" r="2.8"/><circle cx="13" cy="21" r="2.6"/>
+            <circle cx="20" cy="22" r="2.6"/><circle cx="16" cy="16" r="2.2"/></g>
+        </svg>
+      </div>
       <div>
-        <div class="brand-name">OYO Recon</div>
+        <div class="brand-name">Luxeron</div>
         <div class="brand-sub">Internal Revenue Service</div>
       </div>
     </div>
 
+    <!-- Runs are immutable versions, like commits: you switch between them,
+         you never edit one. -->
+    <div class="side-sec">
+      <button class="btn ghost sm newrun" id="btnNewRun" type="button">
+        <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+          <path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round"/></svg>
+        New reconciliation
+      </button>
+    </div>
+
+    <div class="side-sec">
+      <h2>Run versions</h2>
+      <div class="runlist" id="runList"></div>
+    </div>
+
+    <!-- The workflow the agent now drives. Kept, in full, as the manual
+         override — every control and id below is unchanged. -->
+    <details class="manual" id="manualPanel">
+      <summary>Manual controls</summary>
+      <p class="manual-note">The conversation runs these four steps for you.
+         Open this only to drive them by hand or fix a file's role.</p>
     <nav class="steps">
       <div class="step" id="step-files">
         <div class="step-head"><span class="step-dot" data-dot>1</span>
           <span class="step-title">Add your files</span>
           <span class="status" data-chip></span></div>
         <div class="step-body">
-          <div class="filelist" id="fileList"><div class="skeleton sk-line"></div></div>
+          <label class="dropzone" id="dropzone" for="fileInput">
+            <svg class="dz-ico" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 16V4m0 0L8 8m4-4 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 14v3.5A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <div class="dz-title">Drop files here</div>
+            <div class="dz-sub">or <b>browse</b> · PDF statement, cashbook, payroll</div>
+          </label>
           <input type="file" id="fileInput" multiple hidden>
-          <button class="btn ghost sm" id="btnUpload">Upload files</button>
+          <div class="filelist" id="fileList"><div class="skeleton sk-line"></div></div>
         </div>
       </div>
 
@@ -62,10 +102,17 @@
           <span class="status" data-chip></span></div>
         <div class="step-body">
           <p class="hint">Books vs bank, month by month, to the kobo.</p>
+          <div class="range" id="reconRange">
+            <label>From <input type="month" id="periodFrom"></label>
+            <label>To <input type="month" id="periodTo"></label>
+            <button class="btn link sm" id="periodReset" type="button"
+                    title="Reset to the full span found in the data">Full span</button>
+          </div>
           <button class="btn sm" id="btnReconcile">Run reconciliation</button>
         </div>
       </div>
     </nav>
+    </details>
 
     <div class="side-foot">
       <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5A1.5 1.5 0 0 1 12.5 15h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4zm2 0h4V5a2 2 0 1 0-4 0v2z" fill="currentColor"/></svg>
@@ -86,9 +133,25 @@
       </div>
     </header>
 
+    <!-- ===== the conversation: the front door. chat.js fills this. ===== -->
+    <section id="convo" hidden></section>
+
+    <div class="report-nav no-print" id="reportNav" hidden>
+      <button class="btn ghost sm" data-back-convo type="button">← Back to the conversation</button>
+      <button class="btn ghost sm" data-print-report type="button">Print whole report</button>
+    </div>
+
     <section id="dash"><!-- dashboard renders here --></section>
+
+    <!-- The month statement is a DOCUMENT, not a modal: it owns a URL, a back
+         button, and the print box. DOM order here IS the paper order. -->
+    <section id="statement" hidden></section>
   </main>
 </div>
+
+<!-- The whole-report print artifact: cover sheet + every month, each on its own
+     page. Built on demand by chat.js, visible only inside the print box. -->
+<div id="printall" aria-hidden="true"></div>
 
 <!-- ===== ask the accountant — floating, always within reach ===== -->
 <button class="ask-launch" id="askLaunch" aria-label="Ask the accountant">
@@ -135,6 +198,9 @@
 <div id="toasts"></div>
 
 <script src="/static/chart.js"></script>
-<script src="/static/app.js"></script>
+<!-- chat.js first: it only publishes window.CHAT, and app.js calls CHAT.build()
+     on boot. It reads app.js's helpers through window.LUX, never at load time. -->
+<script src="/static/chat.js?v=5"></script>
+<script src="/static/app.js?v=6"></script>
 </body>
 </html>

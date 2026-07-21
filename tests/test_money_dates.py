@@ -47,10 +47,23 @@ def test_zero_is_not_none():
     assert parse_money("0.00") == Decimal("0.00")
 
 
-def test_format_naira():
-    assert format_naira(Decimal("1234567.89")) == "₦1,234,567.89"
-    assert format_naira(Decimal("-45000")) == "(₦45,000.00)"
-    assert format_naira(None) == ""
+def test_format_money_uses_the_tenants_currency(monkeypatch):
+    """Formatting is accounting-style and currency-agnostic: the symbol comes
+    from the tenant's configuration, never from the code. Asserting a specific
+    currency here is what let ₦ leak into a multi-tenant product."""
+    import dataclasses
+
+    from oyorecon import config, money
+
+    for symbol in ("₦", "KSh", "$"):
+        # Settings is frozen on purpose — swap the whole object, don't mutate it.
+        monkeypatch.setattr(
+            config, "settings",
+            dataclasses.replace(config.settings, currency_symbol=symbol))
+        assert money.format_money(Decimal("1234567.89")) == f"{symbol}1,234,567.89"
+        # negatives in parentheses, accounting convention
+        assert money.format_money(Decimal("-45000")) == f"({symbol}45,000.00)"
+    assert money.format_money(None) == ""
 
 
 # --- dates -------------------------------------------------------------------

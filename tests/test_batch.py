@@ -81,7 +81,7 @@ _has = bool(glob.glob(str(DATA_DIR / "*.pdf")))
 @pytest.mark.skipif(not _has, reason="no sample data")
 def test_real_january_try_options():
     from oyorecon.pipeline import ingest
-    from oyorecon.planning import adhoc_period
+    from oyorecon.dates import adhoc_period
     b = ingest(DATA_DIR)
     jan_tables = [t for t in b.adhoc_tables if adhoc_period(t.file) == "2025-01"]
     if not jan_tables:

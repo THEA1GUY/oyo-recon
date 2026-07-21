@@ -3,6 +3,9 @@
 .env.*
 *.key
 
+# --- Backed-up real data (moved aside for a clean-start demo) ---
+_data_backup/
+
 # --- Real data (contains PII: staff names, bank account numbers) ---
 # NEVER commit the real statements/cashbooks/payroll.
 *.xlsx
@@ -36,3 +39,4 @@ _jan_both.py
 Thumbs.db
 .vscode/
 .idea/
+scratch/

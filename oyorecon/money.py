@@ -80,11 +80,21 @@ def parse_money(val: Number) -> Optional[Decimal]:
     return quantize(d)
 
 
-def format_naira(d: Optional[Decimal]) -> str:
-    """Human display: ₦1,234,567.89 (negatives in parentheses, accounting style)."""
+def format_money(d: Optional[Decimal]) -> str:
+    """Human display: ₦1,234,567.89 (negatives in parentheses, accounting style).
+
+    The symbol comes from the tenant's configuration — this product is sold to
+    more than one organisation, and not all of them bank in naira.
+    """
     if d is None:
         return ""
+    from .config import settings
+    sym = settings.currency_symbol
     d = quantize(d)
     if d < 0:
-        return f"(₦{-d:,.2f})"
-    return f"₦{d:,.2f}"
+        return f"({sym}{-d:,.2f})"
+    return f"{sym}{d:,.2f}"
+
+
+# Kept so existing call sites and any tenant integrations keep working.
+format_naira = format_money

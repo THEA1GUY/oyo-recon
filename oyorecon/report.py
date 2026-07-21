@@ -12,6 +12,7 @@ if rows are edited. Sheets:
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import xlsxwriter
@@ -32,19 +33,19 @@ def _print_setup(ws, landscape: bool = False, repeat_header_row: int | None = No
         ws.set_landscape()
     ws.fit_to_pages(1, 0)                # one page wide, as many pages long
     ws.set_margins(left=0.6, right=0.6, top=0.75, bottom=0.75)
-    ws.set_footer("&LOYO Recon&CPage &P of &N&R&D")
+    ws.set_footer("&LLuxeron&CPage &P of &N&R&D")
     if repeat_header_row is not None:
         ws.repeat_rows(repeat_header_row)
 
 
 def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
-                 salary=None, tieout=None) -> str:
+                 salary=None, tieout=None, year_summary=None) -> str:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(out_path), {"default_date_format": "yyyy-mm-dd"})
     wb.set_calc_mode("auto")   # recalc formulas when opened
 
-    naira = wb.add_format({"num_format": "[$₦-409]#,##0.00"})
+    naira = wb.add_format({"num_format": settings.excel_money_format})
     bold = wb.add_format({"bold": True})
     title = wb.add_format({"bold": True, "font_size": 14})
     head = wb.add_format({"bold": True, "bg_color": "#DDEBF7", "border": 1})
@@ -53,9 +54,20 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     bank_by = {l.row_index: l for l in bundle.statement_lines}
     cb_by = {r.row_index: r for r in cb_rows}
 
-    # Create sheets up front so they appear in this order. The Reconciliation
-    # statement is the headline, so it's leftmost (opens first).
+    # --- NEW: Month-by-Month Reconciliation Sheet (the main deliverable) ---
+    wmonthly = None
+    if year_summary and year_summary.monthly_results:
+        wmonthly = wb.add_worksheet("Monthly Reconciliation")
+        _write_monthly_sheet(wb, wmonthly, year_summary)
+
+    # --- NEW: Variance Breakdown Sheet ---
+    wvariance = None
+    if year_summary and year_summary.monthly_results:
+        wvariance = wb.add_worksheet("Variance Breakdown")
+        _write_variance_sheet(wb, wvariance, year_summary)
+
     wrec = wb.add_worksheet("Reconciliation") if tieout else None
+    wlc = wb.add_worksheet("Late Clearances")
     s = wb.add_worksheet("Summary")
     ws = wb.add_worksheet("Exceptions")
     wm = wb.add_worksheet("Matches")
@@ -99,6 +111,25 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     wm.freeze_panes(1, 0)
     _print_setup(wm, landscape=True, repeat_header_row=0)
     n_match = len(result.matches)
+
+    # ---------- Late Clearances sheet ----
+    wlc.write_row(0, 0, ["Transaction Details", "Origin Month", "Clearing Month", "Days to Clear", "Risk Before Clearance"], head)
+    lcr = 1
+    for m in result.matches:
+        if m.origin_date and m.clearing_date and m.origin_period != m.clearing_period:
+            days = (m.clearing_date - m.origin_date).days
+            from .anomaly import _risk_from_aging
+            risk = _risk_from_aging(days)
+            bnarr = "; ".join(bank_by[b].narration[:50] for b in m.bank_indexes if b in bank_by)
+            wlc.write(lcr, 0, bnarr)
+            wlc.write(lcr, 1, m.origin_period)
+            wlc.write(lcr, 2, m.clearing_period)
+            wlc.write_number(lcr, 3, days)
+            wlc.write_number(lcr, 4, risk)
+            lcr += 1
+    wlc.set_column(0, 0, 60)
+    wlc.set_column(1, 4, 18)
+    _print_setup(wlc, landscape=True, repeat_header_row=0)
 
     # ---------- Unmatched sheet ----
     wu.write_row(0, 0, ["Side", "Date", "Amount", "Narration / Description"], head)
@@ -200,17 +231,17 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wrec.hide_gridlines(2)           # a document, not a spreadsheet grid
         p_from = tieout.months[0].period if tieout.months else ""
         p_to = tieout.months[-1].period if tieout.months else ""
-        wrec.write(0, 0, "OYO STATE INTERNAL REVENUE SERVICE", org)
+        wrec.write(0, 0, settings.org_title, org)
         wrec.write(1, 0, "BANK RECONCILIATION STATEMENT — BOOKS vs BANK", doc)
         wrec.write(2, 0, f"Period covered: {p_from} to {p_to}     ·     "
                          f"Prepared: {_date.today().isoformat()}", sub)
 
         # opening / closing positions.
-        # Live formulas throughout (with cached values for viewers that don't
-        # recalc): an auditor can click any difference / gap / proof cell and
-        # see exactly which cells it is derived from.
         hd = 4
         op, cl = hd + 1, hd + 2          # 0-based rows for opening / closing
+        hr = cl + 2
+        tr = hr + 1 + len(tieout.months) + 1
+
         wrec.write_row(hd, 0, ["", "Bank", "Books (cashbook)", "Difference"], head)
         wrec.write(op, 0, "Opening balance", bold)
         wrec.write_number(op, 1, _f(tieout.bank_opening), naira)
@@ -218,8 +249,10 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wrec.write_formula(op, 3, f"=B{op + 1}-C{op + 1}", naira,
                            _f(tieout.opening_difference))
         wrec.write(cl, 0, "Closing balance", bold)
-        wrec.write_number(cl, 1, _f(tieout.bank_closing), naira)
-        wrec.write_number(cl, 2, _f(tieout.cashbook_closing), naira)
+        wrec.write_formula(cl, 1, f"=B{op + 1}+B{tr + 1}", naira,
+                           _f(tieout.bank_closing))
+        wrec.write_formula(cl, 2, f"=C{op + 1}+C{tr + 1}", naira,
+                           _f(tieout.cashbook_closing))
         wrec.write_formula(cl, 3, f"=B{cl + 1}-C{cl + 1}", naira,
                            _f(tieout.closing_difference))
 
@@ -229,7 +262,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         hr = cl + 2
         wrec.write_row(hr, 0, mcols2, head)
         for i, m in enumerate(tieout.months, start=hr + 1):
-            fmt = good if m.status == "TIES" else (warn if m.status == "REVIEW" else None)
+            fmt = good if m.status.startswith("RECONCILED") else (warn if m.status == "NOT RECONCILED" else None)
             x = i + 1                        # this row in Excel's 1-based terms
             wrec.write(i, 0, m.period)
             wrec.write_number(i, 1, _f(m.bank_net), naira)
@@ -268,7 +301,7 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
             nr += 1
             wrec.write(nr, 0, f"DATE CORRECTED: {note}", warn)
 
-        # signature block — the document is only finished when humans sign it
+        # signature block
         sr = nr + 4
         for c0, who in ((0, "Prepared by"), (2, "Reviewed by"),
                         (4, "Approved by")):
@@ -279,11 +312,10 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
         wrec.set_column(1, 4, 18)
         wrec.set_column(5, 5, 12)
         wrec.set_tab_color("#1F6B3B")
-        wrec.activate()                  # the document opens on the statement
         _print_setup(wrec, landscape=False, repeat_header_row=hr)
 
     # ---------- Summary sheet (LIVE formulas) ----
-    s.write(0, 0, "OYO RECON — RECONCILIATION SUMMARY", title)
+    s.write(0, 0, f"{settings.org_title} — RECONCILIATION SUMMARY", title)
     s.write(2, 0, "Bank statement", bold)
     s.write(3, 0, "Opening balance")
     s.write_number(3, 1, _f(bundle.statement_header.get("opening")), naira)
@@ -318,8 +350,292 @@ def write_report(bundle, result, exceptions, cb_rows, out_path: Path | str,
     s.set_column(1, 1, 18)
     _print_setup(s)
 
+    # Make the new Monthly Reconciliation the first visible sheet
+    if wmonthly:
+        wmonthly.activate()
+    elif wrec:
+        wrec.activate()
+
     wb.close()
     return str(out_path)
+
+
+def _write_monthly_sheet(wb, ws, year_summary):
+    """Write the month-by-month reconciliation statement.
+
+    Each month gets its own section on the sheet, following the standard
+    accounting framework (Parts 1–4). This mirrors the structure of the
+    Bank_Reconciliation_Report_2025_FINAL.xlsx the user provided.
+    """
+    from datetime import date as _date
+
+    naira = wb.add_format({"num_format": settings.excel_money_format})
+    bold = wb.add_format({"bold": True})
+    title_f = wb.add_format({"bold": True, "font_size": 16})
+    section_f = wb.add_format({"bold": True, "font_size": 13,
+                               "bg_color": "#1F4E79", "font_color": "#FFFFFF"})
+    part_f = wb.add_format({"bold": True, "font_size": 11,
+                            "bg_color": "#DDEBF7"})
+    head = wb.add_format({"bold": True, "bg_color": "#DDEBF7", "border": 1})
+    good = wb.add_format({"bg_color": "#C6EFCE"})
+    warn = wb.add_format({"bg_color": "#FFEB9C"})
+    bad = wb.add_format({"bg_color": "#FFC7CE"})
+    sub = wb.add_format({"italic": True, "font_color": "#777777"})
+
+    ws.hide_gridlines(2)
+    ws.set_column(0, 0, 45)
+    ws.set_column(1, 1, 22)
+    ws.set_column(2, 2, 22)
+    ws.set_column(3, 3, 50)
+
+    # Header
+    ws.write(0, 0, settings.org_title, title_f)
+    ws.write(1, 0, "BANK RECONCILIATION STATEMENT — MONTH BY MONTH", bold)
+    p_from = year_summary.period_from or ""
+    p_to = year_summary.period_to or ""
+    ws.write(2, 0, f"Period: {p_from} to {p_to}  ·  Prepared: "
+                   f"{_date.today().isoformat()}", sub)
+
+    r = 4  # current row
+
+    for m in year_summary.monthly_results:
+        # === MONTH HEADER ===
+        # Display month name instead of YYYY-MM
+        try:
+            from datetime import datetime
+            month_label = datetime.strptime(m.period, "%Y-%m").strftime("%B %Y")
+        except Exception:
+            month_label = m.period
+
+        status_fmt = good if m.status == "TIES" else (
+            warn if m.status in ("REVIEW", "NO_CASHBOOK") else bad)
+
+        ws.merge_range(r, 0, r, 3,
+                       f"══════  {month_label.upper()}  ══════", section_f)
+        r += 1
+
+        # Part 1: Standard Reconciliation Statement
+        ws.write(r, 0, "PART 1 — STANDARD RECONCILIATION STATEMENT", part_f)
+        r += 1
+
+        ws.write(r, 0, "Balance per Bank Statement", bold)
+        r += 1
+        ws.write(r, 0, "  Opening balance")
+        ws.write_number(r, 1, _f(m.bank_opening), naira)
+        r += 1
+        ws.write(r, 0, "  Total credits (money IN)")
+        ws.write_number(r, 1, _f(m.bank_credits), naira)
+        r += 1
+        ws.write(r, 0, "  Total debits (money OUT)")
+        ws.write_number(r, 1, _f(m.bank_debits), naira)
+        r += 1
+        ws.write(r, 0, "  Closing balance", bold)
+        ws.write_number(r, 1, _f(m.bank_closing), naira)
+        r += 2
+
+        ws.write(r, 0, "Balance per Cashbook", bold)
+        r += 1
+        ws.write(r, 0, "  Opening balance")
+        ws.write_number(r, 1, _f(m.cashbook_opening), naira)
+        r += 1
+        ws.write(r, 0, "  Total credits (money IN)")
+        ws.write_number(r, 1, _f(m.cashbook_credits), naira)
+        r += 1
+        ws.write(r, 0, "  Total debits (money OUT)")
+        ws.write_number(r, 1, _f(m.cashbook_debits), naira)
+        r += 1
+        ws.write(r, 0, "  Closing balance", bold)
+        ws.write_number(r, 1, _f(m.cashbook_closing), naira)
+        r += 2
+
+        # Adjustments
+        ws.write(r, 0, "Adjustments", bold)
+        r += 1
+        ws.write(r, 0, "  Add: Outstanding deposits (cashbook, not in bank)")
+        ws.write_number(r, 1, _f(m.outstanding_deposits), naira)
+        r += 1
+        ws.write(r, 0, "  Less: Outstanding payments (cashbook, not cleared)")
+        ws.write_number(r, 1, _f(-m.outstanding_payments), naira)
+        r += 1
+        ws.write(r, 0, "  Add: Unrecorded bank credits (bank, not in cashbook)")
+        ws.write_number(r, 1, _f(m.unrecorded_bank_credits), naira)
+        r += 1
+        ws.write(r, 0, "  Less: Unrecorded bank debits (fees not in cashbook)")
+        ws.write_number(r, 1, _f(-m.unrecorded_bank_debits), naira)
+        r += 2
+
+        ws.write(r, 0, "Adjusted Bank Balance", bold)
+        ws.write_number(r, 1, _f(m.adjusted_bank_balance), naira)
+        r += 1
+        ws.write(r, 0, "Adjusted Cashbook Balance", bold)
+        ws.write_number(r, 1, _f(m.adjusted_cashbook_balance), naira)
+        r += 2
+
+        # Part 2: Variance
+        ws.write(r, 0, "PART 2 — VARIANCE", part_f)
+        r += 1
+        ws.write(r, 0, "Unreconciled Variance", bold)
+        ws.write_number(r, 1, _f(m.variance), naira)
+        ws.write(r, 2, m.status, status_fmt)
+        r += 2
+
+        # Part 3: Itemised Breakdown
+        if m.variance_items:
+            ws.write(r, 0, "PART 3 — ITEMISED BREAKDOWN (WHY)", part_f)
+            r += 1
+            ws.write_row(r, 0, ["Description", "Amount (₦)",
+                                "Root Cause", "Action Required"], head)
+            r += 1
+            for vi in m.variance_items:
+                ws.write(r, 0, f"[{vi.group}] {vi.description}")
+                ws.write_number(r, 1, _f(vi.amount), naira)
+                ws.write(r, 2, vi.root_cause)
+                ws.write(r, 3, vi.action_required)
+                r += 1
+            r += 1
+
+        # Part 4: Matching Summary
+        ws.write(r, 0, "PART 4 — MATCHING SUMMARY", part_f)
+        r += 1
+        ws.write(r, 0, "  Matched items")
+        ws.write_number(r, 1, m.matched_count)
+        r += 1
+        ws.write(r, 0, "  Unmatched bank lines")
+        ws.write_number(r, 1, m.unmatched_bank_count)
+        r += 1
+        ws.write(r, 0, "  Unmatched cashbook rows")
+        ws.write_number(r, 1, m.unmatched_cashbook_count)
+        r += 2
+
+        # Spacer between months
+        r += 1
+
+    # ========== YEAR-END SUMMARY ==========
+    ws.merge_range(r, 0, r, 3,
+                   "══════  YEAR-END SUMMARY  ══════", section_f)
+    r += 2
+
+    ws.write(r, 0, "Period covered", bold)
+    ws.write(r, 1, f"{p_from} to {p_to}")
+    r += 1
+    ws.write(r, 0, "Total months processed")
+    ws.write_number(r, 1, year_summary.total_months)
+    r += 1
+    ws.write(r, 0, "Months that tie", bold)
+    ws.write_number(r, 1, year_summary.months_that_tie)
+    r += 1
+    ws.write(r, 0, "Months needing review")
+    ws.write_number(r, 1, year_summary.months_needing_review)
+    r += 1
+    ws.write(r, 0, "Arithmetic consistent (opening + movements = closing)")
+    ws.write(r, 1, "YES" if year_summary.arithmetic_consistent else "NO",
+             good if year_summary.arithmetic_consistent else bad)
+    r += 2
+
+    ws.write(r, 0, "Year Totals", bold)
+    r += 1
+    ws.write(r, 0, "  Total bank credits (money IN)")
+    ws.write_number(r, 1, _f(year_summary.total_bank_credits), naira)
+    r += 1
+    ws.write(r, 0, "  Total bank debits (money OUT)")
+    ws.write_number(r, 1, _f(year_summary.total_bank_debits), naira)
+    r += 1
+    ws.write(r, 0, "  Total cashbook credits (money IN)")
+    ws.write_number(r, 1, _f(year_summary.total_cashbook_credits), naira)
+    r += 1
+    ws.write(r, 0, "  Total cashbook debits (money OUT)")
+    ws.write_number(r, 1, _f(year_summary.total_cashbook_debits), naira)
+    r += 1
+    ws.write(r, 0, "  Total unreconciled variance", bold)
+    ws.write_number(r, 1, _f(year_summary.total_variance), naira)
+    r += 2
+
+    # GAP COMPOSITION BREAKDOWN (Auditor Traceability)
+    if hasattr(year_summary, "gap_breakdown") and year_summary.gap_breakdown:
+        ws.write(r, 0, "GAP COMPOSITION BREAKDOWN (Auditor Traceability)", part_f)
+        r += 1
+        ws.write(r, 0, "Convention: Bank minus Cashbook (GAP_CONVENTION_BANK_MINUS_CASHBOOK)", bold)
+        r += 1
+        gb_headers = ["Category / Explanation", "Item Count", "Net Amount", "Impact on Gap"]
+        ws.write_row(r, 0, gb_headers, head)
+        gb_start_row = r + 2  # 1-based row index for formulas
+        r += 1
+        for item in year_summary.gap_breakdown:
+            ws.write(r, 0, item.category)
+            ws.write_number(r, 1, item.item_count)
+            ws.write_number(r, 2, _f(item.amount), naira)
+            ws.write_number(r, 3, _f(item.impact_on_gap), naira)
+            r += 1
+        gb_end_row = r  # 1-based row index for end of items
+        ws.write(r, 0, "TOTAL EXPLAINED GAP", bold)
+        ws.write_formula(r, 3, f"=SUM(D{gb_start_row}:D{gb_end_row})", naira, _f(sum((x.impact_on_gap for x in year_summary.gap_breakdown), Decimal("0"))))
+        r += 2
+
+    # Signature block
+    sig = wb.add_format({"top": 1})
+    sig_lbl = wb.add_format({"font_color": "#777777", "font_size": 9})
+    for c0, who in ((0, "Prepared by"), (2, "Reviewed by")):
+        ws.merge_range(r, c0, r, c0 + 1, "", sig)
+        ws.write(r + 1, c0, f"{who} — name / signature / date", sig_lbl)
+
+    ws.set_tab_color("#1F4E79")
+    _print_setup(ws, landscape=False)
+
+
+def _write_variance_sheet(wb, ws, year_summary):
+    """Write the month-by-month variance breakdown — one row per month,
+    showing the key figures at a glance (like Sheet 3 of the 2025 report)."""
+    from datetime import date as _date
+
+    naira = wb.add_format({"num_format": settings.excel_money_format})
+    pct_fmt = wb.add_format({"num_format": "0.00%"})
+    bold = wb.add_format({"bold": True})
+    title_f = wb.add_format({"bold": True, "font_size": 14})
+    head = wb.add_format({"bold": True, "bg_color": "#DDEBF7", "border": 1})
+    good = wb.add_format({"bg_color": "#C6EFCE"})
+    warn = wb.add_format({"bg_color": "#FFEB9C"})
+    bad = wb.add_format({"bg_color": "#FFC7CE"})
+
+    ws.write(0, 0, "MONTHLY VARIANCE BREAKDOWN — CASHBOOK vs BANK", title_f)
+    ws.write(1, 0, f"Prepared: {_date.today().isoformat()}")
+
+    cols = ["Month", "Cashbook Balance (₦)", "Bank Balance (₦)",
+            "Variance (₦)", "Variance %", "Status"]
+    ws.write_row(3, 0, cols, head)
+
+    for i, m in enumerate(year_summary.monthly_results, start=4):
+        try:
+            from datetime import datetime
+            label = datetime.strptime(m.period, "%Y-%m").strftime("%b %Y")
+        except Exception:
+            label = m.period
+
+        status_fmt = good if m.status == "TIES" else (
+            warn if m.status == "REVIEW" else bad)
+
+        ws.write(i, 0, label)
+        ws.write_number(i, 1, _f(m.cashbook_closing), naira)
+        ws.write_number(i, 2, _f(m.bank_closing), naira)
+        ws.write_number(i, 3, _f(m.variance), naira)
+        # Variance % = variance / cashbook closing (avoid div by zero)
+        cb_close = _f(m.cashbook_closing)
+        pct = _f(m.variance) / cb_close if cb_close != 0 else 0
+        ws.write_number(i, 4, pct, pct_fmt)
+        ws.write(i, 5, m.status, status_fmt)
+
+    # Totals row
+    tr = 4 + len(year_summary.monthly_results)
+    ws.write(tr, 0, "Totals", bold)
+    ws.write_formula(tr, 1, f"=SUM(B5:B{tr})", naira)
+    ws.write_formula(tr, 2, f"=SUM(C5:C{tr})", naira)
+    ws.write_formula(tr, 3, f"=SUM(D5:D{tr})", naira)
+
+    ws.set_column(0, 0, 14)
+    ws.set_column(1, 3, 22)
+    ws.set_column(4, 4, 12)
+    ws.set_column(5, 5, 12)
+    ws.freeze_panes(4, 0)
+    _print_setup(ws, landscape=True, repeat_header_row=3)
 
 
 def default_output_path() -> Path:

@@ -4,15 +4,13 @@ This is the core of a reconciliation: prove whether the BOOKS (cashbook) and the
 BANK (statement) agree, and where they don't, quantify the gap month by month so
 a human can explain each piece.
 
-It does NOT pretend they tie. On real OYO data the cashbook and the bank account
+It does NOT pretend they tie. On real data the cashbook and the bank account
 move differently (timing differences, and the cashbook may track only part of the
 account). So the honest output is a *reconciliation statement*:
 
-    opening difference  +  sum of monthly movement differences  =  closing difference
-
-If that identity holds to the kobo, the arithmetic is sound and every naira of the
-gap is localised to a month — which is exactly what an accountant needs to chase
-it down. The tool surfaces the differences; the human explains them.
+    Adjusted Bank = Bank Balance + Outstanding Cashbook items - Outstanding Bank items
+    Adjusted Cashbook = Cashbook Balance
+    Difference = Adjusted Bank - Adjusted Cashbook
 
 Sign convention: both bank lines and cashbook entries use +money-in / -money-out,
 so a period's "net" is just the sum of its amounts.
@@ -20,13 +18,16 @@ so a period's "net" is just the sum of its amounts.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
+from typing import Optional
 
 from .dates import period_key
 from .money import quantize
+from .matching import MatchResult, CashbookRow
+from .models import BankLine
 
 _ZERO = Decimal("0")
-
 
 @dataclass
 class MonthTie:
@@ -37,9 +38,16 @@ class MonthTie:
     cashbook_in: Decimal
     cashbook_out: Decimal
     cashbook_net: Decimal
-    difference: Decimal              # bank_net - cashbook_net
-    cumulative_difference: Decimal   # running total of difference
-    status: str                      # TIES | REVIEW | NO_BANK | NO_CASHBOOK
+    bank_closing: Decimal
+    cashbook_closing: Decimal
+    outstanding_cashbook: Decimal
+    outstanding_bank: Decimal
+    adjusted_bank: Decimal
+    difference: Decimal              # adjusted_bank - cashbook_closing
+    cumulative_difference: Decimal   # legacy support: running total of bank_net - cashbook_net
+    status: str                      # RECONCILED | RECONCILED WITH PRIOR CLEARANCES | NOT RECONCILED
+    prior_clearances: int            # Count of items that cleared in this month but originated prior
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -55,11 +63,12 @@ class TieOutReport:
     total_cashbook_net: Decimal = _ZERO
     total_difference: Decimal = _ZERO       # total_bank_net - total_cashbook_net
     consistent: bool = False                # opening_diff + sum(diffs) == closing_diff
+    gap_breakdown: list = field(default_factory=list)  # [GapBreakdownItem]
     redated: list = field(default_factory=list)  # disclosed date-typo corrections
 
     @property
     def months_to_review(self) -> int:
-        return sum(1 for m in self.months if m.status == "REVIEW")
+        return sum(1 for m in self.months if m.status == "NOT RECONCILED")
 
 
 def _split(amounts) -> tuple[Decimal, Decimal, Decimal]:
@@ -69,13 +78,16 @@ def _split(amounts) -> tuple[Decimal, Decimal, Decimal]:
     return quantize(money_in), quantize(money_out), quantize(money_in + money_out)
 
 
-def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
-    """Build the reconciliation statement from a parsed bundle.
+def build_tieout(bundle, match_result: MatchResult, cb_rows: list[CashbookRow],
+                 tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
+    """Build the reconciliation statement from a parsed bundle,
+    match results, and collapsed cashbook rows.
 
-    tolerance: a month whose |bank_net - cashbook_net| is within this is marked
-    TIES (default ₦1.00 — kobo-level rounding only). Everything else is REVIEW.
+    tolerance: a month whose |difference| is within this is considered tied
+    (default ₦1.00 — kobo-level rounding only).
     """
     from .anomaly import cross_year_typos
+    from .config import settings
 
     rep = TieOutReport()
 
@@ -94,17 +106,32 @@ def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
                 f"counted as {period_key(t['corrected_date'])} (bank shows the "
                 f"identical amount on {t['corrected_date']})")
 
-    # ---- gather per-month amounts (skip undated rows; they can't be placed) ----
-    bank: dict[str, list[Decimal]] = {}
-    cash: dict[str, list[Decimal]] = {}
+    # ---- gather per-month amounts ----
+    bank_by_period: dict[str, list[BankLine]] = {}
     for ln in bundle.statement_lines:
         if ln.date is not None:
-            bank.setdefault(period_key(ln.date), []).append(ln.amount)
+            bank_by_period.setdefault(period_key(ln.date), []).append(ln)
+
+    cb_by_period: dict[str, list[CashbookRow]] = {}
+    cb_redated = {}
     if bundle.cashbook:
         for e in bundle.cashbook.entries:
-            d = redate.get(id(e), e.date)
-            if d is not None:
-                cash.setdefault(period_key(d), []).append(e.amount)
+            if id(e) in redate:
+                cb_redated[e.row_index] = redate[id(e)]
+                
+    for r in cb_rows:
+        d = cb_redated.get(r.row_index, r.date)
+        if d is not None:
+            cb_by_period.setdefault(period_key(d), []).append(r)
+
+    # Establish mapping from row index to its matched match object (if any)
+    cb_matches = {}
+    bank_matches = {}
+    for m in match_result.matches:
+        for idx in m.cashbook_row_indexes:
+            cb_matches[idx] = m
+        for idx in m.bank_indexes:
+            bank_matches[idx] = m
 
     # ---- balances / opening positions ----
     rep.bank_opening = bundle.statement_header.get("opening", _ZERO) or _ZERO
@@ -113,22 +140,111 @@ def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
                             and bundle.cashbook.opening is not None else _ZERO)
 
     # ---- per-month tie rows ----
+    all_periods = sorted(set(bank_by_period) | set(cb_by_period))
+    cumulative_bank = rep.bank_opening
+    cumulative_cb = rep.cashbook_opening
     running = _ZERO
-    for per in sorted(set(bank) | set(cash)):
-        b_in, b_out, b_net = _split(bank.get(per, []))
-        c_in, c_out, c_net = _split(cash.get(per, []))
-        diff = quantize(b_net - c_net)
-        running = quantize(running + diff)
-        if per not in bank:
-            status = "NO_BANK"
-        elif per not in cash:
-            status = "NO_CASHBOOK"
-        elif abs(diff) <= tolerance:
-            status = "TIES"
+
+    for per in all_periods:
+        b_amounts = [ln.amount for ln in bank_by_period.get(per, [])]
+        c_amounts = [r.total for r in cb_by_period.get(per, [])]
+        b_in, b_out, b_net = _split(b_amounts)
+        c_in, c_out, c_net = _split(c_amounts)
+        
+        cumulative_bank = quantize(cumulative_bank + b_net)
+        cumulative_cb = quantize(cumulative_cb + c_net)
+        
+        # Outstanding items calculation using match data
+        out_cb = _ZERO   # cashbook items not yet on bank
+        out_bank = _ZERO  # bank items not yet in cashbook
+        notes = []
+        prior_clearances = 0
+        
+        # We need to evaluate all items <= per
+        for check_per in all_periods:
+            if check_per > per:
+                break
+                
+            # Cashbook items <= per
+            for r in cb_by_period.get(check_per, []):
+                match = cb_matches.get(r.row_index)
+                if not match or not match.clearing_period or match.clearing_period > per:
+                    out_cb += r.total
+                elif match.clearing_period == per and match.origin_period and match.origin_period < per:
+                    prior_clearances += 1
+                    
+            # Bank items <= per
+            for ln in bank_by_period.get(check_per, []):
+                match = bank_matches.get(ln.row_index)
+                if not match or not match.origin_period or match.origin_period > per:
+                    # Bank-only items: fees, charges etc. not matched to cashbook
+                    if ln.row_index in match_result.unmatched_bank:
+                        out_bank += ln.amount
+        
+        adj_bank = quantize(cumulative_bank + out_cb - out_bank)
+        diff = quantize(adj_bank - cumulative_cb)
+        
+        # TEMPORARY RULE: Sign-off status is currently proxied by transaction aging/staleness.
+        # Long term, sign-off status should be driven by an explicit human approval action in
+        # the database rather than by the age of an item alone.
+        # As a temporary rule, if a month contains any outstanding cashbook items that remain
+        # unmatched at year-end and are older than settings.match.stale_outstanding_days (60 days),
+        # the month status remains "NOT SIGNED OFF".
+        has_stale_unmatched = False
+        limit = settings.match.stale_outstanding_days
+        
+        # Determine reporting year-end dynamically based on available data
+        all_dates = [r.date for r in cb_rows if r.date is not None]
+        max_date = max(all_dates) if all_dates else date.today()
+        as_of = date(max_date.year, 12, 31)
+        
+        for r in cb_by_period.get(per, []):
+            if r.row_index in match_result.unmatched_cashbook:
+                if r.date and (as_of - r.date).days > limit:
+                    has_stale_unmatched = True
+                    break
+
+        # WHETHER A MONTH RECONCILES AND WHETHER ANYONE HAS SIGNED IT OFF ARE
+        # TWO DIFFERENT FACTS, and conflating them made this report useless.
+        #
+        # Previously any month holding an unmatched cashbook item older than the
+        # staleness window was forced to "NOT SIGNED OFF" — regardless of
+        # whether its arithmetic tied. Over a full year, with items legitimately
+        # outstanding at the December cut-off, that condition is true almost
+        # everywhere, so EVERY month reported as not signed off. Readers took
+        # "0 of 13 months tie" as a finding about their books. It was a finding
+        # about this function.
+        #
+        # So: `status` now reports only what the arithmetic proves. Staleness is
+        # real and still surfaced — as a note on the month, where a reviewer can
+        # weigh it — but it no longer overrides a tie that genuinely holds.
+        if abs(diff) > tolerance:
+            status = "NOT RECONCILED"
+        elif prior_clearances > 0:
+            status = "RECONCILED WITH PRIOR CLEARANCES"
         else:
-            status = "REVIEW"
-        rep.months.append(MonthTie(per, b_in, b_out, b_net, c_in, c_out, c_net,
-                                   diff, running, status))
+            status = "RECONCILED"
+
+        if has_stale_unmatched:
+            notes.append(
+                "holds unmatched items older than "
+                f"{limit} days — reconciles arithmetically, but the ageing "
+                "should be reviewed before sign-off")
+
+        legacy_diff = quantize(b_net - c_net)
+        running = quantize(running + legacy_diff)
+
+        rep.months.append(MonthTie(
+            period=per,
+            bank_in=b_in, bank_out=b_out, bank_net=b_net,
+            cashbook_in=c_in, cashbook_out=c_out, cashbook_net=c_net,
+            bank_closing=cumulative_bank, cashbook_closing=cumulative_cb,
+            outstanding_cashbook=out_cb, outstanding_bank=out_bank,
+            adjusted_bank=adj_bank,
+            difference=diff, cumulative_difference=running,
+            status=status, prior_clearances=prior_clearances,
+            notes=notes,
+        ))
 
     # ---- totals + the reconciliation identity ----
     rep.total_bank_net = quantize(sum((m.bank_net for m in rep.months), _ZERO))
@@ -143,6 +259,9 @@ def build_tieout(bundle, tolerance: Decimal = Decimal("1.00")) -> TieOutReport:
     rep.consistent = (
         quantize(rep.opening_difference + rep.total_difference)
         == rep.closing_difference)
+
+    from .breakdown import build_gap_breakdown
+    rep.gap_breakdown = build_gap_breakdown(bundle, match_result, cb_rows)
     return rep
 
 
@@ -157,14 +276,41 @@ def render_tieout_text(rep: TieOutReport) -> str:
          "",
          f"  {'month':9}{'bank net':>16}{'books net':>16}{'difference':>16}{'running':>16}  status"]
     for m in rep.months:
-        L.append(f"  {m.period:9}{m.bank_net:>16}{m.cashbook_net:>16}"
-                 f"{m.difference:>16}{m.cumulative_difference:>16}  {m.status}")
+        L.append(f"  --- {m.period} ---")
+        L.append(f"  Bank Closing: {m.bank_closing}")
+        if m.outstanding_cashbook:
+            L.append(f"  + Outstanding Cashbook Items: {m.outstanding_cashbook}")
+        if m.outstanding_bank:
+            L.append(f"  - Outstanding Bank Items: {m.outstanding_bank}")
+        L.append(f"  = Adjusted Bank: {m.adjusted_bank}")
+        L.append(f"  Cashbook Closing: {m.cashbook_closing}")
+        L.append(f"  Difference: {m.difference}")
+        L.append(f"  Status: {m.status}")
+        for note in m.notes:
+            L.append(f"    * Note: {note}")
+        L.append("")
+        
     L += ["",
-          f"  TOTAL movement   bank {rep.total_bank_net}   books {rep.total_cashbook_net}"
-          f"   diff {rep.total_difference}",
           f"  Arithmetic consistent (opening diff + movements = closing diff): "
           f"{rep.consistent}",
-          f"  Months needing review: {rep.months_to_review}"]
+          f"  Months needing review (NOT RECONCILED): {rep.months_to_review}"]
+
+    if rep.gap_breakdown:
+        L += ["",
+              "=" * 72,
+              "YEAR-END GAP COMPOSITION BREAKDOWN (Auditor Traceability)",
+              "Convention: Bank minus Cashbook (GAP_CONVENTION_BANK_MINUS_CASHBOOK)",
+              "=" * 72]
+        L.append(f"  {'Category / Explanation':52} {'Cnt':>5} {'Net Amount':>14} {'Gap Impact':>14}")
+        L.append("-" * 90)
+        tot_impact = Decimal("0")
+        for item in rep.gap_breakdown:
+            tot_impact += item.impact_on_gap
+            L.append(f"  {item.category:52} {item.item_count:5d} {item.amount:14.2f} {item.impact_on_gap:14.2f}")
+        L.append("-" * 90)
+        L.append(f"  {'TOTAL EXPLAINED GAP':52} {'':>5} {'':>14} {tot_impact:14.2f}")
+        L.append(f"  {'STATED CLOSING GAP (Bank - Books)':52} {'':>5} {'':>14} {rep.closing_difference:14.2f}")
+
     for note in rep.redated:
         L.append(f"  DATE CORRECTED: {note}")
     L.append("=" * 72)

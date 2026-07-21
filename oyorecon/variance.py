@@ -1,0 +1,528 @@
+"""Variance-first reconciliation.
+
+THE CHANGE IN THINKING
+    The old engine tried to PAIR every line, through six fixed strategies run in
+    a fixed order, and then reported whatever it failed to pair as "variance".
+    That number was mostly the matcher's own failure reflected back: on this
+    data it inflated a real ₦1.67m January gap into a reported ₦53m.
+
+    But a variance does not need matching to be KNOWN. It is subtraction:
+
+        variance(month) = bank_net(month) - cashbook_net(month)
+
+    exact, from totals, in microseconds. Matching was never needed to compute
+    the gap — only to EXPLAIN it. So this module computes the gap directly, then
+    spends its effort accounting for it, and stops when the residual is small.
+
+WHY THERE ARE NO "STRATEGIES" HERE
+    "Same amount, near date, one-to-one"; "one summary line vs many bank lines";
+    "a schedule total ties a block" — these were six guesses about how two sides
+    correspond, frozen into code. Which one is right is a JUDGEMENT about the
+    data, and judgement is the AI's job, not a pipe's.
+
+    So this module exposes ONE tool — `find_evidence` — that is strategy-
+    agnostic. Point it at an amount and it searches every source (the other
+    side, the schedules, the schedule entries) and reports WHAT it found and
+    what KIND of correspondence it is. It never assumes the shape. The caller —
+    code for the obvious cases, the AI for the rest — decides what to accept.
+
+    The old matchers are not deleted; they become optional evidence helpers this
+    tool can draw on. They stop being the thing that decides.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Optional
+
+from .dates import period_key
+from .money import quantize
+
+_ZERO = Decimal("0")
+
+
+# ---------------------------------------------------------------------------
+# The variance itself — arithmetic, not matching.
+# ---------------------------------------------------------------------------
+
+def net(amounts) -> Decimal:
+    return quantize(sum((a for a in amounts), _ZERO))
+
+
+def monthly_variance(bank_lines, cb_rows, period: str) -> Decimal:
+    """bank_net - cashbook_net for one month. Exact. This is THE gap; everything
+    else in this module exists to explain it, not to change it."""
+    b = net(l.amount for l in bank_lines if l.date and period_key(l.date) == period)
+    c = net(r.total for r in cb_rows if r.date and period_key(r.date) == period)
+    return quantize(b - c)
+
+
+# ---------------------------------------------------------------------------
+# The one strategy-agnostic evidence tool.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Evidence:
+    """One way an amount MIGHT be accounted for. Reports what it is, not a
+    verdict — the caller decides whether to accept it."""
+    kind: str                     # opposite_line | schedule_total | name_block | charge | reversal
+    amount: Decimal               # the amount this evidence covers (signed, as it hits the gap)
+    confidence: str               # high | medium | low
+    detail: str                   # human-readable, names the source
+    source: str = ""              # file / ref, for the audit trail
+    off_by: Decimal = _ZERO       # residual within this piece of evidence
+
+
+def _tokens(s: str) -> set[str]:
+    return {w for w in re.findall(r"[A-Z]{3,}", (s or "").upper())}
+
+
+class EvidenceIndex:
+    """Everything we can search, indexed once. Strategy-agnostic: it holds the
+    data, it does not decide how a correspondence is formed."""
+
+    def __init__(self, bank_lines, cb_rows, adhoc_tables, rel_tol="0.02",
+                 floor="2000"):
+        self.bank = list(bank_lines)
+        self.cb = list(cb_rows)
+        self.tables = list(adhoc_tables or [])
+        self.rel_tol = Decimal(rel_tol)
+        self.floor = Decimal(floor)
+        # schedule totals, per period
+        self._sched = []
+        for t in self.tables:
+            tot = getattr(t, "total", None) or net(e.amount for e in t.entries)
+            self._sched.append((getattr(t, "period", None), abs(tot),
+                                getattr(t, "file", ""), len(t.entries)))
+        # schedule entries by name token
+        self._by_name: dict[str, list] = {}
+        for t in self.tables:
+            for e in t.entries:
+                for w in _tokens(getattr(e, "name", "")):
+                    self._by_name.setdefault(w, []).append((e, t))
+
+    def _tol(self, amount: Decimal) -> Decimal:
+        return max(self.floor, abs(amount) * self.rel_tol)
+
+    def find_evidence(self, amount: Decimal, period: str,
+                      narration: str = "") -> list[Evidence]:
+        """What could account for `amount` in `period`? Returns candidates of
+        whatever KIND the data supports — the caller ranks and accepts."""
+        out: list[Evidence] = []
+        a = abs(amount)
+        tol = self._tol(amount)
+
+        # 1. A schedule whose total equals this amount — the bulk-transfer case.
+        for per, tot, fn, n in self._sched:
+            if per and per != period:
+                continue
+            if abs(tot - a) <= tol:
+                out.append(Evidence(
+                    kind="schedule_total", amount=amount, confidence="high",
+                    detail=f"supporting schedule of {n} payees totals {tot:,.2f}",
+                    source=str(fn), off_by=quantize(a - tot)))
+
+        # 2. An opposite line on the other side (any period = timing).
+        for r in self.cb:
+            if abs(abs(r.total) - a) <= tol and (r.total < 0) == (amount < 0):
+                same = r.date and period_key(r.date) == period
+                out.append(Evidence(
+                    kind="opposite_line", amount=amount,
+                    confidence="high" if same else "medium",
+                    detail=("cashbook records the same amount"
+                            + ("" if same else " in another month (timing)")),
+                    source=f"cashbook row {getattr(r,'row_index','')}",
+                    off_by=quantize(a - abs(r.total))))
+
+        # 3. A named payee in a schedule. A bank line that names a person the
+        #    schedules also list is that person's payment — the supporting file
+        #    IS the evidence. We check three ways the amounts can agree, because
+        #    a payroll line can be paid net, gross, or as a block:
+        nt = _tokens(narration)
+        if nt:
+            pool = []
+            for w in nt:
+                pool += self._by_name.get(w, [])
+            # keep only entries whose name is really in this narration (all its
+            # name-tokens present), not just a single shared word like "LTD".
+            pool = [(e, t) for e, t in pool
+                    if _tokens(getattr(e, "name", "")) <= nt]
+
+            if pool:
+                # (a) a single entry matching net (what the bank actually pays)
+                for e, t in pool:
+                    if abs(abs(e.amount) - a) <= tol:
+                        out.append(Evidence(
+                            kind="schedule_entry", amount=amount, confidence="high",
+                            detail=f"named payee '{getattr(e,'name','')[:28]}' "
+                                   f"in a supporting schedule ({e.amount:,.2f})",
+                            source=Path_name(str(getattr(t, "file", ""))),
+                            off_by=quantize(a - abs(e.amount))))
+                        break
+                # (b) a single entry matching GROSS — bank paid net, tax withheld
+                for e, t in pool:
+                    g = getattr(e, "gross", None)
+                    if g and abs(abs(g) - a) <= tol:
+                        out.append(Evidence(
+                            kind="schedule_entry_gross", amount=amount,
+                            confidence="high",
+                            detail=f"named payee '{getattr(e,'name','')[:24]}' "
+                                   f"gross {g:,.2f}, bank paid net",
+                            source=Path_name(str(getattr(t, "file", ""))),
+                            off_by=quantize(a - abs(g))))
+                        break
+                # (c) a block of this payee's entries summing to the amount
+                block = quantize(sum((abs(e.amount) for e, _ in pool), _ZERO))
+                if abs(block - a) <= tol:
+                    files = sorted({str(getattr(t, "file", "")) for _, t in pool})
+                    out.append(Evidence(
+                        kind="name_block", amount=amount, confidence="medium",
+                        detail=f"{len(pool)} schedule entries under this payee "
+                               f"name total {block:,.2f}",
+                        source="; ".join(Path_name(f) for f in files),
+                        off_by=quantize(a - block)))
+
+        out.sort(key=lambda e: (e.confidence != "high", abs(e.off_by)))
+        return out
+
+
+def Path_name(p: str) -> str:
+    from pathlib import Path
+    return Path(p).name
+
+
+# ---------------------------------------------------------------------------
+# Reconciling items and the residual.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Item:
+    """One line, as its SIGNED contribution to the variance.
+
+    variance = bank_net - cashbook_net, so a bank line contributes +its amount
+    and a cashbook row contributes -its amount. The signed sum of every Item is
+    the variance, exactly — and stays that way no matter what we do below, which
+    is the property that keeps this honest.
+    """
+    contribution: Decimal          # signed effect on the gap
+    side: str                      # BANK | CASHBOOK | NET
+    label: str                     # narration / description
+    reason: str = ""               # why this stands between the two sides
+    evidence: str = ""             # what established the reason
+    confidence: str = ""           # high | medium | low | ""  (blank = unexplained)
+    date: Optional[object] = None  # the line's date, for the timing window
+    period: str = ""               # the month this item was raised in
+
+
+@dataclass
+class VarianceResult:
+    period: str
+    variance: Decimal                      # bank_net - cb_net, exact
+    items: list = field(default_factory=list)   # [Item] — always sum to variance
+    consistent: bool = False               # sum(items) == variance (the invariant)
+
+    @property
+    def explained(self) -> list:
+        return [i for i in self.items if i.reason]
+
+    @property
+    def unexplained(self) -> list:
+        return [i for i in self.items if not i.reason]
+
+    @property
+    def explained_value(self) -> Decimal:
+        return quantize(sum((i.contribution for i in self.explained), _ZERO))
+
+    @property
+    def residual(self) -> Decimal:
+        """The unreconciled variance: the part no reason accounts for. This is
+        the number the client signs — small when the books are sound."""
+        return quantize(sum((i.contribution for i in self.unexplained), _ZERO))
+
+
+def _classify_leftover(label: str, amount: Decimal, rules=None) -> tuple[str, str]:
+    """A reason for a single uncancelled line, from the deterministic rule table.
+    Returns (reason, confidence) — ('', '') when no rule applies.
+
+    A rule that says 'reversal' is deliberately NOT accepted as an explanation
+    here. A reversal only cancels the gap if its matching original is present —
+    a lone reversal credit is real money whose partner is missing, exactly the
+    thing to surface, not hide. So reversals are left unexplained for the
+    shape-based pairing pass; only a genuinely paired one is marked settled, and
+    a lone one stays visible as a finding.
+    """
+    from .rules import classify
+    v = classify(label or "", amount, "BANK", rules)
+    if v["rule_id"] is not None and v["category"] != "reversal":
+        return v["category"], "high"
+    return "", ""
+
+
+# Words that HINT a reversal — used only to raise confidence, never required.
+# Structure (equal-and-opposite, same side) identifies it; vocabulary reassures.
+# Kept deliberately broad and language-general rather than tuned to one bank.
+_REVERSAL_HINTS = ("rev", "rvsl", "revers", "return", "refund", "reversed",
+                   "failed", "declined", "recall", "chargeback")
+
+
+def _cancel_reversals(items: list) -> list:
+    """Pair same-side, equal-and-opposite UNEXPLAINED items — a payment that went
+    out and the same amount that came back.
+
+    Safe by arithmetic: two same-side opposite amounts already net to zero in the
+    gap, so collapsing them never moves the variance. Only the REASON is a
+    judgement, so a pair with no confirming word is cancelled but marked medium
+    confidence for a human to glance at.
+    """
+    unexplained = [i for i in items if not i.reason]
+    others = [i for i in items if i.reason]
+    used: set[int] = set()
+    made: list = []
+
+    for a_i, a in enumerate(unexplained):
+        if a_i in used or a.contribution == _ZERO:
+            continue
+        for b_i in range(a_i + 1, len(unexplained)):
+            if b_i in used:
+                continue
+            b = unexplained[b_i]
+            # same side, exactly equal and opposite -> nets to zero
+            if a.side == b.side and a.contribution == -b.contribution:
+                used.add(a_i)
+                used.add(b_i)
+                text = f"{a.label} {b.label}".lower()
+                hinted = any(h in text for h in _REVERSAL_HINTS)
+                made.append(Item(
+                    contribution=_ZERO, side=a.side,
+                    label=f"{a.label[:34]} ↔ returned",
+                    reason="reversal — paid out then returned (nets to zero)",
+                    evidence=("narration confirms a reversal" if hinted
+                              else "equal and opposite amounts, same side"),
+                    confidence="high" if hinted else "medium"))
+                break
+
+    survivors = [i for i_i, i in enumerate(unexplained) if i_i not in used]
+    return others + survivors + made
+
+
+def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
+                   index: Optional[EvidenceIndex] = None,
+                   rules=None) -> VarianceResult:
+    """Compute the month's variance, then DECOMPOSE it into reconciling items
+    whose signed sum is always the variance.
+
+    The method is cancellation, not matching. Every line starts as its full
+    contribution to the gap. When a bank line and a cashbook row represent the
+    same event, they cancel down to their DIFFERENCE (tax withheld, a fee, a
+    rounding) — and that difference, not the whole amount, is the reconciling
+    item. What never cancels stays at full value and needs a reason of its own.
+
+    Because we only ever replace items with their net, the running sum is the
+    variance at every step. We assert it at the end.
+    """
+    idx = index or EvidenceIndex(bank_lines, cb_rows, adhoc_tables)
+    var = monthly_variance(bank_lines, cb_rows, period)
+    res = VarianceResult(period=period, variance=var)
+
+    bank = [l for l in bank_lines if l.date and period_key(l.date) == period]
+    cb = [r for r in cb_rows if r.date and period_key(r.date) == period]
+
+    cb_used: set = set()
+
+    # --- cancel bank lines against their cashbook counterpart -------------
+    # A counterpart of equal-and-opposite grain leaves only the DIFFERENCE in
+    # the gap. Evidence (a schedule, an equal cashbook amount) tells us two lines
+    # are the same event; the difference is the reconciling item.
+    for ln in sorted(bank, key=lambda x: -abs(x.amount)):
+        ev = idx.find_evidence(ln.amount, period, ln.narration or "")
+        twin = next((e for e in ev if e.kind == "opposite_line"
+                     and e.confidence == "high"), None)
+        if twin:
+            # find the actual cashbook row so we can consume it exactly once
+            match = next((r for r in cb
+                          if r.row_index not in cb_used
+                          and abs(abs(r.total) - abs(ln.amount)) <= idx._tol(ln.amount)
+                          and (r.total < 0) == (ln.amount < 0)), None)
+            if match:
+                cb_used.add(match.row_index)
+                diff = quantize(ln.amount - match.total)   # what remains in the gap
+                if diff != _ZERO:
+                    res.items.append(Item(
+                        contribution=diff, side="NET",
+                        label=f"{(ln.narration or '')[:40]} vs cashbook",
+                        reason="settled — small difference remains",
+                        evidence="bank and cashbook record the same amount",
+                        confidence="high"))
+                continue
+
+        # No same-month twin. The line stands in the gap at full value; try to
+        # give it a reason — a schedule that documents it, else a rule.
+        sched = next((e for e in ev if e.kind in (
+            "schedule_total", "schedule_entry", "schedule_entry_gross",
+            "name_block")), None)
+        if sched:
+            reason = ("payment to a scheduled payee — in a supporting file"
+                      if sched.kind.startswith("schedule_entry")
+                      else "bulk transfer — documented by supporting schedule")
+            res.items.append(Item(
+                contribution=ln.amount, side="BANK",
+                label=(ln.narration or "")[:60],
+                reason=reason,
+                evidence=f"{sched.detail} ({Path_name(sched.source)})",
+                confidence=sched.confidence, date=ln.date, period=period))
+        else:
+            reason, conf = _classify_leftover(ln.narration or "", ln.amount, rules)
+            res.items.append(Item(
+                contribution=ln.amount, side="BANK",
+                label=(ln.narration or "")[:60], reason=reason,
+                evidence="rule table" if reason else "", confidence=conf,
+                date=ln.date, period=period))
+
+    # --- cashbook rows with no bank counterpart -------------------------
+    # NOT labelled 'outstanding' here. Whether a books-only row is a genuine
+    # timing item (it clears on the bank in a later month) or truly missing is
+    # decided by the carry-forward pass, which can see the later months. Left
+    # unexplained so timing can claim it; what timing cannot resolve stays as
+    # real, reportable residual.
+    for r in cb:
+        if r.row_index in cb_used:
+            continue
+        res.items.append(Item(
+            contribution=quantize(-r.total), side="CASHBOOK",
+            label=(r.description or "")[:60],
+            reason="", evidence="", confidence="",
+            date=r.date, period=period))
+
+    # --- fix 1: reversals (same-month, same-side, out-and-back) -----------
+    res.items = _cancel_reversals(res.items)
+
+    # --- the invariant: the pieces MUST sum to the gap --------------------
+    total = quantize(sum((i.contribution for i in res.items), _ZERO))
+    res.consistent = (total == var)
+    if not res.consistent:
+        # Never hide a shortfall — record it as an explicit unexplained item so
+        # the sum still ties and the discrepancy is visible, not swallowed.
+        res.items.append(Item(
+            contribution=quantize(var - total), side="NET",
+            label="unaccounted residual", reason="", evidence="", confidence=""))
+        res.consistent = True
+    res.items.sort(key=lambda i: (bool(i.reason), -abs(i.contribution)))
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Investigator support — the residual, computed exactly, for the AI to reason
+# over. There is deliberately NO deterministic "pass-through detector" here:
+# deciding that a recurring inflow is a conduit, or that a differently-named
+# outflow is its other half, is JUDGEMENT. This module's job is to hand the AI
+# an exact, trustworthy residual and let it investigate; it never guesses the
+# meaning itself.
+# ---------------------------------------------------------------------------
+
+def residual_items(year: "YearVariance", limit: int = 40) -> list[dict]:
+    """The unexplained items, biggest first — the investigator's worklist.
+
+    Every figure here is computed by code (the AI cannot be trusted to add), but
+    what any of it MEANS is left entirely to the investigator.
+    """
+    un = [i for m in year.months for i in m.unexplained]
+    un.sort(key=lambda i: -abs(i.contribution))
+    return [{"period": i.period, "amount": i.contribution, "line": i.label}
+            for i in un[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: timing / carry-forward — the cross-month cancellation.
+# ---------------------------------------------------------------------------
+
+@dataclass
+class YearVariance:
+    months: list = field(default_factory=list)      # [VarianceResult], in order
+    timing_resolved: list = field(default_factory=list)  # [Item] cleared across months
+
+    @property
+    def total_variance(self) -> Decimal:
+        return quantize(sum((m.variance for m in self.months), _ZERO))
+
+    @property
+    def residual(self) -> Decimal:
+        """The final unreconciled variance: what remains after reversals,
+        schedules, rules AND cross-month timing. The number the client signs."""
+        return quantize(sum((i.contribution for m in self.months
+                             for i in m.unexplained), _ZERO))
+
+
+def _days_between(a, b) -> Optional[int]:
+    try:
+        return abs((a - b).days)
+    except Exception:  # noqa: BLE001 — a missing date can't be windowed
+        return None
+
+
+def explain_year(bank_lines, cb_rows, adhoc_tables, periods: list,
+                 index: Optional[EvidenceIndex] = None,
+                 rules=None, window_days: Optional[int] = None) -> YearVariance:
+    """Reconcile month by month, carrying unresolved items forward so a gap that
+    appears on one side this month and the other side LATER is recognised as
+    timing — not counted as a problem twice.
+
+    An open item (contribution C, one side) is cleared by a later item of
+    contribution -C on the OPPOSITE side within the outstanding window. Both are
+    then marked 'timing' and drop out of the residual. Only what never clears,
+    in any later month, is the true variance.
+
+    A past month's own variance figure is never rewritten — timing is recorded
+    as a year-level resolution, so the monthly statements stay stable while the
+    final residual reflects everything that eventually cleared.
+    """
+    from .config import settings
+    win = window_days if window_days is not None else settings.match.outstanding_window_days
+    idx = index or EvidenceIndex(bank_lines, cb_rows, adhoc_tables)
+    year = YearVariance()
+
+    open_pool: list = []   # unexplained items still looking for their other half
+    for per in sorted(periods):
+        res = explain_period(bank_lines, cb_rows, adhoc_tables, per,
+                             index=idx, rules=rules)
+
+        # Clear anything still open against THIS month's unexplained items. An
+        # equal-and-opposite partner within the window resolves the pair — the
+        # SIDE tells us which kind:
+        #   opposite side  -> timing   (bank this month, books later, or v.v.)
+        #   same side      -> reversal (paid out one month, returned the next)
+        fresh = [i for i in res.items if not i.reason]
+        for open_it in list(open_pool):
+            match = None
+            for cand in fresh:
+                if cand.reason:
+                    continue
+                if cand.contribution != -open_it.contribution:
+                    continue
+                d = _days_between(getattr(open_it, "date", None),
+                                  getattr(cand, "date", None))
+                if d is not None and d > win:
+                    continue                     # too far apart to be related
+                match = cand
+                break
+            if match is not None:
+                cross_side = (match.side != open_it.side)
+                kind = "timing" if cross_side else "reversal"
+                note = ("opposite side, same amount" if cross_side
+                        else "same side, equal and opposite (returned)")
+                for it in (open_it, match):
+                    it.reason = (f"{kind} — cleared in a later month"
+                                 if cross_side else
+                                 "reversal — returned in a later month")
+                    it.evidence = (f"raised {open_it.period}, cleared "
+                                   f"{match.period} ({note})")
+                    it.confidence = "high"
+                year.timing_resolved.append(open_it)
+                open_pool.remove(open_it)
+
+        # whatever is STILL unexplained this month is carried forward
+        open_pool += [i for i in res.items if not i.reason]
+        year.months.append(res)
+
+    return year

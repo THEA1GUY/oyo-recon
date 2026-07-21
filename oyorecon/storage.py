@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS match (
     id          INTEGER PRIMARY KEY,
     run_id      INTEGER NOT NULL REFERENCES runs(id),
     period      TEXT,
+    origin_period TEXT,
+    clearing_period TEXT,
     method      TEXT NOT NULL,            -- EXACT | FUZZY | SEMANTIC
     cardinality TEXT NOT NULL,            -- 1:1 | 1:N | N:1 | N:M
     score       TEXT,
@@ -176,14 +178,14 @@ def save_cashbook_entries(conn, run_id: int, entries) -> int:
 
 def save_matches(conn, run_id: int, matches, period: Optional[str] = None) -> int:
     rows = [
-        (run_id, period, m.method, m.cardinality, str(m.score),
+        (run_id, period, m.origin_period, m.clearing_period, m.method, m.cardinality, str(m.score),
          json.dumps(m.bank_indexes), json.dumps(m.cashbook_row_indexes))
         for m in matches
     ]
     conn.executemany(
         """INSERT INTO match
-           (run_id,period,method,cardinality,score,bank_line_ids,cashbook_entry_ids)
-           VALUES (?,?,?,?,?,?,?)""", rows)
+           (run_id,period,origin_period,clearing_period,method,cardinality,score,bank_line_ids,cashbook_entry_ids)
+           VALUES (?,?,?,?,?,?,?,?,?)""", rows)
     conn.commit()
     return len(rows)
 

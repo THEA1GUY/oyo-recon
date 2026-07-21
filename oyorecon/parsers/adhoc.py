@@ -52,6 +52,17 @@ class AdhocTable:
     integrity_ok: Optional[bool] = None   # WAGES: does GROSS - PAYE == NET?
     notes: str = ""
 
+    # WHICH MONTH THIS SCHEDULE BELONGS TO.
+    #
+    # Supporting schedules carry no date column — they are a list of payees for
+    # a transfer whose date lives on the covering document. Without a period the
+    # matching engine (which is entirely date-driven) silently ignores them, and
+    # the whole schedule drops out of the reconciliation while every file still
+    # reports as "read". That failure hid hundreds of millions once; the field
+    # exists so it cannot happen quietly again.
+    period: Optional[str] = None          # "YYYY-MM"
+    period_source: str = ""               # how we know — filename | ref | ai | none
+
 
 @dataclass
 class _ColMap:

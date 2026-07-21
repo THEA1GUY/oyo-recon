@@ -26,7 +26,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 from . import backup, service
 from .config import settings
 
-app = FastAPI(title="OYO Recon")
+app = FastAPI(title="Luxeron")
 
 
 @app.on_event("startup")
@@ -61,40 +61,106 @@ async def _require_login(request: Request, call_next):
 
 _LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — OYO Recon</title><style>
-  body { font-family: "Segoe UI", system-ui, sans-serif; background: #f8f7f5;
-         color: #1c1917; display: grid; place-items: center; min-height: 100vh;
-         margin: 0; }
-  .card { background: #fff; border: 1px solid #e9e7e2; border-radius: 12px;
-          padding: 34px 36px; width: min(380px, 90vw); }
-  .mark { width: 38px; height: 38px; border-radius: 9px; background: #1c1917;
-          color: #fff; display: grid; place-items: center; font-size: 18px;
-          margin-bottom: 14px; }
-  h1 { font-size: 17px; margin: 0 0 4px; }
-  p { font-size: 13px; color: #57534e; margin: 0 0 18px; }
-  input { width: 100%; box-sizing: border-box; padding: 11px 14px;
-          border: 1px solid #d8d5cf; border-radius: 8px; font-size: 14px;
-          margin-bottom: 12px; outline: none; }
-  input:focus { border-color: #1c1917; }
-  button { width: 100%; padding: 11px; background: #1c1917; color: #fff;
-           border: 0; border-radius: 8px; font-size: 14px; font-weight: 600;
-           cursor: pointer; }
-  .err { color: #b91c1c; font-size: 13px; }
+<title>Sign in — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232563eb'/></svg>">
+<style>
+  :root{ --brand:#2563eb; --brand-d:#1d4ed8; --brand-l:#60a5fa;
+         --ink:#0f172a; --ink2:#475569; --mut:#94a3b8; --line:#e2e8f0; }
+  *{box-sizing:border-box}
+  body{ font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+        margin:0; min-height:100vh; color:var(--ink); display:grid; place-items:center;
+        background:
+          radial-gradient(1100px 520px at 50% -10%, #e7eefc 0%, transparent 60%),
+          radial-gradient(900px 600px at 90% 110%, #eaf0fd 0%, transparent 55%),
+          #f1f5f9;
+        -webkit-font-smoothing:antialiased; }
+  .card{ background:#fff; border:1px solid var(--line); border-radius:18px;
+         padding:40px 38px 30px; width:min(400px,92vw);
+         box-shadow:0 1px 2px rgba(15,23,42,.04), 0 18px 50px -12px rgba(37,99,235,.18); }
+  .logo{ display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:30px; }
+  .logo .word{ font-size:20px; font-weight:750; letter-spacing:-.01em;
+               color:var(--brand-d); }
+  h1{ font-size:27px; font-weight:750; letter-spacing:-.02em; margin:0 0 6px; text-align:center; }
+  .sub{ font-size:14px; color:var(--ink2); margin:0 0 28px; text-align:center; }
+  label{ display:block; font-size:13px; font-weight:650; margin:0 0 8px; }
+  .field{ position:relative; margin-bottom:6px; }
+  .field .ico{ position:absolute; left:14px; top:50%; transform:translateY(-50%);
+               color:var(--mut); display:grid; place-items:center; }
+  input{ width:100%; padding:13px 44px 13px 42px; border:1px solid #cbd5e1;
+         border-radius:11px; font-size:14.5px; outline:none; color:var(--ink);
+         font-family:inherit; transition:border-color .15s, box-shadow .15s; background:#fff; }
+  input::placeholder{ color:var(--mut); }
+  input:focus{ border-color:var(--brand); box-shadow:0 0 0 4px rgba(37,99,235,.14); }
+  .eye{ position:absolute; right:8px; top:50%; transform:translateY(-50%);
+        background:none; border:0; color:var(--mut); cursor:pointer; padding:8px;
+        display:grid; place-items:center; border-radius:8px; }
+  .eye:hover{ color:var(--ink2); background:#f1f5f9; }
+  .err{ background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:13px;
+        border-radius:9px; padding:9px 12px; margin:0 0 16px; }
+  button.go{ width:100%; margin-top:18px; padding:13px; border:0; border-radius:11px;
+             color:#fff; font-size:15px; font-weight:700; cursor:pointer;
+             font-family:inherit; display:inline-flex; align-items:center;
+             justify-content:center; gap:9px; letter-spacing:.01em;
+             background:linear-gradient(180deg, #3b82f6, var(--brand));
+             box-shadow:0 8px 18px -6px rgba(37,99,235,.55); transition:filter .15s, transform .04s; }
+  button.go:hover{ filter:brightness(1.05); }
+  button.go:active{ transform:translateY(1px); }
+  .foot{ margin-top:22px; text-align:center; font-size:12.5px; color:var(--mut); }
+  .foot b{ color:var(--ink2); font-weight:600; }
 </style></head><body><div class="card">
-  <div class="mark">₦</div>
-  <h1>OYO Recon</h1>
-  <p>Enter the password to open the reconciliation screen.</p>
+  <div class="logo">
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+      <defs><linearGradient id="lx" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#2563eb"/></linearGradient></defs>
+      <g stroke="#bcd2fb" stroke-width="1.6">
+        <line x1="9" y1="11" x2="16" y2="7"/><line x1="16" y1="7" x2="23" y2="12"/>
+        <line x1="9" y1="11" x2="13" y2="21"/><line x1="23" y1="12" x2="20" y2="22"/>
+        <line x1="13" y1="21" x2="20" y2="22"/><line x1="16" y1="7" x2="16" y2="16"/></g>
+      <g fill="url(#lx)">
+        <circle cx="16" cy="7" r="3.4"/><circle cx="9" cy="11" r="3"/>
+        <circle cx="23" cy="12" r="3"/><circle cx="13" cy="21" r="2.8"/>
+        <circle cx="20" cy="22" r="2.8"/><circle cx="16" cy="16" r="2.4"/></g>
+    </svg>
+    <span class="word">LUXERON</span>
+  </div>
+  <h1>Welcome Back</h1>
+  <p class="sub">Sign in to open the reconciliation workspace.</p>
   <!--ERR-->
   <form method="post" action="/login">
-    <input type="password" name="password" placeholder="Password" autofocus>
-    <button type="submit">Sign in</button>
+    <label for="pw">Password</label>
+    <div class="field">
+      <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
+        <path d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5A1.5 1.5 0 0 1 12.5 15h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4z" stroke="currentColor" stroke-width="1.3"/></svg></span>
+      <input type="password" id="pw" name="password" placeholder="Enter password" autofocus autocomplete="current-password">
+      <button type="button" class="eye" id="eye" aria-label="Show password">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5z" stroke="currentColor" stroke-width="1.4"/><circle cx="10" cy="10" r="2.2" stroke="currentColor" stroke-width="1.4"/></svg>
+      </button>
+    </div>
+    <button class="go" type="submit">
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none"><path d="M4 10h11M11 6l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Sign In
+    </button>
   </form>
-</div></body></html>"""
+  <div class="foot"><b>{org}</b> · authorised users only</div>
+</div>
+<script>
+  var pw=document.getElementById('pw'), eye=document.getElementById('eye');
+  eye.addEventListener('click',function(){
+    var show=pw.type==='password'; pw.type=show?'text':'password';
+    eye.style.color=show?'#2563eb':''; pw.focus();
+  });
+</script>
+</body></html>"""
+
+
+def _login_html() -> str:
+    """The sign-in page, branded for whichever tenant this deployment serves."""
+    return _LOGIN_HTML.replace("{org}", settings.org_title)
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page() -> str:
-    return _LOGIN_HTML
+    return _login_html()
 
 
 @app.post("/login")
@@ -105,7 +171,7 @@ def login(password: str = Form(...)):
         r.set_cookie("oyorecon_auth", _auth_token(pw), httponly=True,
                      samesite="lax", max_age=60 * 60 * 12)
         return r
-    return HTMLResponse(_LOGIN_HTML.replace(
+    return HTMLResponse(_login_html().replace(
         "<!--ERR-->", "<p class='err'>Wrong password — try again.</p>"),
         status_code=401)
 
@@ -114,6 +180,8 @@ _STATIC = Path(__file__).parent / "static"
 _STATIC_FILES = {
     "app.css": "text/css",
     "app.js": "application/javascript",
+    "chat.css": "text/css",
+    "chat.js": "application/javascript",
     "chart.js": "application/javascript",
 }
 
@@ -126,8 +194,30 @@ def _plan_text_cache() -> Path:
     return settings.output_dir / "_last_plan.txt"
 
 
+def _plan_thread_cache() -> Path:
+    """The running plan discussion (JSON) so replies build on earlier rounds."""
+    return settings.output_dir / "_plan_thread.json"
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> str:
+    return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/report", response_class=HTMLResponse)
+def report_page() -> str:
+    """The dashboard now lives at its own URL: the conversation is the front
+    door at "/", and the report is what a run produces. Same SPA — the browser
+    reads the path and renders that surface — so a hard refresh still lands on
+    the report instead of bouncing to the chat."""
+    return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/month/{period}", response_class=HTMLResponse)
+def month_page(period: str) -> str:
+    """A month statement owns a real URL, so it survives a hard refresh and can
+    be sent to an auditor. The page is the same SPA; the browser reads the path
+    and renders that month."""
     return (_STATIC / "index.html").read_text(encoding="utf-8")
 
 
@@ -175,17 +265,47 @@ def api_state() -> dict:
 
 
 @app.post("/api/upload")
-async def api_upload(files: list[UploadFile]) -> dict:
+async def api_upload(files: list[UploadFile],
+                     roles: str = Form("")) -> dict:
+    """Save uploaded files. `roles` (optional) is a JSON object mapping a file's
+    name to the role the human picked for it (statement/cashbook/adhoc/ignore),
+    so reconciliation no longer leans on filename guessing."""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        role_map = json.loads(roles) if roles else {}
+    except Exception:  # noqa: BLE001 — a bad roles blob shouldn't drop the files
+        role_map = {}
     saved = 0
+    assigned: dict[str, str] = {}
     for f in files:
         if not f.filename:
             continue
-        dest = settings.data_dir / Path(f.filename).name   # strip any path
+        bare = Path(f.filename).name                       # strip any path
+        dest = settings.data_dir / bare
         dest.write_bytes(await f.read())
         saved += 1
+        picked = role_map.get(bare) or role_map.get(f.filename)
+        if picked:
+            assigned[bare] = picked
+    if assigned:
+        service.set_roles(assigned)
     backup.backup_async()
     return {"ok": True, "saved": saved}
+
+
+@app.post("/api/role")
+def api_role(payload: dict = Body(...)) -> dict:
+    """Pin (or un-pin) a single already-uploaded file to a role. `role` of
+    "auto" hands the file back to name-based guessing."""
+    name = Path(str(payload.get("name", ""))).name
+    role = str(payload.get("role", "")).strip()
+    if not name:
+        return {"ok": False, "error": "No file named."}
+    if not (settings.data_dir / name).is_file():
+        return {"ok": False, "error": f"'{name}' is not in the data folder."}
+    service.set_roles({name: role})
+    backup.backup_async()
+    return {"ok": True, "name": name, "role": role}
 
 
 @app.post("/api/remove")
@@ -199,6 +319,7 @@ def api_remove(payload: dict = Body(...)) -> dict:
     if not src.is_file():
         return {"ok": False, "error": f"'{name}' is not in the data folder."}
     src.unlink()
+    service.clear_role(name)
     backup.backup_async()
     return {"ok": True, "removed": name}
 
@@ -206,14 +327,29 @@ def api_remove(payload: dict = Body(...)) -> dict:
 @app.post("/api/plan")
 def api_plan(payload: dict = Body(default={})) -> dict:
     """Build (or rebuild) the draft plan. `feedback` in the body is the
-    human's reply to the previous draft — their instruction is applied."""
+    human's reply to the previous draft — their instruction is applied.
+
+    A reply *continues* the discussion: we load the running thread and hand it
+    to the AI so it remembers what was already agreed. A build with no feedback
+    *starts fresh* and clears the thread."""
     feedback = str(payload.get("feedback", "")).strip() or None
+    history = None
+    if feedback:                              # a reply continues the discussion
+        cache = _plan_thread_cache()
+        if cache.exists():
+            try:
+                history = json.loads(cache.read_text(encoding="utf-8")).get("messages")
+            except Exception:  # noqa: BLE001  (corrupt cache → just start over)
+                history = None
     try:
-        out = service.make_plan(with_ai=True, feedback=feedback)
+        out = service.make_plan(with_ai=True, feedback=feedback, history=history)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"Plan failed: {type(e).__name__}: {e}"}
     _plan_text_cache().parent.mkdir(parents=True, exist_ok=True)
     _plan_text_cache().write_text(out["text"], encoding="utf-8")
+    _plan_thread_cache().write_text(
+        json.dumps({"messages": out.get("thread") or []}, ensure_ascii=False),
+        encoding="utf-8")
     backup.backup_async()
     return {"ok": True, "plan_id": out["plan_id"], "text": out["text"]}
 
@@ -227,10 +363,23 @@ def api_approve() -> dict:
             "error": None if out["approved"] else "No plan to approve — build one first."}
 
 
-@app.post("/api/reconcile")
-def api_reconcile() -> dict:
+@app.get("/api/periods")
+def api_periods() -> dict:
+    """The month range present in the data — feeds the reconcile range picker."""
     try:
-        out = service.run_reconcile()
+        return {"ok": True, **service.available_periods()}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.post("/api/reconcile")
+def api_reconcile(payload: dict = Body(default={})) -> dict:
+    period_from = str(payload.get("period_from", "")).strip() or None
+    period_to = str(payload.get("period_to", "")).strip() or None
+    ai_review = bool(payload.get("ai_review", False))
+    try:
+        out = service.run_reconcile(period_from=period_from, period_to=period_to,
+                                    ai_review=ai_review)
     except Exception as e:  # noqa: BLE001 — a bad input file must not 500 the app
         return {"ok": False, "error": f"Reconcile failed: {type(e).__name__}: {e}"}
     if out.get("ok"):
@@ -253,6 +402,52 @@ def api_run(run_id: int) -> dict:
     if out is None:
         return {"ok": False, "error": f"Run #{run_id} has no stored result."}
     return out
+
+
+@app.get("/api/runs/{run_a}/compare/{run_b}")
+def api_compare_runs(run_a: int, run_b: int) -> dict:
+    """Diff two runs. Runs are immutable versions, so where two disagree is
+    exactly where the system is least certain — those become ranked questions
+    for the accountant rather than a number that silently moved."""
+    from .rundiff import agreement_report
+    try:
+        return agreement_report(run_a, run_b)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.post("/api/rules/review")
+def api_rules_review() -> dict:
+    """Have the AI audit the CLASSIFICATION POLICY (one call over the rule
+    table) instead of judging each transaction. Returns a proposal only —
+    `applied` is always false; a human accepts before any label moves."""
+    from decimal import Decimal
+
+    from .rules import review_rules
+    cached = _reconcile_cache()
+    if not cached.exists():
+        return {"ok": False, "error": "Run a reconciliation first — the review "
+                                      "audits the rules against real lines."}
+    try:
+        data = json.loads(cached.read_text(encoding="utf-8"))
+        samples = [(i.get("description", ""), Decimal(str(i.get("amount", "0"))),
+                    i.get("side", "BANK"))
+                   for m in data.get("monthly_results", [])
+                   for i in m.get("reconciling_items", [])]
+        return review_rules(samples)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.post("/api/runs/{run_id}/approve")
+def api_approve_run(run_id: int) -> dict:
+    """Pin one version as THE signed statement. Approving a version is the
+    human act that makes a figure defensible — it records who accepted which
+    run, so an auditor can trace the number back to a decision."""
+    try:
+        return service.approve_run(run_id)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
 @app.post("/api/ask")
@@ -298,7 +493,7 @@ def main() -> None:
     # local default stays private (127.0.0.1); hosting platforms set HOST/PORT
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "8000"))
-    print(f"OYO Recon screen -> open http://{host}:{port} in your browser")
+    print(f"Luxeron screen -> open http://{host}:{port} in your browser")
     print("(leave this window open; press Ctrl+C to stop)")
     uvicorn.run(app, host=host, port=port, log_level="warning")
 

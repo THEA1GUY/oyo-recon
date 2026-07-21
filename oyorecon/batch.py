@@ -186,8 +186,21 @@ def salary_section(bundle) -> list[dict]:
     """
     from .parsers.adhoc import AdhocTable  # noqa: F401 (type clarity)
 
-    # group adhoc tables by their month (filename-derived)
-    from .facts import _adhoc_period
+    import re
+    _months_map = {m: f"{i:02d}" for i, m in enumerate(
+        ["january", "february", "march", "april", "may", "june", "july",
+         "august", "september", "october", "november", "december"], 1)}
+    _months_map.update({"sept": "09", "jan": "01", "feb": "02", "aug": "08",
+                        "oct": "10", "nov": "11", "dec": "12"})
+
+    def _adhoc_period(filename):
+        from pathlib import Path
+        name = Path(filename).name.lower()
+        y = re.search(r"(20\d{2})", name)
+        mo = next((num for w, num in sorted(_months_map.items(), key=lambda kv: -len(kv[0]))
+                   if w in name), None)
+        return f"{y.group(1)}-{mo}" if (y and mo) else None
+
     periods: dict[str, list] = defaultdict(list)
     for t in bundle.adhoc_tables:
         per = _adhoc_period(t.file)

@@ -23,8 +23,21 @@ DB_PATH = BASE_DIR / "oyorecon.db"  # SQLite store (gitignored)
 # dust at the 8th decimal — we kill it on the way in. Never use float for money.
 CENT = Decimal("0.01")
 
+# Gap direction convention constant (Lock: Bank minus Cashbook everywhere)
+GAP_CONVENTION_BANK_MINUS_CASHBOOK: str = "BANK_MINUS_CASHBOOK"
+
 
 # --- Matching thresholds (tunable defaults) ----------------------------------
+@dataclass(frozen=True)
+class AgingThresholds:
+    low_days: int = 30
+    medium_days: int = 60
+    high_days: int = 90
+    low_score: int = 25
+    medium_score: int = 50
+    high_score: int = 75
+    critical_score: int = 100
+
 @dataclass(frozen=True)
 class MatchSettings:
     """Knobs for the tiered matching engine (used in later tasks)."""
@@ -32,14 +45,38 @@ class MatchSettings:
     exact_date_window_days: int = 3
     # When a reference is missing on one side, fall back to a tight window.
     missing_ref_date_window_days: int = 2
-    # Outstanding cheque / slow clearance window for carry-forward.
-    outstanding_window_days: int = 30
+    # Outstanding cheque / slow clearance window for carry-forward (default 60 days).
+    outstanding_window_days: int = 60
     # An item outstanding beyond this becomes a STALE_OUTSTANDING exception.
-    stale_outstanding_days: int = 90
+    stale_outstanding_days: int = 60
     # Tier-2 fuzzy: rapidfuzz description score (0-100) to accept.
     fuzzy_desc_threshold: int = 80
     # Grouped (many-to-one) subset-sum: cap group size so search stays cheap.
     max_group_size: int = 8
+
+    # Tier-3 batch matching: one cashbook summary row -> the N bank lines that
+    # compose it. The window is deliberately TIGHT — it is what keeps the
+    # candidate pool at a handful of lines rather than hundreds, which makes an
+    # exact subset search both fast and unlikely to sum correctly by accident.
+    batch_date_window_days: int = 2
+    batch_max_group_size: int = 10
+    batch_max_candidates: int = 30
+
+    # Anchored matching: a supporting-file total ties a bank outflow to a
+    # cashbook outflow that are CLOSE but not equal (they differ by tax withheld,
+    # fees, reserves). These knobs are the allowed gap. Relative + a small floor
+    # so they generalise to any client, with no amount hard-coded to one dataset.
+    anchor_rel_tolerance: str = "0.10"    # 10% of the anchor amount
+    anchor_tolerance_floor: str = "5000"  # minor units, for small batches
+
+    # Aggregate matching (aggregate.py) gets its OWN, far tighter tolerance.
+    # Anchored matching's 10% is justified there because a supporting document
+    # explains the gap. Aggregate matching has no such evidence — it is pairing
+    # groups on totals alone, so its tolerance may only cover rounding. At 10%
+    # it would quietly absorb half a million on a five-million payroll and call
+    # the books reconciled.
+    aggregate_rel_tolerance: str = "0.0005"   # 5 basis points
+    aggregate_tolerance_floor: str = "100"    # minor units, for small groups
 
 
 # --- AI (OpenAI) — used in tasks 7-9 only ------------------------------------
@@ -67,7 +104,29 @@ class Settings:
     db_path: Path = DB_PATH
     cent: Decimal = CENT
     match: MatchSettings = field(default_factory=MatchSettings)
+    aging: AgingThresholds = field(default_factory=AgingThresholds)
     ai: AISettings = field(default_factory=AISettings)
+
+    # --- Tenant identity -----------------------------------------------------
+    # Everything a deployment must state about ITSELF. This is a commercial
+    # product: nothing below may ever be defaulted to a real client's details,
+    # because a blank here shows as a blank, while a wrong default silently
+    # prints one client's name on another client's signed statement.
+    client_name: str = os.getenv("ORG_NAME", "")          # report headers
+    client_context: str = os.getenv("ORG_CONTEXT", "")    # disambiguates research
+    client_country: str = os.getenv("ORG_COUNTRY", "")    # ditto
+    currency_symbol: str = os.getenv("ORG_CURRENCY_SYMBOL", "")
+    currency_code: str = os.getenv("ORG_CURRENCY_CODE", "")
+    # Excel number format for money. 409 is the locale id; the symbol is
+    # whatever the tenant uses.
+    @property
+    def excel_money_format(self) -> str:
+        return f"[${self.currency_symbol}-409]#,##0.00"
+
+    @property
+    def org_title(self) -> str:
+        """Header for client-facing documents. Never a client name in code."""
+        return self.client_name or "BANK RECONCILIATION"
 
 
 settings = Settings()

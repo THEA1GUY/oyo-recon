@@ -47,8 +47,8 @@ def test_reconciliation_sheet_uses_live_formulas(tmp_path):
     formulas — not pasted values."""
     from oyorecon.tieout import build_tieout
     bundle = _Bundle()
-    tie = build_tieout(bundle)
     result = MatchResult(matches=[], unmatched_bank=[], unmatched_cashbook=[])
+    tie = build_tieout(bundle, result, [])
     out = tmp_path / "rt.xlsx"
     write_report(bundle, result, [], [], out, tieout=tie)
     with ZipFile(out) as z:
