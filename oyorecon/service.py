@@ -412,23 +412,29 @@ def run_reconcile(period_from: str | None = None,
         unrec_cr = quantize(sum((i.contribution for i in unexplained if i.contribution > 0), Decimal("0")))
         unrec_db = quantize(-sum((i.contribution for i in unexplained if i.contribution < 0), Decimal("0")))
 
-        # Show explained items (with their evidence) AND the unexplained worklist
-        # — the full decomposition an auditor signs.
+        # Lead with what NEEDS ATTENTION, then the settled items. A reader
+        # should see the worklist first, not a wall of "already handled". The
+        # action wording is plain English, not a bare "none".
         rows_out = []
-        for i in explained:
-            if i.contribution == Decimal("0"):
-                continue                     # settled to nothing (paired reversal)
-            rows_out.append({
-                "group": i.reason.split("—")[0].strip(),
-                "description": i.label, "amount": str(i.contribution),
-                "root_cause": i.evidence or i.reason,
-                "action_required": "confirm" if i.confidence != "high" else "none"})
+        # 1) unexplained — the actual worklist, biggest first
         for i in unexplained[:40]:
             rows_out.append({
                 "group": "unexplained", "description": i.label,
                 "amount": str(i.contribution),
                 "root_cause": "no explanation yet — needs investigation",
-                "action_required": "investigate"})
+                "action_required": "Investigate"})
+        # 2) explained but low-confidence — a human should glance at these
+        # 3) explained and settled — accounted for, nothing to do
+        for i in explained:
+            if i.contribution == Decimal("0"):
+                continue                     # settled to nothing (paired reversal)
+            settled = i.confidence == "high"
+            rows_out.append({
+                "group": i.reason.split("—")[0].strip(),
+                "description": i.label, "amount": str(i.contribution),
+                "root_cause": i.evidence or i.reason,
+                "action_required": ("Settled — no action" if settled
+                                    else "Confirm")})
 
         monthly_output.append({
             "period": m.period,

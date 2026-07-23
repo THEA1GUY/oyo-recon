@@ -175,16 +175,20 @@ function renderDash(r) {
     const variance = Number(m.variance);
     const varianceCls = variance > 0 ? "pos" : variance < 0 ? "neg" : "";
 
-    // Variance items (Part 3)
-    const varianceRows = (m.variance_items || []).map((vi) =>
-      `<tr>
-        <td><span class="tag ${vi.group === 'A' ? 'ok' : vi.group === 'B' ? 'warn' : 'mut'}">${esc(vi.group)}</span></td>
+    // Variance items (Part 3). Items needing attention (Investigate/Confirm)
+    // are highlighted; settled items are muted so the worklist stands out.
+    const varianceRows = (m.variance_items || []).map((vi) => {
+      const act = vi.action_required || "";
+      const needs = /investigate/i.test(act) ? "warn"
+                  : /confirm/i.test(act) ? "ok" : "mut";
+      return `<tr class="vrow ${needs}">
+        <td><span class="tag ${needs}">${esc(vi.group)}</span></td>
         <td>${esc(vi.description)}</td>
         <td class="amt">${naira(vi.amount)}</td>
         <td>${esc(vi.root_cause)}</td>
-        <td>${esc(vi.action_required)}</td>
-      </tr>`
-    ).join("");
+        <td><span class="act ${needs}">${esc(act)}</span></td>
+      </tr>`;
+    }).join("");
 
     return `
     <div class="month-card fade">

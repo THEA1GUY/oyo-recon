@@ -653,3 +653,10 @@ table.items tr:last-child td { border-bottom: 0; }
   .statement, .group { transition: none !important; animation: none !important; }
 }
 
+
+/* Reconciling-items table: worklist stands out, settled items recede */
+.vrow.mut td { color: var(--mut); }
+.act { font-weight: 600; font-size: 12px; }
+.act.warn { color: var(--amber); }
+.act.ok   { color: var(--green); }
+.act.mut  { color: var(--mut); font-weight: 400; }
