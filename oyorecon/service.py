@@ -254,6 +254,19 @@ def _apply_period_window(bundle, period_from: str | None,
                 cb_carry += e.amount
         bundle.cashbook.entries = kept_cb
 
+    # Roll the pre-window movement INTO the bundle's own opening balances, so
+    # every consumer downstream (tie-out, variance engine, monthly balances)
+    # sees the same corrected starting point. Doing it here — once, at the
+    # source — is what stops one report dropping money another one keeps: the
+    # tie-out previously read the raw openings and silently lost everything
+    # that happened before the window.
+    if bank_carry:
+        bundle.statement_header["opening"] = quantize(
+            (bundle.statement_header.get("opening") or Z) + bank_carry)
+    if cb_carry and bundle.cashbook is not None:
+        bundle.cashbook.opening = quantize(
+            (bundle.cashbook.opening or Z) + cb_carry)
+
     return (lo, hi, quantize(bank_carry), quantize(cb_carry))
 
 
@@ -325,10 +338,22 @@ def run_reconcile(period_from: str | None = None,
     from .dates import period_key
     from .variance import EvidenceIndex, explain_year, residual_items
 
+    # Opening balances come from the documents themselves — the statement's own
+    # stated opening and the cashbook's own opening row. Nothing is hardcoded.
+    # _apply_period_window has already rolled any pre-window movement into these,
+    # so read them straight: rolling again here would double-count it.
+    bank_open = bundle.statement_header.get("opening", Decimal("0")) or Decimal("0")
+    cb_open = (bundle.cashbook.opening if bundle.cashbook
+               and bundle.cashbook.opening is not None else Decimal("0"))
+
     vperiods = sorted({period_key(l.date) for l in bundle.statement_lines if l.date})
     vidx = EvidenceIndex(bundle.statement_lines, rows, bundle.adhoc_tables)
+    # The engine gets the openings too, so its headline is the CLOSING gap
+    # (opening difference + movements) — the same figure the tie-out reports,
+    # instead of a movement-only number that silently disagrees with it.
     vyear = explain_year(bundle.statement_lines, rows, bundle.adhoc_tables,
-                         vperiods, index=vidx)
+                         vperiods, index=vidx,
+                         bank_opening=bank_open, cashbook_opening=cb_open)
 
     # Findings (duplicates, stale items, implausible dates) come from the
     # arithmetic anomaly detectors; the flat match + tie-out are kept only for
@@ -388,10 +413,6 @@ def run_reconcile(period_from: str | None = None,
     # per-month matched/unmatched counts from the flat matcher (arithmetic only)
     matched_bank = {i for mt in result.matches for i in mt.bank_indexes}
     matched_cb = {i for mt in result.matches for i in mt.cashbook_row_indexes}
-
-    bank_open = bundle.statement_header.get("opening", Decimal("0")) or Decimal("0")
-    cb_open = (bundle.cashbook.opening if bundle.cashbook
-               and bundle.cashbook.opening is not None else Decimal("0"))
 
     monthly_output = []
     for m in vyear.months:
@@ -518,7 +539,11 @@ def run_reconcile(period_from: str | None = None,
             # total_variance drives the headline: the UNRECONCILED residual, the
             # number a client signs — not the raw gap and not a match artefact.
             "total_variance": str(vyear.residual),
-            "total_difference": str(vyear.total_variance),   # exact bank - cashbook
+            # the CLOSING gap (opening difference + movements) — matches the
+            # tie-out, so the dashboard shows one difference, not two
+            "total_difference": str(vyear.closing_difference),
+            "opening_difference": str(vyear.opening_difference),
+            "movement_difference": str(vyear.total_variance),
             "arithmetic_consistent": all(m.consistent for m in vyear.months),
             "total_explained": str(quantize(vyear.total_variance - vyear.residual)),
             "total_unreconciled_variance": str(vyear.residual),

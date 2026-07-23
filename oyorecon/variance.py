@@ -469,10 +469,30 @@ def residual_items(year: "YearVariance", limit: int = 40) -> list[dict]:
 class YearVariance:
     months: list = field(default_factory=list)      # [VarianceResult], in order
     timing_resolved: list = field(default_factory=list)  # [Item] cleared across months
+    # Balances the two sides STARTED on, read from the documents (the statement's
+    # own opening and the cashbook's own opening row). Without these the engine
+    # measures only the drift during the period and silently ignores that the
+    # two sides may already have been apart on day one.
+    bank_opening: Decimal = _ZERO
+    cashbook_opening: Decimal = _ZERO
+
+    @property
+    def opening_difference(self) -> Decimal:
+        """How far apart the two sides already were before the period began."""
+        return quantize(self.bank_opening - self.cashbook_opening)
 
     @property
     def total_variance(self) -> Decimal:
+        """The MOVEMENT gap: how far the two drifted during the period."""
         return quantize(sum((m.variance for m in self.months), _ZERO))
+
+    @property
+    def closing_difference(self) -> Decimal:
+        """The gap between the two CLOSING balances — what a reader means by
+        'the difference between the bank and the books'. It is the opening gap
+        plus everything that happened since, so it reconciles to the balances
+        themselves rather than to movement alone."""
+        return quantize(self.opening_difference + self.total_variance)
 
     @property
     def residual(self) -> Decimal:
@@ -491,7 +511,9 @@ def _days_between(a, b) -> Optional[int]:
 
 def explain_year(bank_lines, cb_rows, adhoc_tables, periods: list,
                  index: Optional[EvidenceIndex] = None,
-                 rules=None, window_days: Optional[int] = None) -> YearVariance:
+                 rules=None, window_days: Optional[int] = None,
+                 bank_opening: Decimal = _ZERO,
+                 cashbook_opening: Decimal = _ZERO) -> YearVariance:
     """Reconcile month by month, carrying unresolved items forward so a gap that
     appears on one side this month and the other side LATER is recognised as
     timing — not counted as a problem twice.
@@ -508,7 +530,8 @@ def explain_year(bank_lines, cb_rows, adhoc_tables, periods: list,
     from .config import settings
     win = window_days if window_days is not None else settings.match.outstanding_window_days
     idx = index or EvidenceIndex(bank_lines, cb_rows, adhoc_tables)
-    year = YearVariance()
+    year = YearVariance(bank_opening=bank_opening,
+                        cashbook_opening=cashbook_opening)
 
     open_pool: list = []   # unexplained items still looking for their other half
     for per in sorted(periods):
