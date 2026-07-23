@@ -233,14 +233,32 @@ def _apply_period_window(bundle, period_from: str | None,
             return "after"         # future: drop, does not affect this window
         return "in"
 
+    # The chosen window is a statement of intent: report THIS period. Anything
+    # outside it is excluded from the report — but money dated BEFORE the window
+    # still changed the balance the period starts from, so it is rolled into the
+    # opening rather than deleted. That is arithmetic, not a judgement, and it
+    # must never happen quietly: every excluded item is recorded below and
+    # surfaced to the user. Nothing here names a date or a client — it reports
+    # whatever it actually finds.
+    excluded = {"before": [], "after": [], "undated": 0}
+
+    def note(side: str, where: str, d, amount):
+        if where == "drop":
+            excluded["undated"] += 1
+        else:
+            excluded[where].append({"side": side, "period": period_key(d),
+                                    "amount": str(quantize(amount))})
+
     bank_carry = Z
     kept_bank = []
     for ln in bundle.statement_lines:
         b = bucket(ln.date)
         if b == "in":
             kept_bank.append(ln)
-        elif b == "before":
-            bank_carry += ln.amount
+        else:
+            note("bank", b, ln.date, ln.amount)
+            if b == "before":
+                bank_carry += ln.amount
     bundle.statement_lines = kept_bank
 
     cb_carry = Z
@@ -250,9 +268,13 @@ def _apply_period_window(bundle, period_from: str | None,
             b = bucket(e.date)
             if b == "in":
                 kept_cb.append(e)
-            elif b == "before":
-                cb_carry += e.amount
+            else:
+                note("cashbook", b, e.date, e.amount)
+                if b == "before":
+                    cb_carry += e.amount
         bundle.cashbook.entries = kept_cb
+
+    bundle.window_excluded = excluded
 
     # Roll the pre-window movement INTO the bundle's own opening balances, so
     # every consumer downstream (tie-out, variance engine, monthly balances)
@@ -268,6 +290,49 @@ def _apply_period_window(bundle, period_from: str | None,
             (bundle.cashbook.opening or Z) + cb_carry)
 
     return (lo, hi, quantize(bank_carry), quantize(cb_carry))
+
+
+def _window_notice(bundle, window) -> dict | None:
+    """Plain-English account of what the chosen period left out.
+
+    The calendar is the user's intent — so anything outside it is excluded from
+    the report. But money dated BEFORE the window still set the balance the
+    period opens on, so it is rolled into the opening. That is stated here
+    rather than done quietly. Entirely data-driven: it names whatever periods
+    and amounts it actually found, never a fixed date.
+    """
+    ex = getattr(bundle, "window_excluded", None)
+    if not window or not ex:
+        return None
+    before, after = ex.get("before", []), ex.get("after", [])
+    if not (before or after or ex.get("undated")):
+        return None
+
+    def total(rows):
+        return quantize(sum((Decimal(r["amount"]) for r in rows), Decimal("0")))
+
+    msgs = []
+    if before:
+        periods = sorted({r["period"] for r in before if r["period"]})
+        msgs.append(
+            f"{len(before)} entr{'y' if len(before) == 1 else 'ies'} dated before "
+            f"{window[0]} ({', '.join(periods)}) totalling {total(before)} were "
+            f"rolled into the OPENING balance — they are outside the period you "
+            f"chose, but they still set the balance it starts from.")
+    if after:
+        periods = sorted({r["period"] for r in after if r["period"]})
+        msgs.append(
+            f"{len(after)} entr{'y' if len(after) == 1 else 'ies'} dated after "
+            f"{window[1]} ({', '.join(periods)}) totalling {total(after)} were "
+            f"excluded entirely — they belong to a later period.")
+    if ex.get("undated"):
+        msgs.append(f"{ex['undated']} undated row(s) could not be placed in time "
+                    f"and were excluded.")
+    return {"headline": "Some records fall outside the period you selected",
+            "details": msgs,
+            "rolled_into_opening": str(total(before)) if before else "0",
+            "excluded_after": str(total(after)) if after else "0",
+            "undated_excluded": ex.get("undated", 0)}
 
 
 def run_variance_only() -> dict:
@@ -503,6 +568,11 @@ def run_reconcile(period_from: str | None = None,
         "ok": True,
         "run_id": run_id,
         "window": {"from": window[0], "to": window[1]} if window else None,
+        # What the chosen window EXCLUDED, stated plainly. Money before the
+        # window still moved the opening balance, so it is disclosed rather
+        # than folded in silently; money after it, and undated rows, are simply
+        # not part of this period.
+        "window_notice": _window_notice(bundle, window),
         "variance_first": variance_first,
         "partition_holds": check_partition(result, bundle.statement_lines, rows),
         "matches": len(result.matches),

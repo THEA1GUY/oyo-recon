@@ -297,8 +297,19 @@ function renderDash(r) {
 
   const salList = (r.salary_lines || []).map((s) => `<li>${esc(s)}</li>`).join("");
 
+  // If the chosen period left records out, say so up front — the calendar is
+  // the user's intent, so anything outside it must be disclosed, never folded
+  // in quietly.
+  const wn = r.window_notice;
+  const windowNotice = wn ? `
+    <div class="notice warn fade">
+      <b>${esc(wn.headline)}</b>
+      <ul>${(wn.details || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
+    </div>` : "";
+
   $("#dash").innerHTML = `
   <div class="fade">
+    ${windowNotice}
     <div class="hero">
       <div class="label">Year-end difference · books vs bank</div>
       <div class="hero-num" id="heroGap">₦0.00</div>
