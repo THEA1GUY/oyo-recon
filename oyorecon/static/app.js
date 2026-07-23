@@ -301,10 +301,25 @@ function renderDash(r) {
   // the user's intent, so anything outside it must be disclosed, never folded
   // in quietly.
   const wn = r.window_notice;
+  // Each out-of-period group gets a ruling the human can change. Default is
+  // "counted" (safe); dropping money requires a reason and is recorded.
+  const wnChoices = wn ? (wn.choices || []).map((c) => {
+    const dropped = c.decision === "drop";
+    return `<div class="wchoice">
+      <span class="wc-what"><b>${esc(c.side)}</b> ${esc(c.period)} ·
+        ${c.count} item(s) · ${naira(c.total)}</span>
+      <span class="wc-state ${dropped ? "bad" : "ok"}">
+        ${dropped ? "dropped as a data error" : "counted in opening"}</span>
+      <button class="btn sm ${dropped ? "" : "danger"}"
+        onclick="ruleWindow('${esc(c.side)}','${esc(c.period)}','${dropped ? "count" : "drop"}')">
+        ${dropped ? "Count it — it's real" : "Drop it — it's a data error"}</button>
+    </div>`;
+  }).join("") : "";
   const windowNotice = wn ? `
     <div class="notice warn fade">
       <b>${esc(wn.headline)}</b>
       <ul>${(wn.details || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
+      ${wnChoices}
     </div>` : "";
 
   $("#dash").innerHTML = `
@@ -1130,3 +1145,28 @@ wire();
 if (window.CHAT) window.CHAT.build();
 skeletonDash();
 refresh().then(renderRoute);
+
+/* Rule on records outside the chosen period. Dropping money changes the
+   reported figures, so we insist on a reason and record who decided. */
+async function ruleWindow(side, period, decision) {
+  let reason = "";
+  if (decision === "drop") {
+    reason = window.prompt(
+      `Why is the ${side} record dated ${period} being dropped?\n\n` +
+      `It will be excluded and the opening balance left as the file states.\n` +
+      `This changes the reported figures and is recorded against you.`) || "";
+    if (!reason.trim()) { toast("Cancelled — a reason is required to drop records."); return; }
+  }
+  try {
+    const out = await (await fetch("/api/window-decision", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ side, period, decision, reason }),
+    })).json();
+    if (!out.ok) { toast(out.error || "Could not record that decision."); return; }
+    toast(decision === "drop"
+      ? "Recorded. Re-run the reconciliation to apply it."
+      : "Recorded as genuine. Re-run the reconciliation to apply it.");
+  } catch (e) {
+    toast("Could not reach the server to record that decision.");
+  }
+}

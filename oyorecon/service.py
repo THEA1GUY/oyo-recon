@@ -240,14 +240,29 @@ def _apply_period_window(bundle, period_from: str | None,
     # must never happen quietly: every excluded item is recorded below and
     # surfaced to the user. Nothing here names a date or a client — it reports
     # whatever it actually finds.
-    excluded = {"before": [], "after": [], "undated": 0}
+    excluded = {"before": [], "after": [], "undated": 0, "rulings": []}
 
-    def note(side: str, where: str, d, amount):
+    # A human may have already ruled on an out-of-period record: 'count' it as
+    # genuine (roll into the opening) or 'drop' it as a data error (exclude, and
+    # leave the opening as the file states). Default is 'count' — the safe,
+    # arithmetically correct choice — so money is never dropped unless somebody
+    # deliberately said so, on the record.
+    try:
+        rulings = storage.window_decisions(storage.connect())
+    except Exception as e:  # noqa: BLE001 — a storage fault must not silently
+        rulings = {}        # change the numbers; default to counting, and say so
+        excluded["rulings_error"] = f"{type(e).__name__}: {e}"
+
+    def ruling_for(side: str, d) -> str:
+        return (rulings.get((side, period_key(d)), {}) or {}).get("decision", "count")
+
+    def note(side: str, where: str, d, amount, decision: str = ""):
         if where == "drop":
             excluded["undated"] += 1
         else:
             excluded[where].append({"side": side, "period": period_key(d),
-                                    "amount": str(quantize(amount))})
+                                    "amount": str(quantize(amount)),
+                                    "decision": decision})
 
     bank_carry = Z
     kept_bank = []
@@ -256,9 +271,10 @@ def _apply_period_window(bundle, period_from: str | None,
         if b == "in":
             kept_bank.append(ln)
         else:
-            note("bank", b, ln.date, ln.amount)
-            if b == "before":
-                bank_carry += ln.amount
+            d = ruling_for("bank", ln.date) if b == "before" else "excluded"
+            note("bank", b, ln.date, ln.amount, d)
+            if b == "before" and d == "count":
+                bank_carry += ln.amount    # genuine: it set the opening balance
     bundle.statement_lines = kept_bank
 
     cb_carry = Z
@@ -269,10 +285,16 @@ def _apply_period_window(bundle, period_from: str | None,
             if b == "in":
                 kept_cb.append(e)
             else:
-                note("cashbook", b, e.date, e.amount)
-                if b == "before":
+                d = ruling_for("cashbook", e.date) if b == "before" else "excluded"
+                note("cashbook", b, e.date, e.amount, d)
+                if b == "before" and d == "count":
                     cb_carry += e.amount
         bundle.cashbook.entries = kept_cb
+
+    # the rulings actually relied on by THIS run, for the audit trail
+    excluded["rulings"] = [
+        {"side": s, "period": p, **v} for (s, p), v in rulings.items()
+        if any(r["side"] == s and r["period"] == p for r in excluded["before"])]
 
     bundle.window_excluded = excluded
 
@@ -290,6 +312,41 @@ def _apply_period_window(bundle, period_from: str | None,
             (bundle.cashbook.opening or Z) + cb_carry)
 
     return (lo, hi, quantize(bank_carry), quantize(cb_carry))
+
+
+def decide_out_of_window(side: str, period: str, decision: str,
+                         reason: str = "", decided_by: str = "user") -> dict:
+    """Record a human's ruling on records outside the chosen period.
+
+    'count' — genuine money that set the opening balance (the default).
+    'drop'  — a data error: exclude it and leave the opening as the file states.
+
+    The ruling is stored with who made it and when, and reported on every run
+    that relies on it. Excluding money from a statement someone signs is an
+    adjustment; it must be traceable to a person, not a click.
+    """
+    if decision not in ("count", "drop"):
+        return {"ok": False, "error": "decision must be 'count' or 'drop'"}
+    if decision == "drop" and not (reason or "").strip():
+        return {"ok": False,
+                "error": "dropping records changes the reported figures — say why"}
+    try:
+        storage.save_window_decision(storage.connect(), side, period,
+                                     decision, reason.strip(), decided_by)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    return {"ok": True, "side": side, "period": period, "decision": decision,
+            "note": "re-run the reconciliation for this to take effect"}
+
+
+def list_out_of_window_decisions() -> dict:
+    """Every ruling in force, for display and for the audit trail."""
+    try:
+        d = storage.window_decisions(storage.connect())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}", "decisions": []}
+    return {"ok": True, "decisions": [{"side": s, "period": p, **v}
+                                      for (s, p), v in d.items()]}
 
 
 def _window_notice(bundle, window) -> dict | None:
@@ -312,13 +369,23 @@ def _window_notice(bundle, window) -> dict | None:
         return quantize(sum((Decimal(r["amount"]) for r in rows), Decimal("0")))
 
     msgs = []
-    if before:
-        periods = sorted({r["period"] for r in before if r["period"]})
+    counted = [r for r in before if r.get("decision") != "drop"]
+    dropped = [r for r in before if r.get("decision") == "drop"]
+    if counted:
+        periods = sorted({r["period"] for r in counted if r["period"]})
         msgs.append(
-            f"{len(before)} entr{'y' if len(before) == 1 else 'ies'} dated before "
-            f"{window[0]} ({', '.join(periods)}) totalling {total(before)} were "
-            f"rolled into the OPENING balance — they are outside the period you "
-            f"chose, but they still set the balance it starts from.")
+            f"{len(counted)} entr{'y' if len(counted) == 1 else 'ies'} dated before "
+            f"{window[0]} ({', '.join(periods)}) totalling {total(counted)} were "
+            f"COUNTED — rolled into the opening balance. They are outside the "
+            f"period you chose, but they still set the balance it starts from. "
+            f"If any is a data error, mark it dropped and it will be excluded.")
+    if dropped:
+        periods = sorted({r["period"] for r in dropped if r["period"]})
+        msgs.append(
+            f"{len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'} dated before "
+            f"{window[0]} ({', '.join(periods)}) totalling {total(dropped)} were "
+            f"DROPPED as a data error by a human ruling — excluded entirely, and "
+            f"the opening balance is left exactly as the file states it.")
     if after:
         periods = sorted({r["period"] for r in after if r["period"]})
         msgs.append(
@@ -328,9 +395,27 @@ def _window_notice(bundle, window) -> dict | None:
     if ex.get("undated"):
         msgs.append(f"{ex['undated']} undated row(s) could not be placed in time "
                     f"and were excluded.")
+    # One choice per (side, period) found before the window, so the UI can offer
+    # "count it / drop it" per group and show the ruling already in force.
+    groups: dict = {}
+    for r in before:
+        key = (r["side"], r["period"])
+        g = groups.setdefault(key, {"side": r["side"], "period": r["period"],
+                                    "count": 0, "total": Decimal("0"),
+                                    "decision": r.get("decision") or "count"})
+        g["count"] += 1
+        g["total"] += Decimal(r["amount"])
+    choices = [{**g, "total": str(quantize(g["total"]))} for g in groups.values()]
+
     return {"headline": "Some records fall outside the period you selected",
             "details": msgs,
-            "rolled_into_opening": str(total(before)) if before else "0",
+            # each is a decision a human can make; default 'count' (safe)
+            "choices": choices,
+            # the rulings this run actually relied on — the audit trail
+            "rulings_applied": ex.get("rulings", []),
+            "rulings_error": ex.get("rulings_error"),
+            "rolled_into_opening": str(total(counted)) if counted else "0",
+            "dropped_by_ruling": str(total(dropped)) if dropped else "0",
             "excluded_after": str(total(after)) if after else "0",
             "undated_excluded": ex.get("undated", 0)}
 

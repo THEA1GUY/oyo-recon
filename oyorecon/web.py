@@ -390,6 +390,28 @@ def api_reconcile(payload: dict = Body(default={})) -> dict:
     return out
 
 
+@app.post("/api/window-decision")
+def api_window_decision(payload: dict = Body(...)) -> dict:
+    """Rule on records that fall outside the chosen reporting period.
+
+    'count' keeps them in the opening balance (the safe default); 'drop' treats
+    them as a data error and excludes them. Dropping changes the reported
+    figures, so a reason is required and the ruling is recorded against a person.
+    """
+    return service.decide_out_of_window(
+        side=str(payload.get("side", "")),
+        period=str(payload.get("period", "")),
+        decision=str(payload.get("decision", "")),
+        reason=str(payload.get("reason", "")),
+        decided_by=str(payload.get("decided_by", "user")))
+
+
+@app.get("/api/window-decision")
+def api_window_decisions() -> dict:
+    """Every out-of-period ruling in force."""
+    return service.list_out_of_window_decisions()
+
+
 @app.get("/api/variance")
 def api_variance() -> dict:
     """The variance-first reconciliation on its own: exact gap, per-month

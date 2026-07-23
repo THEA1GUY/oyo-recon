@@ -117,6 +117,21 @@ CREATE TABLE IF NOT EXISTS run_result (
     result_json TEXT NOT NULL              -- the full reconcile summary, as shown
 );
 
+-- A human's ruling on records that fall OUTSIDE the chosen reporting period.
+-- Excluding money from a signed statement is an adjustment, so it may never be
+-- an untraceable click: the ruling, who made it and when are kept here and
+-- reported with every run that relies on it.
+CREATE TABLE IF NOT EXISTS window_decision (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    side       TEXT NOT NULL,             -- bank | cashbook
+    period     TEXT NOT NULL,             -- YYYY-MM the record is dated in
+    decision   TEXT NOT NULL,             -- count | drop
+    reason     TEXT NOT NULL DEFAULT '',  -- why the human ruled that way
+    decided_by TEXT NOT NULL DEFAULT 'user',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(side, period)
+);
+
 CREATE INDEX IF NOT EXISTS idx_bankline_run    ON bank_line(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_cashbook_run    ON cashbook_entry(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_exception_run   ON exception(run_id);
@@ -278,3 +293,34 @@ def save_adhoc_table(conn, run_id: int, table, period: Optional[str] = None) -> 
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
     conn.commit()
     return len(rows)
+
+
+# --- rulings on records outside the chosen period ---------------------------
+
+def save_window_decision(conn, side: str, period: str, decision: str,
+                         reason: str = "", decided_by: str = "user") -> None:
+    """Record a human's ruling on out-of-period records.
+
+    `decision` is 'count' (genuine — roll into the opening) or 'drop' (a data
+    error — exclude and leave the opening as the file states). Re-deciding the
+    same side+period replaces the previous ruling, and the timestamp moves with
+    it, so the run always reports the ruling actually in force.
+    """
+    if decision not in ("count", "drop"):
+        raise ValueError(f"decision must be 'count' or 'drop', got {decision!r}")
+    conn.execute(
+        "INSERT INTO window_decision (side, period, decision, reason, decided_by) "
+        "VALUES (?,?,?,?,?) "
+        "ON CONFLICT(side, period) DO UPDATE SET "
+        "  decision=excluded.decision, reason=excluded.reason, "
+        "  decided_by=excluded.decided_by, created_at=datetime('now')",
+        (side, period, decision, reason, decided_by))
+    conn.commit()
+
+
+def window_decisions(conn) -> dict:
+    """Every ruling in force, keyed (side, period) -> {decision, reason, ...}."""
+    rows = conn.execute(
+        "SELECT side, period, decision, reason, decided_by, created_at "
+        "FROM window_decision").fetchall()
+    return {(r["side"], r["period"]): dict(r) for r in rows}
