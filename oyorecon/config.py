@@ -84,11 +84,13 @@ class MatchSettings:
 class AISettings:
     """OpenAI settings. The key is read from the environment, never hard-coded."""
     # Cheap workhorse for narration / classification; stronger model for the plan.
-    fast_model: str = "gpt-4o-mini"
+    fast_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     reasoning_model: str = "o3-mini"
-    # The AI accountant's agent loop needs a model that plans well across many
-    # tool calls. Override with OPENAI_ACCOUNTANT_MODEL in .env.
-    accountant_model: str = "gpt-4o"
+    # The AI accountant's agent loop AND the research/structured calls both read
+    # this, so the model can be switched in ONE place. Reads OPENAI_ACCOUNTANT_MODEL
+    # so a deployment's env is the single source of truth (was split-brained: the
+    # env only reached the chat loop, leaving research on the hardcoded default).
+    accountant_model: str = os.getenv("OPENAI_ACCOUNTANT_MODEL", "gpt-4o")
     api_key_env: str = "OPENAI_API_KEY"
 
     @property

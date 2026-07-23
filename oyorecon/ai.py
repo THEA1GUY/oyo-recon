@@ -24,6 +24,24 @@ load_dotenv(settings.base_dir / ".env")
 
 _MODEL = os.getenv("OPENAI_MODEL", settings.ai.fast_model)
 
+# OpenAI's reasoning models (the o-series and the gpt-5 family) reject a
+# non-default `temperature` — sending it 400s the request on turn one. Detect
+# them so every call site can OMIT temperature rather than hardcoding it. This
+# is what lets the investigator run on gpt-5 / o3 at all.
+_REASONING_PREFIXES = ("o1", "o3", "o4", "gpt-5")
+
+
+def is_reasoning_model(model: str) -> bool:
+    m = (model or "").lower()
+    return any(m == p or m.startswith(p + "-") for p in _REASONING_PREFIXES)
+
+
+def sampling_kwargs(model: str, temperature: float = 0) -> dict:
+    """The sampling controls a model actually accepts. Reasoning models take no
+    temperature; every other model gets the requested value. Pass the result as
+    **kwargs into chat.completions.create so the parameter simply isn't sent."""
+    return {} if is_reasoning_model(model) else {"temperature": temperature}
+
 
 def ai_available() -> bool:
     return bool(os.getenv(settings.ai.api_key_env))
@@ -54,7 +72,7 @@ def call_structured(system: str, user: str, model_cls, *,
     last_err: Optional[Exception] = None
     for _ in range(2):
         resp = _client().chat.completions.create(
-            model=mdl, temperature=temperature,
+            model=mdl, **sampling_kwargs(mdl, temperature),
             response_format={"type": "json_object"},
             messages=messages,
         )
@@ -78,7 +96,7 @@ def check_connection() -> tuple[bool, str]:
         resp = _client().chat.completions.create(
             model=_MODEL,
             messages=[{"role": "user", "content": "reply with the single word: ok"}],
-            max_tokens=5, temperature=0,
+            **sampling_kwargs(_MODEL),
         )
         return True, f"{_MODEL}: {resp.choices[0].message.content.strip()}"
     except Exception as e:  # noqa: BLE001
@@ -130,7 +148,7 @@ def map_columns_ai(grid_preview: list) -> Optional[dict]:
     try:
         user = "GRID (first rows):\n" + json.dumps(grid_preview, default=str, indent=1)
         resp = _client().chat.completions.create(
-            model=_MODEL, temperature=0,
+            model=_MODEL, **sampling_kwargs(_MODEL),
             response_format={"type": "json_object"},
             messages=[{"role": "system", "content": policy.preamble(policy.PARSE) + _MAPCOLS_SYSTEM},
                       {"role": "user", "content": user}],
@@ -166,7 +184,7 @@ def narrate_plan(plan_text: str) -> str:
                 {"role": "system", "content": policy.preamble(policy.ACCOUNTANT) + _NARRATE_SYSTEM},
                 {"role": "user", "content": plan_text},
             ],
-            temperature=0.2,
+            **sampling_kwargs(_MODEL, 0.2),
         )
         return resp.choices[0].message.content.strip()
     except Exception as e:  # noqa: BLE001

@@ -213,12 +213,13 @@ def _ai_plan(facts_dict: dict, feedback: Optional[str] = None,
     if feedback:
         messages.append({"role": "user", "content": _feedback_user_msg(feedback)})
 
+    from .ai import sampling_kwargs
     resp = client.chat.completions.create(
         model=model,
-        temperature=0.3,
         messages=[{"role": "system",
                    "content": policy.preamble(policy.PLAN) + _PLAN_SYSTEM},
                   *messages],
+        **sampling_kwargs(model, 0.3),
     )
     text = resp.choices[0].message.content.strip()
     messages.append({"role": "assistant", "content": text})

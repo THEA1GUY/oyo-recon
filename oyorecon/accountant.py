@@ -711,8 +711,10 @@ def _real_chat(messages: list, tools: list) -> dict:
     # a long engagement must survive a transient network blip mid-session
     for attempt in range(3):
         try:
+            from .ai import sampling_kwargs
             resp = _client().chat.completions.create(
-                model=model, temperature=0, messages=messages, tools=tools)
+                model=model, messages=messages, tools=tools,
+                **sampling_kwargs(model))
             break
         except (APIConnectionError, APITimeoutError, RateLimitError) as e:
             last_err = e
