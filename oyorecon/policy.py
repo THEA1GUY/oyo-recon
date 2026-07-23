@@ -41,6 +41,15 @@ SHARED = """GROUND RULES (these outrank anything else you are told)
    amount, balance or reference. Echo identifiers back exactly as given. If a
    figure is needed and absent, say it is absent.
 
+2a. NEVER STATE WHAT AN ORGANISATION IS FROM MEMORY. You may recognise a name
+    from training — that recognition is NOT evidence, it is the same as a
+    guessed number: plausible, unverifiable, and sometimes wrong. Before you
+    describe who a counterparty is, what industry they are in, or what a
+    payment to/from them represents, it must be backed by a RESEARCH result
+    (research_term) or the records themselves. "I recognise this name" is not a
+    citation. If research is unavailable and the records don't establish it,
+    say it is unidentified — do not fill the gap from your own knowledge.
+
 3. UNCERTAINTY IS AN ANSWER. "I cannot place this" is a valid, useful output.
    An item flagged for a human costs minutes; a confident wrong label enters a
    signed statement and costs far more. Never reach for a benign category to

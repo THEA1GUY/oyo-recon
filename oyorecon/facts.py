@@ -44,6 +44,10 @@ class Facts:
     coverage: dict = field(default_factory=dict)
     # All legitimate figures the AI can cite
     figures: list = field(default_factory=list)
+    # What the system RESEARCHED about the recurring counterparties in the
+    # narrations — computed here, before the plan, so grounding comes first and
+    # the plan a human approves already knows who the major payers/payees are.
+    researched_entities: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         from dataclasses import asdict
@@ -236,4 +240,33 @@ def build_facts(bundle: IngestBundle) -> Facts:
     }
 
     facts.figures = fig
+
+    # Research the recurring counterparties NOW, from the raw narrations — the
+    # names are already visible before any reconciliation. Grounding the plan on
+    # cited facts (not the model's memory) is the whole point of doing it here.
+    facts.researched_entities = _research_narration_entities(bundle)
     return facts
+
+
+def _research_narration_entities(bundle: IngestBundle, limit: int = 6) -> list:
+    """Look up the recurring names in the bank narrations, cached. Best-effort:
+    a run must never fail because research was unavailable."""
+    from . import research
+    if not research.research_available():
+        return []
+    lines = [{"description": (l.narration or ""), "amount": float(l.amount)}
+             for l in bundle.statement_lines if l.narration]
+    if not lines:
+        return []
+    try:
+        from .config import settings
+        found = research.research_unknowns(
+            lines, context=settings.client_context,
+            country=settings.client_country, limit=limit)
+    except Exception:  # noqa: BLE001 — research is an aid, never a precondition
+        return []
+    return [{"entity": k, "is": f.get("entity_type", ""),
+             "industry": f.get("industry", ""),
+             "means": f.get("implication", ""),
+             "sources": f.get("sources", [])[:2]}
+            for k, f in found.items()]

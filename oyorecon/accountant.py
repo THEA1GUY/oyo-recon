@@ -42,19 +42,24 @@ proof fails is unproven — say so; never build conclusions on it silently.
 4. Find the variance and what it is made of (variance). The gap is \
 bank_net - cashbook_net, exact, and its reconciling items always sum back to \
 it. The deterministic passes settle the mechanical part; what returns is the \
-RESIDUAL WORKLIST — the biggest unexplained items — and investigating it is \
-YOUR job, not the system's. Work it like the analyst you are:
-   - read the worklist; notice which counterparties RECUR (a name appearing \
-across many months and large amounts is worth understanding);
-   - research the ones you cannot place (research_term) — is this a supplier, a \
-funder, a revenue collector? Direction matters: money IN from a collector \
-behaves differently from money OUT to a supplier;
-   - test what you suspect against the data (search_bank / search_cashbook): if \
-a large inflow looks like it passes through, LOOK for the offsetting outflow \
-before you say so;
-   - the residual is not noise to minimise — it is where the real findings live. \
-Do not force benign labels onto it. Record what you conclude, and leave what you \
-genuinely cannot resolve as an open finding.
+RESIDUAL WORKLIST plus `researched_entities` — what the system LOOKED UP about \
+the recurring names. Investigating the residual is YOUR job. The required steps, \
+in order:
+   (a) Read `researched_entities`. This is your ONLY authorised source for what \
+a counterparty is — NOT your own memory. You may recognise a name from training; \
+that recognition is not evidence and must not appear in a finding. If a name you \
+need isn't there, call research_term yourself; if research says nothing, the \
+entity is UNIDENTIFIED — say exactly that.
+   (b) For every recurring name carrying material value, decide from the \
+research + the DIRECTION of the money what its transactions represent. A \
+revenue collector's inflows are proceeds passing through — they are NOT this \
+office's own income and usually leave again.
+   (c) When an entity looks like a pass-through, you MUST look for the \
+offsetting outflow with search_bank BEFORE concluding. Do not report a large \
+inflow as unexplained variance without first checking whether the same money \
+went back out. Pair them; report the small net, not the gross.
+   (d) Record what you conclude, citing the research source; leave what you \
+genuinely cannot resolve as an open, UNIDENTIFIED finding.
    Ignore the match rate as a target; it is a property of THIS data (a summary \
 cashbook against a detailed statement), not something to chase. \
 reconciliation_statement remains available for the formal opening/closing tie-out.
@@ -275,6 +280,9 @@ class AccountantReport:
     plan_response: str = ""                         # what the human said to it
     questions: list = field(default_factory=list)   # [{"question", "answer"}]
     unverified_summary_figures: list = field(default_factory=list)
+    # token accounting, for real per-run cost (prompt/completion/reasoning)
+    usage: dict = field(default_factory=lambda: {"prompt": 0, "completion": 0,
+                                                 "reasoning": 0, "calls": 0})
 
 
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
@@ -478,6 +486,14 @@ class _Office:
         year = explain_year(b.statement_lines, rows, b.adhoc_tables, allp, index=idx)
 
         months = [m for m in year.months if (period is None or m.period == period)]
+
+        # RESEARCH THE RESIDUAL'S RECURRING NAMES — deterministically, whether or
+        # not you would have chosen to. A model may "recognise" a name from
+        # training, but that memory is unverifiable; only a cited research result
+        # (or the records) may back a claim about who an entity is. These notes
+        # are the grounding you MUST use instead of your own recollection.
+        researched = self._research_residual(year)
+
         return {
             "annual_variance": year.total_variance,
             "residual_unreconciled": quantize(sum((m.residual for m in months), Decimal("0")))
@@ -488,11 +504,37 @@ class _Office:
                  "explained_items": len(m.explained), "unexplained_items": len(m.unexplained)}
                 for m in months],
             "residual_worklist": residual_items(year, limit=30),
-            "note": "residual_worklist is YOURS to investigate — research the "
-                    "recurring names you cannot place, look for offsetting "
-                    "flows, and record findings. Amounts are exact; meaning is "
-                    "your judgement.",
+            "researched_entities": researched,
+            "note": "residual_worklist is YOURS to explain. researched_entities "
+                    "holds what the SYSTEM looked up about the recurring names — "
+                    "use THOSE facts, not your own memory, to say what an entity "
+                    "is. A large inflow from a collector usually has an offsetting "
+                    "outflow: look for it (search_bank) before calling it "
+                    "unexplained. Amounts are exact; meaning must be cited.",
         }
+
+    def _research_residual(self, year, limit: int = 6) -> list:
+        """Look up the recurring counterparties driving the residual — every run,
+        cached. This is the enforcement of the no-memory rule: the grounding is
+        produced by the tool, so the investigator cannot fall back on training
+        recall for what these organisations are."""
+        from . import research
+        if not research.research_available():
+            return [{"note": "no research provider configured — entities cannot "
+                             "be verified; treat all as UNIDENTIFIED"}]
+        items = [{"description": i.label, "amount": float(i.contribution)}
+                 for m in year.months for i in m.unexplained]
+        try:
+            found = research.research_unknowns(
+                items, context=settings.client_context,
+                country=settings.client_country, limit=limit)
+        except Exception as e:  # noqa: BLE001
+            return [{"note": f"research failed: {type(e).__name__}"}]
+        return [{"entity": k, "is": f.get("entity_type", ""),
+                 "industry": f.get("industry", ""),
+                 "means": f.get("implication", ""),
+                 "sources": f.get("sources", [])[:2]}
+                for k, f in found.items()]
 
     def t_batch_tieout(self):
         from .batch import salary_section
@@ -722,10 +764,18 @@ def _real_chat(messages: list, tools: list) -> dict:
     else:
         raise last_err
     m = resp.choices[0].message
+    u = getattr(resp, "usage", None)
+    usage = {}
+    if u is not None:
+        details = getattr(u, "completion_tokens_details", None)
+        usage = {"prompt": getattr(u, "prompt_tokens", 0) or 0,
+                 "completion": getattr(u, "completion_tokens", 0) or 0,
+                 "reasoning": getattr(details, "reasoning_tokens", 0) or 0}
     return {"content": m.content or "",
             "tool_calls": [{"id": tc.id, "name": tc.function.name,
                             "arguments": tc.function.arguments}
-                           for tc in (m.tool_calls or [])]}
+                           for tc in (m.tool_calls or [])],
+            "usage": usage}
 
 
 def run_accountant(chat_fn: Optional[Callable] = None,
@@ -767,6 +817,12 @@ def run_accountant(chat_fn: Optional[Callable] = None,
         except Exception as e:  # noqa: BLE001 — network/model failure ends honestly
             report.error = f"{type(e).__name__}: {e}"
             break
+        u = msg.get("usage") or {}
+        if u:
+            report.usage["prompt"] += u.get("prompt", 0)
+            report.usage["completion"] += u.get("completion", 0)
+            report.usage["reasoning"] += u.get("reasoning", 0)
+            report.usage["calls"] += 1
         calls = msg.get("tool_calls") or []
         assistant: dict = {"role": "assistant", "content": msg.get("content") or ""}
         if calls:
