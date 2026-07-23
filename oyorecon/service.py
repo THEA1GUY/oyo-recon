@@ -373,30 +373,89 @@ def run_reconcile(period_from: str | None = None,
     #   difference     = the exact gap (bank_net - cashbook_net) that month
     #   variance       = the UNRECONCILED residual after explanation (sign-off #)
     #   variance_items = the still-unexplained items — the investigator's worklist
+    # Balances and match counts are exact arithmetic from the month's own lines,
+    # so the traditional statement (which gets signed) has real figures, not the
+    # variance number alone.
+    from collections import defaultdict
+    bank_by_p: dict = defaultdict(list)
+    cb_by_p: dict = defaultdict(list)
+    for l in bundle.statement_lines:
+        if l.date:
+            bank_by_p[period_key(l.date)].append(l)
+    for r in rows:
+        if r.date:
+            cb_by_p[period_key(r.date)].append(r)
+    # per-month matched/unmatched counts from the flat matcher (arithmetic only)
+    matched_bank = {i for mt in result.matches for i in mt.bank_indexes}
+    matched_cb = {i for mt in result.matches for i in mt.cashbook_row_indexes}
+
+    bank_open = bundle.statement_header.get("opening", Decimal("0")) or Decimal("0")
+    cb_open = (bundle.cashbook.opening if bundle.cashbook
+               and bundle.cashbook.opening is not None else Decimal("0"))
+
     monthly_output = []
     for m in vyear.months:
+        bl, cr = bank_by_p.get(m.period, []), cb_by_p.get(m.period, [])
+        b_cred = quantize(sum((x.amount for x in bl if x.amount > 0), Decimal("0")))
+        b_deb = quantize(sum((x.amount for x in bl if x.amount < 0), Decimal("0")))
+        c_cred = quantize(sum((x.total for x in cr if x.total > 0), Decimal("0")))
+        c_deb = quantize(sum((x.total for x in cr if x.total < 0), Decimal("0")))
+        b_close = quantize(bank_open + b_cred + b_deb)
+        c_close = quantize(cb_open + c_cred + c_deb)
+
+        explained = [i for i in m.items if i.reason]
         unexplained = sorted(m.unexplained, key=lambda i: -abs(i.contribution))
+        # adjustments: timing/outstanding items vs still-unexplained items
+        timing = [i for i in explained if "timing" in i.reason or "outstanding" in i.reason]
+        out_dep = quantize(sum((i.contribution for i in timing if i.contribution > 0), Decimal("0")))
+        out_pay = quantize(-sum((i.contribution for i in timing if i.contribution < 0), Decimal("0")))
+        unrec_cr = quantize(sum((i.contribution for i in unexplained if i.contribution > 0), Decimal("0")))
+        unrec_db = quantize(-sum((i.contribution for i in unexplained if i.contribution < 0), Decimal("0")))
+
+        # Show explained items (with their evidence) AND the unexplained worklist
+        # — the full decomposition an auditor signs.
+        rows_out = []
+        for i in explained:
+            if i.contribution == Decimal("0"):
+                continue                     # settled to nothing (paired reversal)
+            rows_out.append({
+                "group": i.reason.split("—")[0].strip(),
+                "description": i.label, "amount": str(i.contribution),
+                "root_cause": i.evidence or i.reason,
+                "action_required": "confirm" if i.confidence != "high" else "none"})
+        for i in unexplained[:40]:
+            rows_out.append({
+                "group": "unexplained", "description": i.label,
+                "amount": str(i.contribution),
+                "root_cause": "no explanation yet — needs investigation",
+                "action_required": "investigate"})
+
         monthly_output.append({
             "period": m.period,
             "status": "RECONCILED" if m.residual == Decimal("0") else "REVIEW",
-            "variance": str(m.residual),           # unreconciled residual
-            "difference": str(m.variance),         # exact bank - cashbook gap
+            "variance": str(m.residual),
+            "difference": str(m.variance),
             "explained_total": str(quantize(m.variance - m.residual)),
             "unreconciled_variance": str(m.residual),
+            "bank_opening": str(bank_open), "bank_credits": str(b_cred),
+            "bank_debits": str(b_deb), "bank_net": str(quantize(b_cred + b_deb)),
+            "bank_closing": str(b_close),
+            "cashbook_opening": str(cb_open), "cashbook_credits": str(c_cred),
+            "cashbook_debits": str(c_deb), "cashbook_net": str(quantize(c_cred + c_deb)),
+            "cashbook_closing": str(c_close),
+            "outstanding_deposits": str(out_dep), "outstanding_payments": str(out_pay),
+            "unrecorded_bank_credits": str(unrec_cr), "unrecorded_bank_debits": str(unrec_db),
+            "adjusted_bank_balance": str(b_close),
+            "adjusted_cashbook_balance": str(c_close),
+            "matched_count": len([i for i in (x.row_index for x in bl) if i in matched_bank]),
+            "unmatched_bank_count": len([x for x in bl if x.row_index not in matched_bank]),
+            "unmatched_cashbook_count": len([x for x in cr if x.row_index not in matched_cb]),
             "match_rate": None,
             "needs_confirmation_count": len(unexplained),
-            "variance_items": [
-                {"group": (i.reason.split("—")[0].strip() if i.reason
-                           else "unexplained"),
-                 "description": i.label,
-                 "amount": str(i.contribution),
-                 "root_cause": (i.evidence or
-                                "no explanation yet — needs investigation"),
-                 "action_required": ("confirm" if i.reason else "investigate")}
-                for i in unexplained[:40]
-            ],
+            "variance_items": rows_out,
             "narrative": "", "action_plan": [],
         })
+        bank_open, cb_open = b_close, c_close
 
     variance_first = {
         "annual_variance": str(vyear.total_variance),
