@@ -363,15 +363,43 @@ def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
             "schedule_total", "schedule_entry", "schedule_entry_gross",
             "name_block")), None)
         if sched:
-            reason = ("payment to a scheduled payee — in a supporting file"
-                      if sched.kind.startswith("schedule_entry")
-                      else "bulk transfer — documented by supporting schedule")
-            res.items.append(Item(
-                contribution=ln.amount, side="BANK",
-                label=(ln.narration or "")[:60],
-                reason=reason,
-                evidence=f"{sched.detail} ({Path_name(sched.source)})",
-                confidence=sched.confidence, date=ln.date, period=period))
+            # A schedule-documented BULK transfer and the cashbook SUMMARY line
+            # that records the same payroll/vendor run are one event. Pair them,
+            # so both leave the residual and only their DIFFERENCE (tax withheld,
+            # a fee) remains. Without this, the bank side sits "explained" and
+            # the cashbook twin sits "unexplained" — the same money inflating
+            # both piles. The cashbook amount is gross where the bank paid net,
+            # so a wider tolerance than a like-for-like match is warranted, but
+            # still bounded and same-sign so it cannot pair unrelated lines.
+            cb_twin = None
+            if sched.kind == "schedule_total":
+                cb_tol = max(idx.floor, abs(ln.amount) * Decimal("0.15"))
+                cb_twin = next(
+                    (r for r in cb
+                     if r.row_index not in cb_used
+                     and (r.total < 0) == (ln.amount < 0)
+                     and abs(abs(r.total) - abs(ln.amount)) <= cb_tol),
+                    None)
+            if cb_twin is not None:
+                cb_used.add(cb_twin.row_index)
+                net = quantize(ln.amount - cb_twin.total)   # what remains in the gap
+                res.items.append(Item(
+                    contribution=net, side="NET",
+                    label=f"{(ln.narration or '')[:34]} — bulk transfer vs cashbook",
+                    reason="bulk transfer — bank, schedule and cashbook agree; "
+                           "only the difference (tax/fees) remains",
+                    evidence=f"{sched.detail} ({Path_name(sched.source)})",
+                    confidence="high", date=ln.date, period=period))
+            else:
+                reason = ("payment to a scheduled payee — in a supporting file"
+                          if sched.kind.startswith("schedule_entry")
+                          else "bulk transfer — documented by supporting schedule")
+                res.items.append(Item(
+                    contribution=ln.amount, side="BANK",
+                    label=(ln.narration or "")[:60],
+                    reason=reason,
+                    evidence=f"{sched.detail} ({Path_name(sched.source)})",
+                    confidence=sched.confidence, date=ln.date, period=period))
         else:
             reason, conf = _classify_leftover(ln.narration or "", ln.amount, rules)
             res.items.append(Item(
