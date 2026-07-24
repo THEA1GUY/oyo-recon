@@ -478,6 +478,82 @@ def residual_items(year: "YearVariance", limit: int = 40) -> list[dict]:
             for i in un[:limit]]
 
 
+def offsetting_candidates(year: "YearVariance", limit: int = 60,
+                          rel_tol: str = "0.02", floor: str = "1000",
+                          max_days: int = 120) -> list[dict]:
+    """Unexplained items that are ARITHMETICALLY capable of being two halves of
+    one movement. A search index for the investigator — not a conclusion.
+
+    WHAT THIS ANSWERS
+        "Which items could cancel which?" That is arithmetic: near-equal, opposite
+        sign, close enough in time. Cheap to compute, and it saves the AI from
+        reading 214 items pairwise to notice a candidate exists.
+
+    WHAT IT DOES NOT ANSWER
+        Whether a pair IS one movement, what that movement was, or what anyone
+        should do about it. Those are judgement, and per this module's rule they
+        belong to the investigator, which can read narrations, research the
+        counterparties and weigh evidence. An earlier version of this function
+        scored "confidence" from shared capitalised words and guessed that a
+        difference was "a fee, tax withheld, or a part payment" — inventing
+        meaning from string overlap, which is precisely what this module must
+        never do. It reports only what it measured.
+    """
+    rel, flr = Decimal(rel_tol), Decimal(floor)
+    un = [i for m in year.months for i in m.unexplained if i.contribution != _ZERO]
+    pos = sorted([i for i in un if i.contribution > 0], key=lambda i: -i.contribution)
+    neg = sorted([i for i in un if i.contribution < 0], key=lambda i: i.contribution)
+
+    taken: set[int] = set()
+    out: list[dict] = []
+    for a in pos:
+        tol = max(abs(a.contribution) * rel, flr)
+        best, best_rank = None, None
+        for b_i, b in enumerate(neg):
+            if b_i in taken:
+                continue
+            gap = a.contribution + b.contribution      # zero when exactly opposite
+            if abs(gap) > tol:
+                continue
+            days = _days_between(getattr(a, "date", None), getattr(b, "date", None))
+            if days is not None and days > max_days:
+                continue
+            rank = (abs(gap), days if days is not None else max_days)
+            if best is None or rank < best_rank:
+                best, best_rank = b_i, rank
+        if best is None:
+            continue
+        taken.add(best)
+        b = neg[best]
+        out.append({
+            "amount": quantize(abs(a.contribution)),
+            "difference": quantize(a.contribution + b.contribution),
+            "days_apart": _days_between(getattr(a, "date", None),
+                                        getattr(b, "date", None)),
+            "a": {"period": a.period, "side": a.side, "label": a.label,
+                  "amount": a.contribution},
+            "b": {"period": b.period, "side": b.side, "label": b.label,
+                  "amount": b.contribution},
+        })
+        if len(out) >= limit:
+            break
+    out.sort(key=lambda c: -c["amount"])
+    return out
+
+
+def offsetting_summary(year: "YearVariance") -> dict:
+    """How much of the unexplained pile cancels within itself — a measurement,
+    with no claim about what it means."""
+    return {
+        "gross": str(year.residual_gross),
+        "net": str(year.residual),
+        "offsetting": str(year.residual_offsetting),
+        "note": ("Unexplained items that cancel each other. This is arithmetic "
+                 "only: whether any pair is genuinely one movement is for the "
+                 "investigation to establish, not for this figure to assert."),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Fix 3: timing / carry-forward — the cross-month cancellation.
 # ---------------------------------------------------------------------------

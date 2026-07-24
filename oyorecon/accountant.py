@@ -142,6 +142,25 @@ _TOOLS = [
             "period": {"type": "string",
                        "description": "YYYY-MM; omit for every month"}}}}},
     {"type": "function", "function": {
+        "name": "offsetting_candidates",
+        "description": "Unexplained items that COULD be two halves of one "
+                       "movement: near-equal, opposite sign, close in time. This "
+                       "is an arithmetic index, NOT a set of answers — it tells "
+                       "you which items are worth comparing, nothing about "
+                       "whether they are related. When the unexplained total is "
+                       "much larger gross than net, most of that pile is pairs "
+                       "like these, so start here: for each candidate read both "
+                       "narrations (search_bank / search_cashbook), research the "
+                       "counterparties if you do not have evidence of who they "
+                       "are, and only then decide. If a pair is one movement, "
+                       "say so and account for any difference between the two "
+                       "halves — that difference is real money. If it is a "
+                       "coincidence of amounts, say that too.",
+        "parameters": {"type": "object", "properties": {
+            "limit": {"type": "integer", "description": "max candidates (default 60)"},
+            "max_days": {"type": "integer",
+                         "description": "how far apart the two halves may be (default 120)"}}}}},
+    {"type": "function", "function": {
         "name": "batch_tieout",
         "description": "Supporting schedule vs bank for every month: exact "
                        "schedule total, closest bulk transfer and how far off, "
@@ -534,6 +553,34 @@ class _Office:
                  "means": f.get("implication", ""),
                  "sources": f.get("sources", [])[:2]}
                 for k, f in found.items()]
+
+    def t_offsetting_candidates(self, limit: int = 60, max_days: int = 120):
+        """Arithmetic leads only. Deliberately returns no confidence score and
+        no interpretation: scoring a guess would let the model inherit our
+        guess as if it were evidence."""
+        from .dates import period_key
+        from .variance import (EvidenceIndex, explain_year, offsetting_candidates,
+                               offsetting_summary)
+
+        b = self._get_bundle()
+        rows = self._get_rows()
+        idx = EvidenceIndex(b.statement_lines, rows, b.adhoc_tables)
+        allp = sorted({period_key(l.date) for l in b.statement_lines if l.date})
+        year = explain_year(b.statement_lines, rows, b.adhoc_tables, allp, index=idx)
+        cands = offsetting_candidates(year, limit=limit, max_days=max_days)
+        return {
+            "summary": offsetting_summary(year),
+            "candidates": [
+                {"amount": str(c["amount"]), "difference": str(c["difference"]),
+                 "days_apart": c["days_apart"],
+                 "a": {**c["a"], "amount": str(c["a"]["amount"])},
+                 "b": {**c["b"], "amount": str(c["b"]["amount"])}}
+                for c in cands],
+            "reminder": ("These are amount coincidences. Two items being "
+                         "near-equal and opposite is NOT evidence they are the "
+                         "same movement — read the narrations and establish who "
+                         "the counterparties are before concluding anything."),
+        }
 
     def t_batch_tieout(self):
         from .batch import salary_section
