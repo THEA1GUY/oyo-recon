@@ -35,23 +35,98 @@ def _restore_after_restart() -> None:
     backup.restore_if_fresh()
 
 
-# ---- optional password gate --------------------------------------------------
-# Set OYORECON_PASSWORD to require sign-in (mandatory for any hosted deploy —
-# the data is real bank records). Unset = open, for local use on your own PC.
+# ---- password gate -----------------------------------------------------------
+# Set OYORECON_PASSWORD to require sign-in. Unset is tolerated ONLY for a
+# loopback connection on your own PC; anything arriving over a network with no
+# password set is refused outright.
+#
+# It used to be unset = open to everyone, with a comment saying a password was
+# "mandatory for any hosted deploy" — but nothing enforced it. A .env that lost
+# one line would have served real bank records to the whole internet, and looked
+# completely normal doing it. The rule is now enforced, not documented.
 
-def _auth_token(pw: str) -> str:
-    """The session cookie value: HMAC of a fixed label under the password."""
-    return hmac.new(pw.encode(), b"oyorecon-auth-v1", hashlib.sha256).hexdigest()
+_SESSION_HOURS = 12
+_MAX_FAILURES = 8            # per window, per client
+_LOCKOUT_SECONDS = 300
+_failures: dict = {}         # client -> [count, first_attempt_ts]
+
+
+def _auth_token(pw: str, expires: int | None = None) -> str:
+    """The session cookie: an expiry, signed under the password.
+
+    The expiry is INSIDE the signature. The old token was a pure function of the
+    password, so it was the same string forever — max_age only asked the browser
+    to forget it, and a copied cookie stayed valid until the password itself
+    changed. Now the server can tell an expired cookie from a live one.
+    """
+    import time
+    exp = expires if expires is not None else int(time.time()) + _SESSION_HOURS * 3600
+    sig = hmac.new(pw.encode(), f"oyorecon-auth-v2|{exp}".encode(),
+                   hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def _token_valid(tok: str, pw: str) -> bool:
+    """True only for a well-formed, correctly signed, unexpired token."""
+    import time
+    exp_s, _, _sig = tok.partition(".")
+    if not exp_s.isdigit() or not _sig:
+        return False
+    exp = int(exp_s)
+    if exp < int(time.time()):
+        return False
+    return hmac.compare_digest(tok, _auth_token(pw, expires=exp))
+
+
+def _is_loopback(request: Request) -> bool:
+    """Is this really a connection from this machine?
+
+    A proxied request arrives from nginx on 127.0.0.1 and would otherwise look
+    local — which is exactly the deployment that must never be treated as
+    trusted. Any forwarding header means it came from elsewhere.
+    """
+    fwd = ("x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded")
+    if any(h in request.headers for h in fwd):
+        return False
+    host = (request.client.host if request.client else "") or ""
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def _rate_limited(key: str) -> bool:
+    """Throttle repeated wrong passwords, so the gate cannot be guessed at."""
+    import time
+    now = time.time()
+    count, first = _failures.get(key, (0, now))
+    if now - first > _LOCKOUT_SECONDS:
+        return False                       # window elapsed; state resets on next miss
+    return count >= _MAX_FAILURES
+
+
+def _note_failure(key: str) -> None:
+    import time
+    now = time.time()
+    count, first = _failures.get(key, (0, now))
+    if now - first > _LOCKOUT_SECONDS:
+        count, first = 0, now
+    _failures[key] = (count + 1, first)
 
 
 @app.middleware("http")
 async def _require_login(request: Request, call_next):
     pw = os.getenv("OYORECON_PASSWORD")
     path = request.url.path
-    if not pw or path == "/login" or path.startswith("/static/"):
+    if path == "/login" or path.startswith("/static/"):
         return await call_next(request)
+    if not pw:
+        if _is_loopback(request):
+            return await call_next(request)     # your own PC, no gate needed
+        # Fail CLOSED. Refusing is recoverable; leaking bank records is not.
+        return JSONResponse(
+            {"ok": False, "error": "This deployment has no OYORECON_PASSWORD set. "
+                                   "Remote access is refused until one is configured."},
+            status_code=503)
     tok = request.cookies.get("oyorecon_auth", "")
-    if hmac.compare_digest(tok, _auth_token(pw)):
+    if _token_valid(tok, pw):
         return await call_next(request)
     if path.startswith("/api/"):
         return JSONResponse({"ok": False, "error": "Not signed in."},
@@ -164,13 +239,26 @@ def login_page() -> str:
 
 
 @app.post("/login")
-def login(password: str = Form(...)):
+def login(request: Request, password: str = Form(...)):
     pw = os.getenv("OYORECON_PASSWORD")
+    who = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+           or (request.client.host if request.client else "?"))
+    if _rate_limited(who):
+        return HTMLResponse(_login_html().replace(
+            "<!--ERR-->", "<p class='err'>Too many attempts — wait a few minutes.</p>"),
+            status_code=429)
     if pw and hmac.compare_digest(password, pw):
+        _failures.pop(who, None)
         r = RedirectResponse("/", status_code=303)
+        # `secure` only when the request really arrived over TLS — setting it
+        # unconditionally would silently break sign-in on a plain-http host.
+        https = (request.url.scheme == "https"
+                 or request.headers.get("x-forwarded-proto", "") == "https")
         r.set_cookie("oyorecon_auth", _auth_token(pw), httponly=True,
-                     samesite="lax", max_age=60 * 60 * 12)
+                     samesite="lax", secure=https,
+                     max_age=60 * 60 * _SESSION_HOURS)
         return r
+    _note_failure(who)
     return HTMLResponse(_login_html().replace(
         "<!--ERR-->", "<p class='err'>Wrong password — try again.</p>"),
         status_code=401)
@@ -182,6 +270,7 @@ _STATIC_FILES = {
     "app.js": "application/javascript",
     "chat.css": "text/css",
     "chat.js": "application/javascript",
+    "status.js": "application/javascript",
     "chart.js": "application/javascript",
 }
 
