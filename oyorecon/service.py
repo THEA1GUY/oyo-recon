@@ -699,6 +699,19 @@ def run_reconcile(period_from: str | None = None,
             # total_variance drives the headline: the UNRECONCILED residual, the
             # number a client signs — not the raw gap and not a match artefact.
             "total_variance": str(vyear.residual),
+            # The residual read honestly: the NET alone is misleading when
+            # unexplained items offset each other, so the size and the
+            # offsetting portion travel with it.
+            "residual_gross": str(vyear.residual_gross),
+            "residual_offsetting": str(vyear.residual_offsetting),
+            "residual_items": vyear.unexplained_count,
+            "residual_overstates_gap": vyear.overstates_gap,
+            "residual_caveat": (
+                "The unexplained items offset each other, so this net is not "
+                "the amount genuinely missing — it is larger than the whole "
+                "gap. Pair the offsetting items (usually money in that went "
+                "straight back out) before quoting it."
+                if vyear.overstates_gap else None),
             # the CLOSING gap (opening difference + movements) — matches the
             # tie-out, so the dashboard shows one difference, not two
             "total_difference": str(vyear.closing_difference),

@@ -270,7 +270,11 @@ function renderDash(r) {
         <div class="stat"><div class="stat-v">${yearSummary.months_needing_review}</div>
           <div class="stat-l">months needing review</div></div>
         <div class="stat"><div class="stat-v">${naira(yearSummary.total_variance)}</div>
-          <div class="stat-l">total unreconciled variance</div></div>
+          <div class="stat-l">unreconciled (net)${
+            yearSummary.residual_overstates_gap ? ' <span class="warnmark">!</span>' : ""
+          }</div></div>
+        <div class="stat"><div class="stat-v">${naira(yearSummary.residual_gross)}</div>
+          <div class="stat-l">still to explain (${yearSummary.residual_items ?? 0} items)</div></div>
         <div class="stat"><div class="stat-v">${yearSummary.arithmetic_consistent ? "✓ YES" : "✗ NO"}</div>
           <div class="stat-l">arithmetic consistent</div></div>
         <div class="stat"><div class="stat-v">${r.matches ?? 0}</div>
@@ -327,6 +331,17 @@ function renderDash(r) {
       <div class="notice-note">${esc(pr.note)}</div>
     </div>` : "";
 
+  // When the unexplained items offset each other the net understates the work
+  // and can even exceed the gap — say so rather than let the figure mislead.
+  const rc = yearSummary.residual_caveat;
+  const residualCaveat = rc ? `
+    <div class="notice warn fade">
+      <b>The unreconciled figure needs reading with care</b>
+      <ul><li>${esc(rc)}</li>
+      <li>${esc(naira(yearSummary.residual_offsetting))} of the unexplained
+      items cancel against each other — pair those first.</li></ul>
+    </div>` : "";
+
   const windowNotice = wn ? `
     <div class="notice warn fade">
       <b>${esc(wn.headline)}</b>
@@ -338,6 +353,7 @@ function renderDash(r) {
   <div class="fade">
     ${problemNotice}
     ${windowNotice}
+    ${residualCaveat}
     <div class="hero">
       <div class="label">Year-end difference · books vs bank</div>
       <div class="hero-num" id="heroGap">₦0.00</div>

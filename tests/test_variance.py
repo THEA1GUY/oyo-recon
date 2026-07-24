@@ -146,3 +146,52 @@ def test_year_variance_equals_sum_of_monthly_variances():
     # Jan gap -500000, Feb gap -9000 - (-500000) = +491000; total -9000
     assert y.total_variance == D("-9000")
     assert y.residual == D("-9000")   # only the genuinely unexplained 9,000
+
+
+# --- the residual must be read honestly, never as a bare net ----------------
+
+def test_residual_reports_size_not_just_the_net():
+    """Netting hides size. A large inflow and a large outflow that are really
+    two halves of one movement net to almost nothing, while the work left to do
+    is the full gross."""
+    bank = [_BL(1, date(2025, 1, 5), "ACME IN", D("160000000")),
+            _BL(2, date(2025, 1, 9), "SWEPT OUT", D("-140000000"))]
+
+    y = variance.explain_year(bank, [], [], ["2025-01"])
+
+    assert y.residual == D("20000000.00")            # the net looks modest
+    assert y.residual_gross == D("300000000.00")     # the real workload
+    assert y.residual_offsetting == D("280000000.00")  # cancels within itself
+    assert y.unexplained_count == 2
+
+
+class _Sched:
+    """A supporting schedule the engine can match a bulk transfer against."""
+    def __init__(self, total, period="2025-01", file="PAYROLL JAN.xlsx"):
+        self.total, self.period, self.file, self.sheet = D(total), period, file, "S1"
+        self.entries = []
+
+
+def test_it_says_so_when_the_residual_is_bigger_than_the_whole_gap():
+    """Arithmetically possible, and always the same cause: an EXPLAINED item
+    pulling one way while a large UNEXPLAINED one pulls the other. The net
+    unexplained then exceeds the whole gap, and the report must not let that
+    number stand unqualified."""
+    bank = [
+        _BL(1, date(2025, 1, 5), "FT INSTRUCTION", D("-50000000")),   # explained
+        _BL(2, date(2025, 1, 9), "ACME COLLECTIONS IN", D("60000000")),  # not
+    ]
+    y = variance.explain_year(bank, [], [_Sched("50000000")], ["2025-01"])
+
+    assert y.closing_difference == D("10000000.00")   # the actual gap
+    assert y.residual == D("60000000.00")             # bigger than the gap
+    assert y.overstates_gap is True
+
+
+def test_a_clean_month_does_not_claim_it_overstates():
+    bank = [_BL(1, date(2025, 1, 5), "PAYMENT", D("-500"))]
+    cb = [_cb(1, date(2025, 1, 5), "Payment", "-500")]
+
+    y = variance.explain_year(bank, cb, [], ["2025-01"])
+
+    assert y.overstates_gap is False

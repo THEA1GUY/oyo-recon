@@ -236,9 +236,27 @@ class VarianceResult:
 
     @property
     def residual(self) -> Decimal:
-        """The unreconciled variance: the part no reason accounts for. This is
-        the number the client signs — small when the books are sound."""
+        """The NET of what no reason accounts for.
+
+        Read this with `residual_gross`. Netting hides size: a +100m inflow and
+        a -95m outflow that are really two halves of one pass-through net to 5m
+        and look settled, when in truth 195m is still unexplained and simply
+        has not been paired yet.
+        """
         return quantize(sum((i.contribution for i in self.unexplained), _ZERO))
+
+    @property
+    def residual_gross(self) -> Decimal:
+        """The SIZE of what is unexplained, ignoring direction — the real
+        workload facing whoever has to explain it."""
+        return quantize(sum((abs(i.contribution) for i in self.unexplained), _ZERO))
+
+    @property
+    def residual_offsetting(self) -> Decimal:
+        """How much of the unexplained pile cancels within itself. Large here
+        means items are very likely two halves of the same movement, waiting to
+        be paired — not money that is genuinely missing."""
+        return quantize(self.residual_gross - abs(self.residual))
 
 
 def _classify_leftover(label: str, amount: Decimal, rules=None) -> tuple[str, str]:
@@ -495,10 +513,42 @@ class YearVariance:
 
     @property
     def residual(self) -> Decimal:
-        """The final unreconciled variance: what remains after reversals,
-        schedules, rules AND cross-month timing. The number the client signs."""
+        """The NET of what remains after reversals, schedules, rules and timing.
+
+        Never quote this alone. See `residual_gross` and `overstates_gap`: on
+        real data the unexplained pile contains large items that offset each
+        other, so the net can be smaller (or larger) than the work actually left.
+        """
         return quantize(sum((i.contribution for m in self.months
                              for i in m.unexplained), _ZERO))
+
+    @property
+    def residual_gross(self) -> Decimal:
+        """The SIZE of everything still unexplained, ignoring direction."""
+        return quantize(sum((abs(i.contribution) for m in self.months
+                             for i in m.unexplained), _ZERO))
+
+    @property
+    def residual_offsetting(self) -> Decimal:
+        """How much of the unexplained pile cancels within itself — typically
+        unpaired pass-throughs (money in that went straight back out)."""
+        return quantize(self.residual_gross - abs(self.residual))
+
+    @property
+    def unexplained_count(self) -> int:
+        return sum(len(m.unexplained) for m in self.months)
+
+    @property
+    def overstates_gap(self) -> bool:
+        """True when the net unexplained is LARGER than the whole gap.
+
+        That is arithmetically possible and always means the same thing: the
+        unexplained items are offsetting each other rather than adding up to
+        real missing money. Reporting the residual as 'the unreconciled
+        variance' in that state overstates the problem, so the report must say
+        so rather than let the number speak for itself.
+        """
+        return abs(self.residual) > abs(self.closing_difference)
 
 
 def _days_between(a, b) -> Optional[int]:
