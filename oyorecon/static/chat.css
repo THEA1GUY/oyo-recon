@@ -201,7 +201,7 @@ ol.steplog li[data-state="fail"] { color: var(--red); }
   font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
   line-height: 1.6; color: var(--ink2); white-space: pre-wrap;
   overflow-wrap: anywhere; border: 1px solid var(--line);
-  border-radius: 9px; padding: 12px 14px; background: #fbfcfe;
+  border-radius: 9px; padding: 12px 14px; background: var(--card2);
 }
 .qcard .q-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .qcard .q-answer {
@@ -248,7 +248,7 @@ ol.steplog li[data-state="fail"] { color: var(--red); }
 .rescard .rc-l { font-size: 11.5px; color: var(--mut); margin-top: 3px; }
 .rescard .rc-foot {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  padding: 13px 18px; border-top: 1px solid var(--line); background: #fbfcfe;
+  padding: 13px 18px; border-top: 1px solid var(--line); background: var(--card2);
 }
 .rescard .rc-months {
   border-top: 1px solid var(--line); padding: 4px 8px 8px;
@@ -409,7 +409,7 @@ ol.steplog li[data-state="fail"] { color: var(--red); }
 /* File-role check, inside the approval card. The plan always asks the human to
    confirm roles, so the answer lives where the question is asked. */
 .rolecheck { margin: 12px 0 0; border: 1px solid var(--line); border-radius: 9px;
-  background: #fbfcfe; }
+  background: var(--card2); }
 .rolecheck > summary { cursor: pointer; padding: 9px 12px; font-size: 12.5px;
   color: var(--ink2); list-style: none; }
 .rolecheck > summary::-webkit-details-marker { display: none; }

@@ -132,6 +132,17 @@ CREATE TABLE IF NOT EXISTS window_decision (
     UNIQUE(side, period)
 );
 
+CREATE TABLE IF NOT EXISTS ruling_decision (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    amount_key TEXT NOT NULL,             -- the ruling's exact amount (its id)
+    period     TEXT NOT NULL DEFAULT '',
+    decision   TEXT NOT NULL,             -- accept | reject
+    note       TEXT NOT NULL DEFAULT '',  -- reviewer's reason, if any
+    decided_by TEXT NOT NULL DEFAULT 'reviewer',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(amount_key, period)
+);
+
 CREATE INDEX IF NOT EXISTS idx_bankline_run    ON bank_line(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_cashbook_run    ON cashbook_entry(run_id, period);
 CREATE INDEX IF NOT EXISTS idx_exception_run   ON exception(run_id);
@@ -316,6 +327,39 @@ def save_window_decision(conn, side: str, period: str, decision: str,
         "  decided_by=excluded.decided_by, created_at=datetime('now')",
         (side, period, decision, reason, decided_by))
     conn.commit()
+
+
+def save_ruling_decision(conn, amount_key: str, period: str, decision: str,
+                         note: str = "", decided_by: str = "reviewer") -> None:
+    """A human's verdict on ONE of the investigator's rulings.
+
+    This is the signature the whole design promises: the AI proposes, a person
+    disposes. 'accept' makes the ruling count as settled; 'reject' sends the
+    item back to UNEXPLAINED with the reviewer's note attached. Re-deciding
+    replaces — the ruling in force is always the latest, and the trail keeps
+    who and when for the auditor who asks "who accepted this?".
+    """
+    if decision not in ("accept", "reject"):
+        raise ValueError(f"decision must be 'accept' or 'reject', got {decision!r}")
+    conn.execute(
+        "INSERT INTO ruling_decision (amount_key, period, decision, note, decided_by) "
+        "VALUES (?,?,?,?,?) "
+        "ON CONFLICT(amount_key, period) DO UPDATE SET "
+        "  decision=excluded.decision, note=excluded.note, "
+        "  decided_by=excluded.decided_by, created_at=datetime('now')",
+        (amount_key, period, decision, note, decided_by))
+    conn.commit()
+
+
+def ruling_decisions(conn) -> dict:
+    """Every reviewer verdict in force, keyed amount_key -> {...}."""
+    rows = conn.execute(
+        "SELECT amount_key, period, decision, note, decided_by, created_at "
+        "FROM ruling_decision").fetchall()
+    return {r["amount_key"]: {"period": r["period"], "decision": r["decision"],
+                              "note": r["note"], "decided_by": r["decided_by"],
+                              "at": r["created_at"]}
+            for r in rows}
 
 
 def window_decisions(conn) -> dict:

@@ -483,12 +483,16 @@ async function runWorkflow() {
     const span = await askPeriod();
     if (span === null) { sayAgent("<p>Cancelled — no reconciliation was run.</p>"); return; }
 
-    /* ---- phase 2: reconcile (real: POST /api/reconcile) ---- */
+    /* ---- phase 2: reconcile, as a BACKGROUND job -------------------------
+       The run includes the AI engagement (15-60 min). Held open in one fetch
+       it died with whatever gave up first — browser, proxy, wifi — so the
+       POST only starts it and this loop polls the ticket. Closing the tab no
+       longer kills the run; reopening resumes watching the same ticket. */
     const r = makeSteps("Reconciling books against bank");
     const stopR = subscribeToRunProgress("reconcile", r.step);
-    let out;
+    let start;
     try {
-      out = await (await fetch("/api/reconcile", {
+      start = await (await fetch("/api/reconcile", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ period_from: span.from, period_to: span.to }),
       })).json();
@@ -497,15 +501,35 @@ async function runWorkflow() {
       sayAgent("<p>The reconcile request failed — is the server still running?</p>");
       return;
     }
+    if (!start.ok) {
+      stopR(); r.finish("fail", "Not started");
+      sayAgent(`<p>${safe(start.error || "The run could not be started.")}</p>`);
+      return;
+    }
+
+    sayAgent(`<p class="quiet">Running — the engine reconciles first, then the
+      investigator explains what it finds. This can take a while; you can keep
+      using the app, and the result will appear here.</p>`);
+
+    let st = { state: "running" };
+    while (st.state === "running") {
+      await new Promise((ok) => setTimeout(ok, 5000));
+      try {
+        st = await (await fetch("/api/reconcile/status")).json();
+      } catch { /* transient — keep polling, the run is server-side */ }
+    }
     stopR();
-    if (!out.ok) {
-      r.finish("fail", "Reconciliation refused");
-      sayAgent(`<p>The engine refused to reconcile: ${safe(out.error || "no reason given")}</p>`);
+
+    if (st.state !== "done") {
+      r.finish("fail", st.state === "refused" ? "Refused" : "Failed");
+      sayAgent(`<p>The reconciliation was ${st.state === "refused"
+        ? "refused" : "not completed"}: ${safe(st.error || "no reason given")}</p>`);
       return;
     }
     r.finish("done", "Reconciled");
 
     await LUX().refresh();
+    const out = (typeof STATE !== "undefined" && STATE && STATE.reconcile) || { ok: true };
     push("", resultCardHTML(out));
     sayAgent(`<p class="quiet">Every figure above is the engine's own — the
       itemised proof for each month is in its statement, which is the sheet that

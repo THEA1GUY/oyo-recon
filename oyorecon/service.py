@@ -520,32 +520,7 @@ def _investigate(monthly_output: list) -> dict:
              "action_required": r["action"]}
             for r in m.get("reconciling_items", [])]
 
-        # RECOMPUTE the month's explained metrics now that rulings are attached.
-        # They were first computed by the engine BEFORE the investigation ran,
-        # and left stale they contradict the page they sit on: "0.0% explained"
-        # printed beside nineteen AI explanations. The mini run surfaced exactly
-        # that. One definition, applied after the last writer:
-        #   still open = engine-unexplained items the AI did not rule EXPLAINED.
-        _open_g = Decimal("0")
-        _tot_g = Decimal("0")
-        _open_n = 0
-        for it in m.get("reconciling_items", []):
-            amt = abs(Decimal(str(it.get("amount", "0")).replace(",", "") or "0"))
-            _tot_g += amt
-            was_open = str(it.get("root_cause", "")).startswith("no explanation yet")
-            now_open = (was_open and it.get("status") != "EXPLAINED") \
-                or it.get("status") == "UNEXPLAINED"
-            if now_open:
-                _open_g += amt
-                _open_n += 1
-        if _tot_g:
-            m["unexplained_count"] = _open_n
-            m["unexplained_gross"] = str(quantize(_open_g))
-            m["explained_pct"] = round(100.0 * float((_tot_g - _open_g) / _tot_g), 1)
-            mat = Decimal(str(m.get("materiality", "0") or "0"))
-            m["severity"] = _severity(_open_g, mat, bool(m.get("adds_up", True)))
-            m["status"] = ("RECONCILED" if m["severity"] == "clean" and m.get("adds_up")
-                           else "MATERIAL" if m["severity"] == "severe" else "REVIEW")
+        recompute_month_metrics(m)
 
     return {"ok": True, "verdict": rep.verdict, "summary": rep.summary,
             "complete": not rep.error,
@@ -554,6 +529,94 @@ def _investigate(monthly_output: list) -> dict:
             "explanations": rep.explanations, "attached": attached,
             "usage": rep.usage, "turns": rep.turns,
             "unverified": rep.unverified_summary_figures}
+
+
+def recompute_month_metrics(m: dict) -> None:
+    """Re-derive one month's explained metrics from its item list.
+
+    The metrics were first computed by the engine BEFORE the investigation ran;
+    left stale they contradict the page they sit on — "0.0% explained" printed
+    beside nineteen AI explanations, which the first mini run surfaced. Any
+    step that changes item statuses (the investigation attaching rulings, a
+    reviewer accepting or rejecting one) calls this afterwards, so the numbers
+    always describe the list as it now stands. One definition:
+      still open = engine-unexplained items not currently ruled EXPLAINED.
+    """
+    open_g = Decimal("0")
+    tot_g = Decimal("0")
+    open_n = 0
+    for it in m.get("reconciling_items", []):
+        amt = abs(Decimal(str(it.get("amount", "0")).replace(",", "") or "0"))
+        tot_g += amt
+        was_open = str(it.get("root_cause", "")).startswith("no explanation yet")
+        now_open = ((was_open and it.get("status") != "EXPLAINED")
+                    or it.get("status") == "UNEXPLAINED")
+        if now_open:
+            open_g += amt
+            open_n += 1
+    if not tot_g:
+        return
+    m["unexplained_count"] = open_n
+    m["unexplained_gross"] = str(quantize(open_g))
+    m["explained_pct"] = round(100.0 * float((tot_g - open_g) / tot_g), 1)
+    mat = Decimal(str(m.get("materiality", "0") or "0"))
+    m["severity"] = _severity(open_g, mat, bool(m.get("adds_up", True)))
+    m["status"] = ("RECONCILED" if m["severity"] == "clean" and m.get("adds_up")
+                   else "MATERIAL" if m["severity"] == "severe" else "REVIEW")
+
+
+def apply_ruling_decisions(result: dict) -> dict:
+    """Overlay the reviewer's verdicts onto a stored run result.
+
+    Applied at READ time, in this one place, wherever a result is served. The
+    stored run stays exactly as the engine produced it — an auditor can always
+    see what the machine said before anyone touched it — and the reviewer's
+    rulings are a layer on top:
+
+      accept -> the item's status is confirmed and stamped with who/when.
+      reject -> the item goes back to UNEXPLAINED, carrying the reviewer's
+                note, and the month's metrics are recomputed so the dashboard
+                never counts a rejected explanation as settled.
+    """
+    if not result or not result.get("ok"):
+        return result
+    conn = storage.connect()
+    decisions = storage.ruling_decisions(conn)
+    if not decisions:
+        result["review"] = {"decided": 0, "accepted": 0, "rejected": 0}
+        return result
+    accepted = rejected = 0
+    for m in result.get("monthly_results", []):
+        touched = False
+        for it in m.get("reconciling_items", []):
+            if not it.get("status"):
+                continue                      # engine item; nothing to arbitrate
+            key = str(it.get("amount", "")).replace(",", "")
+            d = decisions.get(key)
+            if not d:
+                continue
+            it["review"] = {"decision": d["decision"], "by": d["decided_by"],
+                            "at": d["at"], "note": d["note"]}
+            if d["decision"] == "reject":
+                rejected += 1
+                it["status"] = "UNEXPLAINED"
+                it["action"] = (f"Rejected by {d['decided_by']}: "
+                                f"{d['note'] or 'no reason recorded'} — "
+                                f"needs a new explanation.")
+                touched = True
+            else:
+                accepted += 1
+        if touched:
+            recompute_month_metrics(m)
+        # keep the mirrored list in step with the arbitrated one
+        m["variance_items"] = [
+            {"group": r.get("category", "other"), "description": r["description"],
+             "amount": r["amount"], "root_cause": r["root_cause"],
+             "action_required": r["action"]}
+            for r in m.get("reconciling_items", [])]
+    result["review"] = {"decided": accepted + rejected,
+                        "accepted": accepted, "rejected": rejected}
+    return result
 
 
 def _materiality(period_activity: Decimal, run_avg_activity: Decimal) -> Decimal:

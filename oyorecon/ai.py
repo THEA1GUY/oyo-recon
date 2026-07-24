@@ -39,8 +39,24 @@ def is_reasoning_model(model: str) -> bool:
 def sampling_kwargs(model: str, temperature: float = 0) -> dict:
     """The sampling controls a model actually accepts. Reasoning models take no
     temperature; every other model gets the requested value. Pass the result as
-    **kwargs into chat.completions.create so the parameter simply isn't sent."""
-    return {} if is_reasoning_model(model) else {"temperature": temperature}
+    **kwargs into chat.completions.create so the parameter simply isn't sent.
+
+    reasoning_effort: on the measured engagement, 96% of output tokens were
+    reasoning — at output rates, most of the output bill was the model thinking
+    about steps that are mechanical (read the cluster map, follow the script).
+    'low' is the default for gpt-5-family models; a deployment that wants
+    deeper thought sets OPENAI_REASONING_EFFORT. Only sent to gpt-5* — the
+    o-series handles the parameter differently version to version, and an
+    unknown parameter is a 400 that kills the whole engagement turn.
+    """
+    if not is_reasoning_model(model):
+        return {"temperature": temperature}
+    m = (model or "").lower()
+    if m == "gpt-5" or m.startswith("gpt-5-"):
+        effort = os.getenv("OPENAI_REASONING_EFFORT", "low")
+        if effort in ("minimal", "low", "medium", "high"):
+            return {"reasoning_effort": effort}
+    return {}
 
 
 def ai_available() -> bool:

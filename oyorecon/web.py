@@ -324,6 +324,21 @@ def month_page(period: str) -> str:
     return (_STATIC / "index.html").read_text(encoding="utf-8")
 
 
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page() -> str:
+    """Settings is a client surface of the same SPA; served so a hard refresh
+    or a bookmarked /settings lands correctly instead of 404."""
+    return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/item/{period}/{amount:path}", response_class=HTMLResponse)
+def item_page(period: str, amount: str) -> str:
+    """One line's investigation, at its own URL so it can be linked and shared.
+    Same SPA — the browser reads the path and renders that item. `amount:path`
+    lets a negative/decimal amount pass without being split on the slash."""
+    return (_STATIC / "index.html").read_text(encoding="utf-8")
+
+
 @app.get("/static/{name}")
 def static_file(name: str):
     media = _STATIC_FILES.get(name)
@@ -355,6 +370,10 @@ def api_state() -> dict:
     if _reconcile_cache().exists():
         try:
             reconcile = json.loads(_reconcile_cache().read_text(encoding="utf-8"))
+            # Reviewer verdicts are applied HERE, at read time — the stored run
+            # keeps what the machine said; the screen shows what stands after
+            # a person ruled on it.
+            reconcile = service.apply_ruling_decisions(reconcile)
         except Exception:  # noqa: BLE001 — a stale cache must never break the page
             reconcile = None
 
@@ -475,20 +494,70 @@ def api_periods() -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
-@app.post("/api/reconcile")
-def api_reconcile(payload: dict = Body(default={})) -> dict:
-    period_from = str(payload.get("period_from", "")).strip() or None
-    period_to = str(payload.get("period_to", "")).strip() or None
+# ---- background reconciliation ----------------------------------------------
+# The run includes a 15-60 minute AI engagement. Run inside the request, it
+# died with whatever gave up first — browser, proxy, wifi — and the first real
+# engagement was killed exactly that way. So the request only STARTS the run;
+# the browser polls a ticket. One run at a time: one shared SQLite, one
+# operator, and two concurrent engagements would double-spend on the same books.
+import threading as _threading
+
+_BG_LOCK = _threading.Lock()
+_BG: dict = {"state": "idle", "error": None, "started_at": None,
+             "finished_at": None, "window": None}
+
+
+def _bg_reconcile(period_from, period_to):
+    import time
     try:
         out = service.run_reconcile(period_from=period_from, period_to=period_to)
-    except Exception as e:  # noqa: BLE001 — a bad input file must not 500 the app
-        return {"ok": False, "error": f"Reconcile failed: {type(e).__name__}: {e}"}
+    except Exception as e:  # noqa: BLE001 — the ticket reports it, never a 500
+        with _BG_LOCK:
+            _BG.update(state="failed", finished_at=time.time(),
+                       error=f"{type(e).__name__}: {e}")
+        return
     if out.get("ok"):
         _reconcile_cache().parent.mkdir(parents=True, exist_ok=True)
         _reconcile_cache().write_text(json.dumps(out, default=str),
                                       encoding="utf-8")
         backup.backup_async()
-    return out
+        with _BG_LOCK:
+            _BG.update(state="done", finished_at=time.time(), error=None)
+    else:
+        # A refusal is an outcome, not a crash — carried verbatim.
+        with _BG_LOCK:
+            _BG.update(state="refused", finished_at=time.time(),
+                       error=out.get("error") or "refused with no reason given")
+
+
+@app.post("/api/reconcile")
+def api_reconcile(payload: dict = Body(default={})) -> dict:
+    import time
+    period_from = str(payload.get("period_from", "")).strip() or None
+    period_to = str(payload.get("period_to", "")).strip() or None
+    with _BG_LOCK:
+        if _BG["state"] == "running":
+            return {"ok": False, "started": False,
+                    "error": "A reconciliation is already running — wait for "
+                             "it to finish before starting another."}
+        _BG.update(state="running", error=None, started_at=time.time(),
+                   finished_at=None,
+                   window={"from": period_from, "to": period_to})
+    t = _threading.Thread(target=_bg_reconcile, args=(period_from, period_to),
+                          daemon=True, name="reconcile-run")
+    t.start()
+    return {"ok": True, "started": True}
+
+
+@app.get("/api/reconcile/status")
+def api_reconcile_status() -> dict:
+    import time
+    with _BG_LOCK:
+        st = dict(_BG)
+    if st["started_at"]:
+        end = st["finished_at"] or time.time()
+        st["elapsed_seconds"] = round(end - st["started_at"])
+    return {"ok": True, **st}
 
 
 @app.post("/api/window-decision")
@@ -524,6 +593,30 @@ def api_variance() -> dict:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+@app.get("/api/config")
+def api_config() -> dict:
+    """The effective configuration for the settings screen. Read-only: the
+    values that change a signed statement (models, materiality, identity) live
+    in the server environment, not in a form the browser can quietly alter. The
+    password itself is never returned — only whether one is set."""
+    from .ai import sampling_kwargs
+    kw = sampling_kwargs(settings.ai.accountant_model)
+    return {
+        "client_name": settings.client_name,
+        "client_context": settings.client_context,
+        "client_country": settings.client_country,
+        "currency_symbol": settings.currency_symbol,
+        "currency_code": settings.currency_code,
+        "accountant_model": settings.ai.accountant_model,
+        "fast_model": settings.ai.fast_model,
+        "reasoning_effort": kw.get("reasoning_effort", "n/a (not a gpt-5 model)"),
+        "materiality_pct": str(settings.materiality_pct),
+        "materiality_floor_pct": str(settings.materiality_floor_pct),
+        "password_set": bool(os.getenv("OYORECON_PASSWORD")),
+        "session_hours": _SESSION_HOURS,
+    }
+
+
 @app.get("/api/runs")
 def api_runs() -> dict:
     """Past runs, newest first — the archive."""
@@ -535,7 +628,38 @@ def api_run(run_id: int) -> dict:
     out = service.get_run_result(run_id)
     if out is None:
         return {"ok": False, "error": f"Run #{run_id} has no stored result."}
-    return out
+    return service.apply_ruling_decisions(out)
+
+
+@app.post("/api/ruling")
+def api_ruling(payload: dict = Body(...)) -> dict:
+    """A reviewer's verdict on one of the investigator's rulings.
+
+    accept = the explanation stands, with a name and a timestamp on it.
+    reject = it goes back to UNEXPLAINED with the reviewer's note; rejecting
+    is a judgement about the books, so a note saying why is required.
+    """
+    from . import storage as _st
+    amount = str(payload.get("amount", "")).replace(",", "").strip()
+    period = str(payload.get("period", "")).strip()
+    decision = str(payload.get("decision", "")).strip().lower()
+    note = str(payload.get("note", "")).strip()
+    if not amount:
+        return {"ok": False, "error": "Which ruling? `amount` is required."}
+    if decision not in ("accept", "reject"):
+        return {"ok": False, "error": "decision must be 'accept' or 'reject'"}
+    if decision == "reject" and not note:
+        return {"ok": False,
+                "error": "Rejecting sends the item back to the worklist — "
+                         "say why, so the next reader knows what was wrong."}
+    _st.save_ruling_decision(_st.connect(), amount, period, decision, note=note)
+    return {"ok": True, "amount": amount, "decision": decision}
+
+
+@app.get("/api/rulings")
+def api_rulings() -> dict:
+    from . import storage as _st
+    return {"ok": True, "decisions": _st.ruling_decisions(_st.connect())}
 
 
 @app.get("/api/runs/{run_a}/compare/{run_b}")

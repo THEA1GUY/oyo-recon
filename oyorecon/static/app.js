@@ -481,7 +481,7 @@ function renderDash(r) {
 
     ${investigationHTML(r.investigation)}
 
-    ${actionPlanHTML(monthly)}
+    ${actionPlanHTML(monthly, r.review)}
 
     ${coverageHTML(monthly)}
 
@@ -877,30 +877,223 @@ function gotoConvo() {
   history.pushState({}, "", "/");
   renderRoute();
 }
+function gotoSettings() { history.pushState({}, "", "/settings"); renderRoute(); }
+function gotoItem(period, amount) {
+  history.pushState({}, "", `/item/${period}/${encodeURIComponent(amount)}`);
+  renderRoute();
+}
 window.addEventListener("popstate", renderRoute);
 
+/* Sidebar nav drives the same router. Report/Conversation/Settings map to the
+   three standing views; the run list and statement links push their own URLs. */
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".navitem[data-view]");
+  if (!b) return;
+  const v = b.dataset.view;
+  if (v === "convo") gotoConvo();
+  else if (v === "settings") gotoSettings();
+  else gotoReport();
+});
+
 /* One place decides what the URL means. Called on boot and on every nav.
-   Three surfaces: the conversation (/), the dashboard (/report), and a month
-   statement (/month/YYYY-MM). `data-route` on <body> drives the chrome. */
+   Surfaces: conversation (/), dashboard (/report), month statement
+   (/month/YYYY-MM), settings (/settings), and one item's investigation
+   (/item/YYYY-MM/<amount>). `data-route` on <body> drives the chrome. */
 function renderRoute() {
-  const m = location.pathname.match(/^\/month\/(\d{4}-\d{2})$/);
-  const convo = $("#convo"), dash = $("#dash"), stmt = $("#statement");
-  const nav = $("#reportNav");
-  const route = m ? "month" : location.pathname === "/report" ? "report" : "convo";
+  const path = location.pathname;
+  const mMonth = path.match(/^\/month\/(\d{4}-\d{2})$/);
+  const mItem = path.match(/^\/item\/(\d{4}-\d{2})\/(.+)$/);
+  const route = mMonth ? "month" : mItem ? "item"
+    : path === "/settings" ? "settings"
+    : path === "/report" ? "report" : "convo";
   document.body.dataset.route = route;
 
-  convo.hidden = route !== "convo";
-  dash.hidden = route !== "report";
+  const el = (id) => $("#" + id);
+  el("convo").hidden = route !== "convo";
+  el("dash").hidden = route !== "report";
+  el("statement").hidden = route !== "month";
+  el("settings").hidden = route !== "settings";
+  el("itemView").hidden = route !== "item";
+  const nav = $("#reportNav");
   if (nav) nav.hidden = route !== "report";
-  stmt.hidden = route !== "month";
-  if (route === "month") renderStatement(m[1]);
-  else stmt.innerHTML = "";
 
-  /* Chart.js freezes a canvas's pixel size at draw time. The dashboard is drawn
-     before the route is known — and the conversation runs full-bleed — so a
-     chart sized against the wrong container would spill past the page and give
-     the whole document a sideways scrollbar. Re-measure on entry. */
+  if (route === "month") renderStatement(mMonth[1]);
+  else if (route === "item") renderItemView(mItem[1], decodeURIComponent(mItem[2]));
+  else if (route === "settings") renderSettings();
+  else el("statement").innerHTML = "";
+
+  // reflect the active view in the sidebar nav
+  document.querySelectorAll(".navitem[data-view]").forEach((b) => {
+    const on = (b.dataset.view === "settings" && route === "settings")
+      || (b.dataset.view === "convo" && route === "convo")
+      || (b.dataset.view === "report" && (route === "report" || route === "month" || route === "item"));
+    b.classList.toggle("on", on);
+  });
+
+  /* Chart.js freezes a canvas's pixel size at draw time; re-measure on entry
+     so a chart drawn against the wrong container can't spill the page. */
   if (route === "report") CHARTS.forEach((c) => c.resize());
+}
+
+/* ===========================================================================
+   SETTINGS — the effective configuration, read from /api/config. Values set by
+   the environment (.env) are shown but marked read-only, because this is a
+   commercial product where a client's identity and cost knobs live in config,
+   not in a form a browser can quietly change. Theme is the one thing a person
+   genuinely owns here, so it is the one control that writes.
+   ======================================================================== */
+async function renderSettings() {
+  const el = $("#settings");
+  el.innerHTML = `<div class="settings"><p class="hint">Loading\u2026</p></div>`;
+  let cfg = {};
+  try { cfg = await (await fetch("/api/config")).json(); } catch (e) { /* offline */ }
+  const stored = (() => { try { return localStorage.getItem("luxeron_theme"); } catch (e) { return null; } })();
+  const row = (k, v, env) => `<div class="set-row"><span class="set-k">${esc(k)}</span>
+    <span class="set-v ${env ? "env" : ""}">${esc(v == null ? "\u2014" : v)}</span></div>`;
+  el.innerHTML = `
+  <div class="settings">
+    <h1 style="margin-bottom:18px">Settings</h1>
+
+    <div class="set-sec">
+      <h3>Appearance</h3>
+      <p class="hint">Follows your operating system until you choose here.</p>
+      <div class="set-row"><span class="set-k">Theme</span>
+        <span class="themeseg" id="themeSeg">
+          <button data-theme-set="light" class="${stored === "light" ? "on" : ""}">Light</button>
+          <button data-theme-set="dark" class="${stored === "dark" ? "on" : ""}">Dark</button>
+          <button data-theme-set="system" class="${!stored ? "on" : ""}">System</button>
+        </span></div>
+    </div>
+
+    <div class="set-sec">
+      <h3>Organisation</h3>
+      <p class="hint">Who this deployment serves. Set in the server environment.</p>
+      ${row("Client name", cfg.client_name || "(not set)", true)}
+      ${row("Context", cfg.client_context || "(not set)", true)}
+      ${row("Country", cfg.client_country || "(not set)", true)}
+      ${row("Currency", (cfg.currency_symbol || "") + " " + (cfg.currency_code || ""), true)}
+      <div class="set-env-note">Change with ORG_NAME / ORG_CONTEXT / ORG_COUNTRY / ORG_CURRENCY_* in the server .env.</div>
+    </div>
+
+    <div class="set-sec">
+      <h3>Reconciliation engine</h3>
+      <p class="hint">The cost and judgement knobs. Read-only here \u2014 they change
+        the figures on a signed statement, so they live in config, not a form.</p>
+      ${row("Investigator model", cfg.accountant_model, true)}
+      ${row("Fast model", cfg.fast_model, true)}
+      ${row("Reasoning effort", cfg.reasoning_effort, true)}
+      ${row("Materiality rate", (cfg.materiality_pct == null ? "\u2014" : cfg.materiality_pct) + "% of activity", true)}
+      ${row("Materiality floor", (cfg.materiality_floor_pct == null ? "\u2014" : cfg.materiality_floor_pct) + "% of run average", true)}
+      <div class="set-env-note">Set via OPENAI_ACCOUNTANT_MODEL / OPENAI_REASONING_EFFORT / MATERIALITY_PCT.</div>
+    </div>
+
+    <div class="set-sec">
+      <h3>Security</h3>
+      ${row("Password gate", cfg.password_set ? "enabled" : "OPEN \u2014 no password set", true)}
+      ${row("Session length", (cfg.session_hours == null ? "\u2014" : cfg.session_hours) + " hours", true)}
+      ${!cfg.password_set ? `<div class="set-env-note" style="color:var(--red)">
+        Set OYORECON_PASSWORD before exposing this beyond localhost.</div>` : ""}
+    </div>
+  </div>`;
+
+  const seg = el.querySelector("#themeSeg");
+  if (seg) seg.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-theme-set]");
+    if (!b || typeof LUXTHEME === "undefined") return;
+    const choice = b.dataset.themeSet;
+    try {
+      if (choice === "system") localStorage.removeItem("luxeron_theme");
+      else localStorage.setItem("luxeron_theme", choice);
+    } catch (err) { /* private mode */ }
+    LUXTHEME.init();
+    renderSettings();
+  });
+}
+
+/* ===========================================================================
+   ITEM INVESTIGATION \u2014 the "explain this" dive. One line, its context, and a
+   focused AI call that may reach into the records to explain just this item.
+   A whole engagement is 80 turns; a single item is a question, and the
+   accountant already answers questions (/api/ask) with the same grounded
+   tools. Here we point that machinery at ONE line.
+   ======================================================================== */
+function findItem(period, amount) {
+  const m = findMonth(period);
+  if (!m) return null;
+  const key = String(amount).replace(/,/g, "");
+  return (m.reconciling_items || []).find(
+    (i) => String(i.amount).replace(/,/g, "") === key) || null;
+}
+
+function renderItemView(period, amount) {
+  const el = $("#itemView");
+  const it = findItem(period, amount);
+  if (!it) {
+    el.innerHTML = `<div class="itemview"><button class="btn ghost sm" onclick="gotoReport()">\u2190 Back</button>
+      <p class="verdict" data-status="NONE">That item isn't in the current run.</p></div>`;
+    return;
+  }
+  const ruled = it.status === "EXPLAINED";
+  el.innerHTML = `
+  <div class="itemview">
+    <button class="btn ghost sm no-print" onclick="history.back()">\u2190 Back</button>
+    <div class="iv-head">
+      <div class="iv-eyebrow">${esc(monthName(period))} \u00b7 investigating one line</div>
+      <div class="iv-amt amt ${Number(it.amount) < 0 ? "neg" : "pos"}">${naira(it.amount)}</div>
+      <div class="iv-desc">${esc(it.description || "(no narration)")}</div>
+      <span class="tag ${ruled ? "ok" : "warn"}">${ruled ? "explained" : "unexplained"}</span>
+    </div>
+
+    <div class="iv-grid">
+      <div class="iv-card">
+        <h3>What the system already knows</h3>
+        <div class="set-row"><span class="set-k">Root cause</span>
+          <span class="set-v" style="font-family:inherit;text-align:right;max-width:60%">${esc(it.root_cause || "\u2014")}</span></div>
+        <div class="set-row"><span class="set-k">Evidence</span>
+          <span class="set-v" style="font-family:inherit;text-align:right;max-width:60%">${esc(it.evidence || "\u2014")}</span></div>
+        <div class="set-row"><span class="set-k">Suggested action</span>
+          <span class="set-v" style="font-family:inherit;text-align:right;max-width:60%">${esc(it.action || "\u2014")}</span></div>
+        ${it.review ? `<div class="set-row"><span class="set-k">Reviewer</span>
+          <span class="set-v" style="font-family:inherit">${esc(it.review.decision)} \u00b7 ${esc(it.review.by)}</span></div>` : ""}
+      </div>
+
+      <div class="iv-card">
+        <h3>Explain this line</h3>
+        <p class="hint">Ask the accountant to investigate just this item \u2014 it can
+          read the narrations, search the other side and research the
+          counterparty, then explain in plain words. It cannot invent a figure.</p>
+        <button class="btn" id="ivExplain" type="button">Explain this line</button>
+        <div id="ivAnswer" class="iv-answer" hidden></div>
+      </div>
+    </div>
+  </div>`;
+
+  const btn = el.querySelector("#ivExplain");
+  if (btn) btn.addEventListener("click", async (e) => {
+    const b = e.currentTarget;
+    const ans = el.querySelector("#ivAnswer");
+    busy(b, true, "Investigating\u2026");
+    ans.hidden = false;
+    ans.innerHTML = `<p class="hint">The accountant is working the tools \u2014 this can take up to a minute.</p>`;
+    const question = `Explain this single reconciling item from ${monthName(period)}: `
+      + `amount ${it.amount}, narration "${it.description || ""}". `
+      + `What is it, is it a problem, and what should a person do about it? `
+      + `Investigate with your tools; if you cannot establish it, say so plainly.`;
+    try {
+      const out = await (await fetch("/api/ask", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
+      })).json();
+      busy(b, false);
+      if (!out.ok) { ans.innerHTML = `<p class="verdict" data-status="BROKEN">${esc(out.error || "No answer.")}</p>`; return; }
+      ans.innerHTML = `<div class="iv-summary">${esc(out.summary || out.answer || "(no answer)")}</div>`
+        + ((out.unverified && out.unverified.length)
+          ? `<p class="notice bad" style="margin-top:12px"><b>Contains figures no tool produced \u2014 unverified:</b> ${esc(out.unverified.join(", "))}</p>` : "");
+    } catch (err) {
+      busy(b, false);
+      ans.innerHTML = `<p class="verdict" data-status="BROKEN">Could not reach the server.</p>`;
+    }
+  });
 }
 
 function findMonth(period) {
@@ -1287,36 +1480,100 @@ function investigationHTML(inv) {
    investigation. Ordered by amount, because that is the order the work is worth
    doing in. An item the investigator could not settle stays on the list saying
    so, rather than dropping off and looking finished. */
-function actionPlanHTML(monthly) {
+function actionPlanHTML(monthly, review) {
+  // Derived from reconciling_items — the list the server arbitrates — NOT from
+  // the stored action_plan copy, which a reviewer's rejection would not touch.
+  // Every status-bearing item is a ruling awaiting or carrying a verdict.
   const all = [];
   for (const m of monthly)
-    for (const a of (m.action_plan || []))
-      all.push({ ...a, period: m.period });
+    for (const it of (m.reconciling_items || []))
+      if (it.status) all.push({ ...it, period: m.period });
   if (!all.length) return "";
   all.sort((x, y) => Math.abs(Number(y.amount)) - Math.abs(Number(x.amount)));
-  const open = all.filter((a) => a.status === "UNEXPLAINED").length;
+  const open = all.filter((a2) => a2.status === "UNEXPLAINED").length;
+  const undecided = all.filter((a2) => !a2.review).length;
+  const rv = review || {};
+
+  const decideCell = (it) => {
+    if (it.review) {
+      const rej = it.review.decision === "reject";
+      return `<span class="tag ${rej ? "bad" : "ok"}"
+        title="${esc(it.review.by)} · ${esc(it.review.at || "")}${
+          it.review.note ? " — " + esc(it.review.note) : ""}">
+        ${rej ? "rejected" : "accepted"}</span>`;
+    }
+    return `<span class="decide">
+      <button class="btn sm ok-btn" data-rule="accept"
+        data-amount="${esc(it.amount)}" data-period="${esc(it.period)}"
+        title="The explanation stands — put your name on it">Accept</button>
+      <button class="btn ghost sm" data-rule="reject"
+        data-amount="${esc(it.amount)}" data-period="${esc(it.period)}"
+        title="Wrong or not established — back to the worklist, with your reason">Reject</button>
+    </span>`;
+  };
+
   return `
-  <div class="tcard">
-    <h3>What to do</h3>
-    <p class="hint">One line per item the investigation reached${
-      open ? `, including <b>${open}</b> it could not settle — those say what
-              evidence would close them.` : "."}</p>
+  <div class="tcard" id="reviewCard">
+    <h3>Review the rulings</h3>
+    <p class="hint">The investigator proposes; <b>you</b> dispose — nothing is
+      settled until a person rules on it. <b>${undecided}</b> awaiting your
+      verdict${rv.decided ? ` · ${rv.accepted} accepted · ${rv.rejected} rejected` : ""}${
+      open ? ` · ${open} the investigator itself could not settle` : ""}.</p>
     <table class="items plan">
       <thead><tr><th>Month</th><th class="amt">Amount</th><th>Item</th>
-        <th>Action</th><th>State</th></tr></thead>
-      <tbody>${all.slice(0, 60).map((a) => `
-        <tr class="${a.status === "UNEXPLAINED" ? "warn" : ""}">
-          <td>${esc(monthName(a.period))}</td>
-          <td class="amt">${naira(a.amount)}</td>
-          <td class="desc">${esc(a.item || "")}</td>
-          <td class="do">${esc(a.action || "")}</td>
-          <td><span class="tag ${a.status === "UNEXPLAINED" ? "warn" : "ok"}">${
-            esc(a.status === "UNEXPLAINED" ? "unexplained" : "explained")}</span></td>
+        <th>What it is</th><th>Action</th><th>State</th><th>Your verdict</th></tr></thead>
+      <tbody>${all.slice(0, 80).map((it) => `
+        <tr class="${it.status === "UNEXPLAINED" ? "warn" : ""}">
+          <td>${esc(monthName(it.period))}</td>
+          <td class="amt">${naira(it.amount)}</td>
+          <td class="desc">
+            <button class="linkbtn" data-item-amount="${esc(it.amount)}"
+              data-item-period="${esc(it.period)}"
+              title="Open this line and ask the accountant to explain it">${
+              esc(it.description || "(no narration)")}</button></td>
+          <td class="why">${esc(it.root_cause || "")}${
+            it.evidence ? `<div class="ev">${esc(it.evidence)}</div>` : ""}</td>
+          <td class="do">${esc(it.action || "")}</td>
+          <td><span class="tag ${it.status === "UNEXPLAINED" ? "warn" : "ok"}">${
+            esc(it.status === "UNEXPLAINED" ? "unexplained" : "explained")}</span></td>
+          <td>${decideCell(it)}</td>
         </tr>`).join("")}</tbody>
     </table>
-    ${all.length > 60 ? `<p class="hint">…and ${all.length - 60} more.</p>` : ""}
+    ${all.length > 80 ? `<p class="hint">…and ${all.length - 80} more (biggest first).</p>` : ""}
   </div>`;
 }
+
+/* Click a line's narration anywhere -> open its investigation view. */
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-item-amount]");
+  if (!b) return;
+  gotoItem(b.dataset.itemPeriod, b.dataset.itemAmount);
+});
+
+/* One handler for every Accept/Reject. Reject requires a reason: sending an
+   item back to the worklist is a judgement about the books, and the next
+   reader needs to know what was wrong with the explanation. */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-rule]");
+  if (!b) return;
+  const decision = b.dataset.rule;
+  let note = "";
+  if (decision === "reject") {
+    note = (prompt("Why is this ruling wrong? (required — it goes on the record)") || "").trim();
+    if (!note) return;
+  }
+  b.disabled = true;
+  try {
+    const out = await (await fetch("/api/ruling", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: b.dataset.amount, period: b.dataset.period,
+                             decision, note }),
+    })).json();
+    if (!out.ok) { toast(out.error || "Could not record the verdict.", "bad"); b.disabled = false; return; }
+    toast(decision === "accept" ? "Accepted — your name is on it." : "Rejected — back to the worklist.");
+    if (typeof refresh === "function") refresh(false);
+  } catch { toast("Could not reach the server.", "bad"); b.disabled = false; }
+})
 
 /* #12 — the table an auditor looks for first: how much of the data did the
    system actually account for? Every figure is a real count already carried on

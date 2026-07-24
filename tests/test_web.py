@@ -78,27 +78,78 @@ def test_state_serves_cached_reconcile_after_restart(monkeypatch, tmp_path):
 
 # ---- the workflow gate ----------------------------------------------------------
 
+def _wait_bg(client, tries=100):
+    """Poll the ticket until the background run settles."""
+    import time
+    for _ in range(tries):
+        st = client.get("/api/reconcile/status").json()
+        if st["state"] != "running":
+            return st
+        time.sleep(0.05)
+    raise AssertionError("background reconcile never settled")
+
+
+def _reset_bg():
+    from oyorecon import web as w
+    with w._BG_LOCK:
+        w._BG.update(state="idle", error=None, started_at=None,
+                     finished_at=None, window=None)
+
+
 def test_reconcile_refusal_passes_through_and_is_not_cached(monkeypatch, tmp_path):
+    # The run is a background job now: POST starts it, the ticket carries the
+    # refusal. A refusal must surface on the ticket and never be cached as a
+    # result — a refused run that looks like a completed one is the exact
+    # failure the refusal exists to prevent.
     _tmp_output(monkeypatch, tmp_path)
+    _reset_bg()
     monkeypatch.setattr(service, "run_reconcile",
                         lambda **kw: {"ok": False, "error": "No approved plan."})
-    out = _client().post("/api/reconcile").json()
-    assert out["ok"] is False and "No approved plan" in out["error"]
+    c = _client()
+    start = c.post("/api/reconcile").json()
+    assert start["ok"] is True and start["started"] is True
+    st = _wait_bg(c)
+    assert st["state"] == "refused" and "No approved plan" in st["error"]
     assert not (tmp_path / "_last_reconcile.json").exists()
 
 
 def test_reconcile_success_is_returned_and_cached(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
+    _reset_bg()
     fake = {"ok": True, "run_id": 9, "matches": 61, "exceptions": 12,
             "salary_lines": [], "salary_months": [], "exceptions_by_kind": {},
             "tieout": {"closing_difference": "30590523.20", "consistent": True,
                        "months_to_review": 12, "months": []},
             "top": [], "report_path": "x.xlsx", "partition_holds": True}
     monkeypatch.setattr(service, "run_reconcile", lambda **kw: fake)
-    out = _client().post("/api/reconcile").json()
-    assert out["ok"] is True and out["run_id"] == 9
+    c = _client()
+    start = c.post("/api/reconcile").json()
+    assert start["ok"] is True and start["started"] is True
+    st = _wait_bg(c)
+    assert st["state"] == "done" and st["error"] is None
     cached = json.loads((tmp_path / "_last_reconcile.json").read_text())
     assert cached["tieout"]["closing_difference"] == "30590523.20"
+
+
+def test_reconcile_rejects_a_second_concurrent_run(monkeypatch, tmp_path):
+    # One shared SQLite, one operator: two engagements at once would
+    # double-spend on the same books, so the second POST is refused.
+    import threading
+    _tmp_output(monkeypatch, tmp_path)
+    _reset_bg()
+    release = threading.Event()
+
+    def slow_run(**kw):
+        release.wait(timeout=5)
+        return {"ok": False, "error": "stopped by test"}
+
+    monkeypatch.setattr(service, "run_reconcile", slow_run)
+    c = _client()
+    assert c.post("/api/reconcile").json()["started"] is True
+    second = c.post("/api/reconcile").json()
+    assert second["ok"] is False and "already running" in second["error"]
+    release.set()
+    _wait_bg(c)
 
 
 def test_plan_text_is_persisted_for_the_screen(monkeypatch, tmp_path):
@@ -292,3 +343,41 @@ def test_ask_flags_unproven_figures(monkeypatch):
 def test_ask_with_empty_question_is_rejected():
     out = _client().post("/api/ask", json={"question": "  "}).json()
     assert out["ok"] is False
+
+
+def test_config_reports_effective_settings(monkeypatch):
+    # No password -> the loopback testclient passes the gate, as in every other
+    # test here. The point is the SHAPE: the config is reported, and the
+    # password itself is never in it (only whether one is set).
+    monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
+    out = _client().get("/api/config").json()
+    # env-agnostic: assert the SHAPE, not the ambient password state. The
+    # password value must never appear — only the boolean password_set.
+    assert isinstance(out.get("password_set"), bool)
+    assert not any("password" in k.lower() and k != "password_set" for k in out)
+    assert "accountant_model" in out and "materiality_pct" in out
+    assert "session_hours" in out
+
+
+def test_ruling_accept_and_reject_contract(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    c = _client()
+    # reject requires a reason
+    r = c.post("/api/ruling", json={"amount": "-100.00", "period": "2025-03",
+                                    "decision": "reject"}).json()
+    assert r["ok"] is False and "why" in r["error"].lower()
+    # accept needs no note
+    r = c.post("/api/ruling", json={"amount": "-100.00", "period": "2025-03",
+                                    "decision": "accept"}).json()
+    assert r["ok"] is True and r["decision"] == "accept"
+    # bad decision refused
+    r = c.post("/api/ruling", json={"amount": "-100.00", "decision": "maybe"}).json()
+    assert r["ok"] is False
+
+
+def test_spa_client_routes_serve_the_shell():
+    c = _client()
+    for path in ("/settings", "/item/2025-01/-12064915.44"):
+        resp = c.get(path)
+        assert resp.status_code == 200
+        assert "<div class=\"app\">" in resp.text

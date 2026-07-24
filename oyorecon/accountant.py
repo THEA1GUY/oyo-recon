@@ -30,6 +30,10 @@ from .config import settings
 # and with explain_group a detector class costs one turn, not one per item.
 MAX_TURNS = 80
 _TOOL_OUTPUT_CAP = 6000          # chars per tool result fed back to the model
+# Tools never stubbed on repeat: they carry state (a ruling recorded, a
+# question asked, a plan proposed) rather than just returning a reading.
+_NO_STUB = frozenset({"explain_item", "explain_group", "record_finding",
+                      "ask_human", "propose_plan", "finish"})
 
 _SYSTEM = """You are a SENIOR FORENSIC ACCOUNTANT engaged to perform a bank \
 reconciliation. The records may include a bank statement, cashbook, and \
@@ -37,7 +41,7 @@ supporting schedules (Excel or PDF). Sheets are messy and layouts change — \
 judge by evidence, not by assumption.
 
 Work exactly like a careful accountant:
-1. Survey the records (list_files, ingest_summary). Note corrupt/unreadable files.
+1. Survey the records (survey — one call covers files, parsed records and schedules). Note corrupt/unreadable files.
 2. Propose your engagement plan (propose_plan) and take the human's response \
 on board BEFORE deep investigation — if they redirect you, follow them.
 3. PROVE the readings before trusting them (verify_parsing). A reading whose \
@@ -90,22 +94,25 @@ name the human as the source and treat it as unverified.
 have not proven.
 - Plain language — the reader is not an accountant. Write clearly and use full dates.
 - Be economical: you have a limited number of turns; do not re-call a tool \
-whose answer you already have."""
+whose answer you already have. You may request SEVERAL tool calls in ONE turn — \
+batch independent lookups (e.g. variance + residual_groups + batch_tieout) \
+rather than spending a turn on each. Every turn re-sends the whole history, so \
+fewer, fuller turns cost less."""
 
 _TOOLS = [
     {"type": "function", "function": {
-        "name": "list_files",
-        "description": "List every file in the data folder with its size; "
-                       "zero-byte files are corrupt and unreadable.",
-        "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {
-        "name": "ingest_summary",
-        "description": "Parse all records with the deterministic readers and "
-                       "summarize: statement lines + stated balances, cashbook "
-                       "entries/opening, every supporting schedule table found "
-                       "(file, sheet, shape, entries count, exact total), and "
-                       "any files that could not be read.",
-        "parameters": {"type": "object", "properties": {}}}},
+        "name": "survey",
+        "description": "One pass over the data folder: every file with its "
+                       "size (zero-byte = corrupt), the parsed statement lines "
+                       "and stated balances, cashbook entries and opening, and "
+                       "every supporting schedule table found (file, sheet, "
+                       "entries, exact total) with any unreadable files named. "
+                       "This replaces three separate survey calls — call it "
+                       "once at the start; the answer does not change unless "
+                       "the files do.",
+        "parameters": {"type": "object", "properties": {
+            "period": {"type": "string",
+                       "description": "YYYY-MM to filter schedules (optional)"}}}}},
     {"type": "function", "function": {
         "name": "verify_parsing",
         "description": "Run the hard proofs on the parsed records: (a) bank "
@@ -235,16 +242,6 @@ _TOOLS = [
                               "description": "narrow the search if the name is "
                               "ambiguous (optional)"}},
             "required": ["term"]}}},
-    {"type": "function", "function": {
-        "name": "supporting_schedules",
-        "description": "The payroll and vendor schedules behind the cashbook's "
-                       "summary lines. The cashbook may record a whole month's "
-                       "payroll as ONE line while the bank shows every transfer "
-                       "separately — these files hold that missing detail. Use "
-                       "them whenever bank and cashbook appear to disagree in "
-                       "volume rather than in value.",
-        "parameters": {"type": "object", "properties": {
-            "period": {"type": "string", "description": "YYYY-MM (optional)"}}}}},
     {"type": "function", "function": {
         "name": "ask_human",
         "description": "Ask the human ONE clear question when the records "
@@ -424,11 +421,17 @@ class _Office:
         self.explanations: dict = {}       # amount -> per-item conclusion
         self._residual_idx = None
         self.called: set[str] = set()      # tools actually invoked this session
+        self._seen_calls: set[str] = set() # name+args seen, for repeat stubs
 
     # ---- plumbing ----------------------------------------------------------
     def _j(self, obj) -> str:
-        """Serialize a tool result, registering every number it contains."""
-        s = json.dumps(obj, default=str)
+        """Serialize a tool result, registering every number it contains.
+
+        Compact separators drop the spaces JSON adds after ',' and ':'. On a
+        40-item worklist repeating the same keys per row that is ~10-15% off
+        the tool output, and every tool output is re-sent on every later turn.
+        """
+        s = json.dumps(obj, default=str, separators=(",", ":"))
         for num in _NUM_RE.findall(s):
             self._emitted.add(num.replace(",", ""))
         return s[:_TOOL_OUTPUT_CAP]
@@ -455,6 +458,23 @@ class _Office:
         if fn is None:
             return self._j({"error": f"unknown tool '{name}'"})
         self.called.add(name)          # the evidence gate checks this set
+
+        # Repeat-call stub. The office is deterministic, so the SAME tool with
+        # the SAME arguments returns the same big payload — and the model, told
+        # not to re-call, sometimes does anyway and re-pays for a wall of text
+        # it already has. A repeat gets a one-line pointer instead of the
+        # payload. Rulings and reaching the human are never stubbed: they carry
+        # state and must run every time. The number-registering side effect
+        # already happened on the first call, so grounding is unaffected.
+        sig = f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
+        if name not in _NO_STUB and sig in self._seen_calls:
+            return self._j({"repeat": True,
+                            "note": f"You already called {name} with these "
+                                    f"arguments this session — the answer has "
+                                    f"not changed. Use your earlier result "
+                                    f"instead of re-reading it."})
+        self._seen_calls.add(sig)
+
         try:
             out = fn(**args)
         except TypeError as e:
@@ -468,6 +488,14 @@ class _Office:
         return self._j(out)
 
     # ---- tools -------------------------------------------------------------
+    def t_survey(self, period: Optional[str] = None):
+        """The three old survey views in one turn. Each turn re-sends the whole
+        history, so two extra opening calls cost real money every engagement."""
+        import json as _json
+        return {"files": _json.loads(self._j(self.t_list_files())),
+                "records": _json.loads(self._j(self.t_ingest_summary())),
+                "schedules": _json.loads(self._j(self.t_supporting_schedules(period)))}
+
     def t_list_files(self):
         out = []
         for p in sorted(settings.data_dir.glob("*")):
@@ -895,11 +923,11 @@ class _Office:
     # below turns evidence from an asserted string into a checked one: naming a
     # tool that never ran is rejected at the door, and the rejection is what
     # forces the model to actually go and call it.
-    _EVIDENCE_TOOLS = ("search_bank", "search_cashbook", "research_term",
+    _EVIDENCE_TOOLS = ("survey", "search_bank", "search_cashbook", "research_term",
                        "variance", "residual_groups", "offsetting_candidates",
                        "batch_tieout", "anomalies", "verify_parsing",
                        "preview_sheet", "supporting_schedules",
-                       "reconciliation_statement", "ingest_summary")
+                       "reconciliation_statement", "ingest_summary")  # old names kept: cited evidence from them stays valid
 
     def _evidence_gate(self, evidence: str):
         """None when the evidence passes; a rejection dict when it does not."""
