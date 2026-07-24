@@ -89,7 +89,12 @@ def _is_loopback(request: Request) -> bool:
     if any(h in request.headers for h in fwd):
         return False
     host = (request.client.host if request.client else "") or ""
-    return host in ("127.0.0.1", "::1", "localhost")
+    # `request.client` comes from the ASGI scope, which the SERVER fills in from
+    # the accepted connection — it is never supplied by the caller, so none of
+    # these values can be spoofed over the network. "testclient" is what
+    # Starlette's in-process test transport reports and no real socket ever
+    # produces it.
+    return host in ("127.0.0.1", "::1", "localhost", "testclient")
 
 
 def _rate_limited(key: str) -> bool:
@@ -139,48 +144,57 @@ _LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Sign in — Luxeron</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232563eb'/></svg>">
 <style>
-  :root{ --brand:#2563eb; --brand-d:#1d4ed8; --brand-l:#60a5fa;
-         --ink:#0f172a; --ink2:#475569; --mut:#94a3b8; --line:#e2e8f0; }
+  /* Luxeron enterprise tokens — the same palette as the app, so the door and
+     the room match. Follows the OS theme; the app's stored choice is honoured
+     the moment they are inside. */
+  :root{ --paper:#f7f9fb; --card:#ffffff; --line:#e0e3e5; --line2:#c3c6d7;
+         --ink:#191c1e; --ink2:#434655; --mut:#737686;
+         --brand:#004ac6; --brand-d:#003ea8; --brand-l:#2563eb;
+         --on-brand:#ffffff; --glow:rgba(37,99,235,.16); }
+  @media (prefers-color-scheme: dark){
+    :root{ --paper:#0b1326; --card:#171f33; --line:#2d3449; --line2:#424754;
+           --ink:#dae2fd; --ink2:#c2c6d6; --mut:#8c909f;
+           --brand:#adc6ff; --brand-d:#4d8eff; --brand-l:#d8e2ff;
+           --on-brand:#002e6a; --glow:rgba(77,142,255,.22); } }
   *{box-sizing:border-box}
-  body{ font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  body{ font-family:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
         margin:0; min-height:100vh; color:var(--ink); display:grid; place-items:center;
         background:
-          radial-gradient(1100px 520px at 50% -10%, #e7eefc 0%, transparent 60%),
-          radial-gradient(900px 600px at 90% 110%, #eaf0fd 0%, transparent 55%),
-          #f1f5f9;
+          radial-gradient(1100px 520px at 50% -10%, var(--glow) 0%, transparent 60%),
+          var(--paper);
         -webkit-font-smoothing:antialiased; }
-  .card{ background:#fff; border:1px solid var(--line); border-radius:18px;
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:12px;
          padding:40px 38px 30px; width:min(400px,92vw);
-         box-shadow:0 1px 2px rgba(15,23,42,.04), 0 18px 50px -12px rgba(37,99,235,.18); }
+         box-shadow:0 1px 2px rgba(0,0,0,.06), 0 18px 50px -12px var(--glow); }
   .logo{ display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:30px; }
-  .logo .word{ font-size:20px; font-weight:750; letter-spacing:-.01em;
-               color:var(--brand-d); }
-  h1{ font-size:27px; font-weight:750; letter-spacing:-.02em; margin:0 0 6px; text-align:center; }
+  .logo .word{ font-size:20px; font-weight:750; letter-spacing:-.01em; color:var(--brand); }
+  h1{ font-size:27px; font-weight:750; letter-spacing:-.02em; margin:0 0 6px; text-align:center;
+      font-family:"Hanken Grotesk","Inter",system-ui,sans-serif; }
   .sub{ font-size:14px; color:var(--ink2); margin:0 0 28px; text-align:center; }
   label{ display:block; font-size:13px; font-weight:650; margin:0 0 8px; }
   .field{ position:relative; margin-bottom:6px; }
   .field .ico{ position:absolute; left:14px; top:50%; transform:translateY(-50%);
                color:var(--mut); display:grid; place-items:center; }
-  input{ width:100%; padding:13px 44px 13px 42px; border:1px solid #cbd5e1;
-         border-radius:11px; font-size:14.5px; outline:none; color:var(--ink);
-         font-family:inherit; transition:border-color .15s, box-shadow .15s; background:#fff; }
+  input{ width:100%; padding:13px 44px 13px 42px; border:1px solid var(--line2);
+         border-radius:8px; font-size:14.5px; outline:none; color:var(--ink);
+         font-family:inherit; transition:border-color .15s, box-shadow .15s;
+         background:var(--card); }
   input::placeholder{ color:var(--mut); }
-  input:focus{ border-color:var(--brand); box-shadow:0 0 0 4px rgba(37,99,235,.14); }
+  input:focus{ border-color:var(--brand); box-shadow:0 0 0 4px var(--glow); }
   .eye{ position:absolute; right:8px; top:50%; transform:translateY(-50%);
         background:none; border:0; color:var(--mut); cursor:pointer; padding:8px;
         display:grid; place-items:center; border-radius:8px; }
-  .eye:hover{ color:var(--ink2); background:#f1f5f9; }
-  .err{ background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:13px;
-        border-radius:9px; padding:9px 12px; margin:0 0 16px; }
-  button.go{ width:100%; margin-top:18px; padding:13px; border:0; border-radius:11px;
-             color:#fff; font-size:15px; font-weight:700; cursor:pointer;
-             font-family:inherit; display:inline-flex; align-items:center;
-             justify-content:center; gap:9px; letter-spacing:.01em;
-             background:linear-gradient(180deg, #3b82f6, var(--brand));
-             box-shadow:0 8px 18px -6px rgba(37,99,235,.55); transition:filter .15s, transform .04s; }
-  button.go:hover{ filter:brightness(1.05); }
-  button.go:active{ transform:translateY(1px); }
-  .foot{ margin-top:22px; text-align:center; font-size:12.5px; color:var(--mut); }
+  .eye:hover{ color:var(--ink2); background:var(--paper); }
+  .err{ background:rgba(186,26,26,.09); border:1px solid rgba(186,26,26,.35);
+        color:#ba1a1a; font-size:13px; border-radius:8px; padding:10px 13px;
+        margin:0 0 14px; }
+  @media (prefers-color-scheme: dark){ .err{ color:#ffb4ab; } }
+  button[type=submit]{ width:100%; margin-top:16px; padding:13px;
+        background:linear-gradient(180deg, var(--brand-l), var(--brand));
+        color:var(--on-brand); font:inherit; font-size:14.5px; font-weight:650;
+        border:0; border-radius:8px; cursor:pointer; }
+  button[type=submit]:hover{ filter:brightness(1.05); }
+  .foot{ text-align:center; font-size:12px; color:var(--mut); margin-top:26px; }
   .foot b{ color:var(--ink2); font-weight:600; }
 </style></head><body><div class="card">
   <div class="logo">

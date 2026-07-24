@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Luxeron — Reconciliation</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232563eb'/><text x='50' y='70' font-size='54' text-anchor='middle' fill='white' font-family='Georgia'>₦</text></svg>">
-<link rel="stylesheet" href="/static/app.css?v=5">
+<link rel="stylesheet" href="/static/app.css?v=3?v=5">
 <link rel="stylesheet" href="/static/chat.css?v=3">
 </head>
 <body data-route="convo">
@@ -43,81 +43,27 @@
       </button>
     </div>
 
-    <div class="side-sec">
-      <h2>Run versions</h2>
+    <details class="side-sec" open>
+      <summary class="side-h">History</summary>
       <div class="runlist" id="runList"></div>
-    </div>
-
-    <!-- The workflow the agent now drives. Kept, in full, as the manual
-         override — every control and id below is unchanged. -->
-    <details class="manual" id="manualPanel">
-      <summary>Manual controls</summary>
-      <p class="manual-note">The conversation runs these four steps for you.
-         Open this only to drive them by hand or fix a file's role.</p>
-    <nav class="steps">
-      <div class="step" id="step-files">
-        <div class="step-head"><span class="step-dot" data-dot>1</span>
-          <span class="step-title">Add your files</span>
-          <span class="status" data-chip></span></div>
-        <div class="step-body">
-          <label class="dropzone" id="dropzone" for="fileInput">
-            <svg class="dz-ico" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 16V4m0 0L8 8m4-4 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M4 14v3.5A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            <div class="dz-title">Drop files here</div>
-            <div class="dz-sub">or <b>browse</b> · PDF statement, cashbook, payroll</div>
-          </label>
-          <input type="file" id="fileInput" multiple hidden>
-          <div class="filelist" id="fileList"><div class="skeleton sk-line"></div></div>
-        </div>
-      </div>
-
-      <div class="step" id="step-plan">
-        <div class="step-head"><span class="step-dot" data-dot>2</span>
-          <span class="step-title">Build the plan</span>
-          <span class="status" data-chip></span></div>
-        <div class="step-body">
-          <p class="hint">The AI looks for problems; the code checks every
-             number it reports.</p>
-          <div class="row">
-            <button class="btn ghost sm" id="btnPlan">Build plan</button>
-            <button class="btn link sm" id="btnViewPlan" hidden>Read it</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="step" id="step-approve">
-        <div class="step-head"><span class="step-dot" data-dot>3</span>
-          <span class="step-title">Approve it</span>
-          <span class="status" data-chip></span></div>
-        <div class="step-body">
-          <p class="hint">Your decision. Nothing reconciles until you approve.</p>
-          <button class="btn ghost sm" id="btnApprove">Approve plan</button>
-        </div>
-      </div>
-
-      <div class="step" id="step-recon">
-        <div class="step-head"><span class="step-dot" data-dot>4</span>
-          <span class="step-title">Reconcile</span>
-          <span class="status" data-chip></span></div>
-        <div class="step-body">
-          <p class="hint">Books vs bank, month by month, to the kobo.</p>
-          <div class="range" id="reconRange">
-            <label>From <input type="month" id="periodFrom"></label>
-            <label>To <input type="month" id="periodTo"></label>
-            <button class="btn link sm" id="periodReset" type="button"
-                    title="Reset to the full span found in the data">Full span</button>
-          </div>
-          <button class="btn sm" id="btnReconcile">Run reconciliation</button>
-        </div>
-      </div>
-    </nav>
     </details>
 
-    <div class="side-foot">
-      <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5A1.5 1.5 0 0 1 12.5 15h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4zm2 0h4V5a2 2 0 1 0-4 0v2z" fill="currentColor"/></svg>
-      Runs only on this computer. Your files never go online.
+    <!-- The manual four-step route is gone: the conversation drives the
+         workflow, and two ways to do the same thing drift apart. The file
+         input stays because it is not a route — it is the invisible picker the
+         composer's attach button opens. -->
+    <input type="file" id="fileInput" multiple hidden>
+
+
+    <div class="side-theme no-print">
+      <button class="themebtn" data-theme-toggle type="button"
+              title="Switch theme"
+              aria-label="Switch between light and dark theme">☾</button>
+      <span class="st-label">Theme</span>
     </div>
+
+    <!-- No privacy claims here. "Never goes online" was written for the
+         laptop days and became false the day this got a deploy folder. -->
   </aside>
 
   <!-- ===== main column ===== -->
@@ -200,8 +146,18 @@
 <script src="/static/chart.js"></script>
 <!-- chat.js first: it only publishes window.CHAT, and app.js calls CHAT.build()
      on boot. It reads app.js's helpers through window.LUX, never at load time. -->
-<script src="/static/status.js?v=1"></script>
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (!t) t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { document.documentElement.setAttribute("data-theme", "light"); }
+  })();
+</script>
+<script src="/static/status.js?v=2"></script>
 <script src="/static/chat.js?v=5"></script>
-<script src="/static/app.js?v=6"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>

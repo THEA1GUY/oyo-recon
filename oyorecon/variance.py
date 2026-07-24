@@ -478,6 +478,61 @@ def residual_items(year: "YearVariance", limit: int = 40) -> list[dict]:
             for i in un[:limit]]
 
 
+def residual_groups(year: "YearVariance", min_size: int = 3,
+                    limit: int = 25) -> list[dict]:
+    """Cluster the unexplained residual by recurring narration tokens.
+
+    ARITHMETIC ONLY. This counts and sums; it never says what a group IS.
+    Its job is triage: 214 unexplained items are unworkable one at a time, but
+    most of them share a handful of counterparty names. The tokens, counts and
+    totals computed here tell the investigator which handful — and the ruling
+    on each group (what it is, whether it is explained, what to do) stays the
+    investigator's, made with research and narrations, never inherited from
+    this clustering.
+
+    Grouping is by the most distinctive shared token rather than a fixed
+    prefix, because bank narrations bury the counterparty mid-string.
+    """
+    un = [i for m in year.months for i in m.unexplained if i.contribution != _ZERO]
+    # how common is each token across the residual?
+    freq: dict[str, int] = {}
+    toks: list[tuple] = []
+    for i in un:
+        t = _tokens(i.label)
+        toks.append((i, t))
+        for w in t:
+            freq[w] = freq.get(w, 0) + 1
+    # generic banking words appear everywhere and identify nothing
+    STOP = {"THE", "AND", "FOR", "TRF", "TRANSFER", "PAYMENT", "PMT", "NIP",
+            "REF", "FROM", "INTO", "BANK", "LTD", "PLC", "VIA", "WEB"}
+    grouped: dict[str, list] = {}
+    for i, t in toks:
+        cands = [w for w in t if w not in STOP and freq.get(w, 0) >= min_size]
+        if not cands:
+            continue
+        # the rarest qualifying token is the most identifying one
+        key = min(cands, key=lambda w: (freq[w], w))
+        grouped.setdefault(key, []).append(i)
+    out = []
+    for key, items in grouped.items():
+        if len(items) < min_size:
+            continue
+        out.append({
+            "token": key,
+            "count": len(items),
+            "total": quantize(sum((i.contribution for i in items), _ZERO)),
+            "gross": quantize(sum((abs(i.contribution) for i in items), _ZERO)),
+            "periods": sorted({i.period for i in items if i.period}),
+            "sample": [{"period": i.period, "amount": i.contribution,
+                        "label": i.label[:70]} for i in
+                       sorted(items, key=lambda x: -abs(x.contribution))[:4]],
+        })
+    out.sort(key=lambda g: -g["gross"])
+    ungrouped = [i for i, t in toks
+                 if not any(i in g_items for g_items in grouped.values())]
+    return out[:limit]
+
+
 def offsetting_candidates(year: "YearVariance", limit: int = 60,
                           rel_tol: str = "0.02", floor: str = "1000",
                           max_days: int = 120) -> list[dict]:

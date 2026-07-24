@@ -39,8 +39,9 @@ const DONUT = ["#2563eb", "#60a5fa", "#a78bfa", "#f59e0b", "#ef4444", "#10b981",
 
 /* ---------- formatting ---------- */
 const naira = (v) => {
+  if (v === null || v === undefined || v === "") return "—";
   const n = Number(v);
-  if (!isFinite(n)) return String(v);
+  if (!isFinite(n)) return "—";
   const s = n < 0 ? "−" : "";
   return s + "₦" + Math.abs(n).toLocaleString("en-NG",
     { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -60,6 +61,29 @@ const CHECK = `<svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true
         fill="none" stroke-linecap="round"/></svg>`;
 
 /* ---------- toasts ---------- */
+/* Theme: LUXTHEME owns the state; this only wires the button. */
+function initTheme() {
+  if (typeof LUXTHEME === "undefined") return;
+  LUXTHEME.init();
+  const b = document.querySelector("[data-theme-toggle]");
+  if (!b) return;
+  const paint = () => {
+    const dark = LUXTHEME.current() === "dark";
+    b.textContent = dark ? "☀" : "☾";
+    b.title = `Switch to ${dark ? "light" : "dark"} theme`;
+  };
+  paint();
+  // Charts bake the palette in at construction, so they are rebuilt rather
+  // than restyled — otherwise axis and grid colours stay from the old theme.
+  b.addEventListener("click", () => {
+    LUXTHEME.toggle();
+    paint();
+    chartDefaults();                       // re-read tokens for the new theme
+    if (typeof refresh === "function") refresh(false);
+  });
+}
+document.addEventListener("DOMContentLoaded", initTheme);
+
 function toast(msg, kind = "") {
   const el = document.createElement("div");
   el.className = "toast " + kind;
@@ -93,15 +117,26 @@ function countUp(el, target, fmt) {
 }
 
 /* ---------- charts ---------- */
+/* Read a theme token at call time. The chart colours used to be JS constants,
+   which meant a chart drawn in the dark theme kept light-theme axis text —
+   invisible. Tokens are the single source, so they are read from the document,
+   not duplicated here. */
+function tok(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name);
+  return (v || "").trim() || fallback;
+}
+
 function chartDefaults() {
-  Chart.defaults.color = MUT;
+  Chart.defaults.color = tok("--mut", MUT);
   Chart.defaults.font.family =
-    '"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif';
+    '"Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif';
   Chart.defaults.font.size = 10.5;
-  Chart.defaults.borderColor = "#e6ebf2";
+  Chart.defaults.borderColor = tok("--line", "#e6ebf2");
   Chart.defaults.plugins.legend.labels.boxWidth = 10;
   Chart.defaults.plugins.legend.labels.boxHeight = 10;
-  Chart.defaults.plugins.tooltip.backgroundColor = INK;
+  Chart.defaults.plugins.tooltip.backgroundColor = tok("--ink", INK);
+  Chart.defaults.plugins.tooltip.bodyColor = tok("--paper", "#fff");
+  Chart.defaults.plugins.tooltip.titleColor = tok("--paper", "#fff");
   Chart.defaults.plugins.tooltip.titleFont = { size: 11 };
   Chart.defaults.plugins.tooltip.bodyFont = { size: 11 };
 }
@@ -109,15 +144,59 @@ const moneyTip = { callbacks: { label: (c) =>
   (c.dataset.label ? c.dataset.label + ": " : "") +
   naira(c.parsed.y ?? c.parsed) } };
 const moneyAxis = { ticks: { callback: (v) => short(v) },
-                    grid: { color: "#eef2f7" } };
+                    grid: { color: tok("--line", "#eef2f7") } };
 const plainAxis = { grid: { display: false } };
 
+/* Every chart is registered with its config so it can be REBUILT, not just
+   drawn: the type switcher and the theme toggle both need to reconstruct a
+   chart from scratch (Chart.js bakes colours and type in at construction). */
+const CHART_REG = {};
 function makeChart(id, cfg) {
   const el = document.getElementById(id);
   if (!el) return;
-  CHARTS.push(new Chart(el, cfg));
+  CHART_REG[id] = { cfg, chart: new Chart(el, cfg) };
+  CHARTS.push(CHART_REG[id].chart);
 }
-function killCharts() { CHARTS.forEach((c) => c.destroy()); CHARTS = []; }
+function killCharts() {
+  CHARTS.forEach((c) => c.destroy());
+  CHARTS = [];
+  for (const k of Object.keys(CHART_REG)) delete CHART_REG[k];
+}
+
+/* Chart controls: a bar/line switch on every chart card. The switch changes
+   HOW the same numbers are drawn — never which numbers. Customising the data
+   would make two people looking at the same run see different figures, which
+   in this product is a defect, not a feature. */
+function chartControls(id) {
+  return `<div class="cctl no-print">
+    <select data-ctype="${id}" title="How to draw this chart" aria-label="Chart style">
+      <option value="">Default</option>
+      <option value="bar">Bars</option>
+      <option value="line">Lines</option>
+      <option value="area">Filled lines</option>
+    </select>
+  </div>`;
+}
+
+document.addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-ctype]");
+  if (!sel) return;
+  const reg = CHART_REG[sel.dataset.ctype];
+  if (!reg) return;
+  const want = sel.value;
+  const cfg = reg.cfg;
+  for (const ds of cfg.data.datasets) {
+    if (!ds._origType) ds._origType = ds.type || cfg.type || "bar";
+    if (!want) { ds.type = ds._origType; ds.fill = ds._origFill ?? ds.fill; continue; }
+    if (ds._origFill === undefined) ds._origFill = ds.fill;
+    ds.type = want === "area" ? "line" : want;
+    ds.fill = want === "area";
+  }
+  const idx = CHARTS.indexOf(reg.chart);
+  reg.chart.destroy();
+  reg.chart = new Chart(document.getElementById(sel.dataset.ctype), cfg);
+  if (idx >= 0) CHARTS[idx] = reg.chart;
+});
 
 /* ---------- dashboard ---------- */
 function skeletonDash() {
@@ -296,9 +375,11 @@ function renderDash(r) {
           <div class="stat-l">still unexplained · net, after opposite months cancel${
             yearSummary.residual_overstates_gap ? ' <span class="warnmark">!</span>' : ""
           }</div></div>
-        <div class="stat"><div class="stat-v">${naira(yearSummary.residual_gross)}</div>
-          <div class="stat-l">still unexplained · gross, the real workload
-            (${yearSummary.residual_items ?? 0} items)</div></div>
+        <div class="stat"><div class="stat-v">${naira(yearSummary.residual_gross
+              ?? yearSummary.total_unreconciled_variance)}</div>
+          <div class="stat-l">still unexplained · gross, the real workload${
+            yearSummary.residual_items != null
+              ? ` (${yearSummary.residual_items} items)` : ""}</div></div>
         <div class="stat"><div class="stat-v">${yearSummary.arithmetic_consistent ? "✓ YES" : "✗ NO"}</div>
           <div class="stat-l">arithmetic consistent</div></div>
         <div class="stat"><div class="stat-v">${r.matches ?? 0}</div>
@@ -366,15 +447,22 @@ function renderDash(r) {
       items cancel against each other — pair those first.</li></ul>
     </div>` : "";
 
+  // Collapsed by default: the HEADLINE is the disclosure; the detail and the
+  // rulings are one click away instead of a permanent wall above the report.
   const windowNotice = wn ? `
-    <div class="notice warn fade">
-      <b>${esc(wn.headline)}</b>
-      <ul>${(wn.details || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
-      ${wnChoices}
-    </div>` : "";
+    <details class="notice warn fade">
+      <summary>${esc(wn.headline)}</summary>
+      <div class="n-body">
+        <ul>${(wn.details || []).map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
+        ${wnChoices}
+      </div>
+    </details>` : "";
 
   $("#dash").innerHTML = `
   <div class="fade">
+    ${tabsHTML(r)}
+
+    <div class="tabpane" data-pane="dashboard">
     ${problemNotice}
     ${windowNotice}
     ${residualCaveat}
@@ -391,6 +479,10 @@ function renderDash(r) {
 
     ${yearHeader}
 
+    ${investigationHTML(r.investigation)}
+
+    ${actionPlanHTML(monthly)}
+
     ${coverageHTML(monthly)}
 
     ${monthly.length ? `
@@ -401,28 +493,36 @@ function renderDash(r) {
       ${monthCards}
     </div>` : ""}
 
+    </div><!-- /dashboard -->
+
+    <div class="tabpane" data-pane="analytics" hidden>
     <div class="charts">
       <div class="chartcard span2">
         <h3>Monthly movement — books vs bank</h3>
         <div class="sub">Blue: the cashbook. Green: the bank statement.
           Red line: the gap between them.</div>
+        ${chartControls("cMonths")}
         <canvas id="cMonths" height="100"></canvas></div>
       <div class="chartcard">
         <h3>The gap through the year</h3>
         <div class="sub">Running difference, books minus bank.</div>
+        ${chartControls("cGap")}
         <canvas id="cGap" height="185"></canvas></div>
       <div class="chartcard">
         <h3>Flagged items by type</h3>
         <div class="sub">${r.exceptions ?? 0} items, risk-ranked.</div>
+        ${chartControls("cKinds")}
         <canvas id="cKinds" height="185"></canvas></div>
       ${hasFlow ? `<div class="chartcard span2">
         <h3>Bank cash flow</h3>
         <div class="sub">Money in vs money out, per month.</div>
+        ${chartControls("cFlow")}
         <canvas id="cFlow" height="100"></canvas></div>` : ""}
       ${sal.length ? `<div class="chartcard span2">
         <h3>Payroll vs bank</h3>
         <div class="sub">Green: found exactly in the bank. Amber: close, needs
           a human eye. Red: not paid from this account.</div>
+        ${chartControls("cSalary")}
         <canvas id="cSalary" height="100"></canvas></div>` : ""}
     </div>
 
@@ -437,6 +537,9 @@ function renderDash(r) {
       </details>
     </div>
 
+    </div><!-- /analytics -->
+
+    <div class="tabpane" data-pane="payroll" hidden>
     <div class="tcard">
       <h3>Salary check</h3>
       <p class="hint">Did each month's payroll match the bank? "Not found"
@@ -444,6 +547,10 @@ function renderDash(r) {
       <ul class="plain">${salList}</ul>
     </div>
 
+    </div><!-- /payroll -->
+
+    <div class="tabpane" data-pane="forensics" hidden>
+    ${forensicsHTML(r)}
     <div class="tcard">
       <h3>For a human to review</h3>
       <p class="hint">The system flags these — it never fixes them. A person
@@ -452,6 +559,7 @@ function renderDash(r) {
         <tr><th style="text-align:right">Risk</th><th>Type</th><th>Detail</th></tr>
         ${topRows}</table>
     </div>
+    </div><!-- /forensics -->
   </div>`;
 
   countUp($("#heroGap"), gapNum, naira);
@@ -530,84 +638,16 @@ function monthName(period) {
 }
 
 /* ---------- workflow rail ---------- */
-function setStep(id, state, statusText, statusKind) {
-  const el = $(id);
-  el.classList.toggle("done", state === "done");
-  el.classList.toggle("active", state === "active");
-  el.querySelector("[data-dot]").innerHTML =
-    state === "done" ? CHECK : el.querySelector("[data-dot]").dataset.n;
-  const chip = el.querySelector("[data-chip]");
-  chip.textContent = statusText;
-  chip.className = "status " + (statusKind || "");
-}
-
 function renderRail() {
+  // The four-step panel it used to paint is gone — the conversation drives the
+  // workflow now. What survives is the run headline and the download link,
+  // which are statements about the run rather than controls over it.
   const s = STATE;
   const inp = s.inputs;
   const haveFiles = !!(inp && inp.statement_present && inp.cashbook_present);
-
-  if (inp) {
-    const files = inp.files || [];
-    if (!files.length) {
-      $("#fileList").innerHTML = `<div class="fl-empty">No files yet — drop your
-        statement, cashbook and payroll sheets above.</div>`;
-    } else {
-      // Each file gets a role picker: you say what it is, the name is ignored.
-      const ROLES = [
-        ["statement", "Bank statement"],
-        ["cashbook", "Cashbook"],
-        ["adhoc", "Support / payroll"],
-        ["ignore", "Ignore this file"],
-        ["auto", "Auto (guess by name)"],
-      ];
-      $("#fileList").innerHTML = files.map((f) => {
-        const cur = f.pinned ? f.role : "auto";
-        const opts = ROLES.map(([v, lbl]) =>
-          `<option value="${v}"${v === cur ? " selected" : ""}>${lbl}</option>`
-        ).join("");
-        const cls = "frole r-" + (f.role || "unknown");
-        const tag = f.role === "unknown" && !f.pinned
-          ? `<span class="fwarn" title="No role yet — pick one">needs a role</span>`
-          : "";
-        return `<div class="frow">
-          <div class="fmain"><b title="${esc(f.name)}">${esc(f.name)}</b>${tag}</div>
-          <div class="fctl">
-            <select class="${cls}" data-role="${esc(f.name)}">${opts}</select>
-            <button class="frm" data-rm="${esc(f.name)}"
-                    title="Remove this file">✕</button>
-          </div></div>`;
-      }).join("");
-    }
-  } else {
-    $("#fileList").innerHTML = `<i>${esc(s.error || "could not read the folder")}</i>`;
-  }
-
   const plan = s.plan || {};
   const rec = s.reconcile;
-
-  setStep("#step-files", haveFiles ? "done" : "active",
-          haveFiles ? "ready" : "needed", haveFiles ? "ok" : "warn");
-  setStep("#step-plan",
-          plan.exists ? "done" : haveFiles ? "active" : "",
-          plan.exists ? "built" : "", plan.exists ? "ok" : "");
-  setStep("#step-approve",
-          plan.approved ? "done" : plan.exists ? "active" : "",
-          plan.approved ? "approved" : plan.exists ? "waiting" : "",
-          plan.approved ? "ok" : plan.exists ? "warn" : "");
-  setStep("#step-recon",
-          rec && rec.ok ? "done" : plan.approved ? "active" : "",
-          rec && rec.ok ? "run #" + rec.run_id : plan.approved ? "ready" : "",
-          rec && rec.ok ? "ok" : "");
-
-  $("#btnPlan").disabled = !haveFiles;
-  $("#btnApprove").disabled = !(plan.exists && !plan.approved);
-  const canRecon = plan.approved && haveFiles;
-  $("#btnReconcile").disabled = !canRecon;
-  $("#periodFrom").disabled = !canRecon;
-  $("#periodTo").disabled = !canRecon;
-  $("#periodReset").hidden = !canRecon;
   if (haveFiles) ensurePeriods();
-  $("#btnViewPlan").hidden = !plan.text;
 
   const top = $("#topStatus");
   // `rec.ok` means THE JOB FINISHED, not that the books reconcile. Calling that
@@ -653,47 +693,20 @@ async function loadRuns() {
 
 /* ---------- actions ---------- */
 function wire() {
-  // remember each step's number before it can be replaced by a check mark
-  document.querySelectorAll("[data-dot]").forEach(
-    (d) => { d.dataset.n = d.textContent; });
-
   const doUpload = async (files) => {
     if (!files || !files.length) return;
     const fd = new FormData();
     for (const f of files) fd.append("files", f);
-    const dz = $("#dropzone");
-    dz.classList.add("loading");
     try {
       const out = await (await fetch("/api/upload", { method: "POST", body: fd })).json();
       toast(`Uploaded ${out.saved} file(s).`);
     } catch { toast("Upload failed.", "bad"); }
-    dz.classList.remove("loading");
     refresh();
   };
+  // The sidebar dropzone is gone; the composer owns attach and drag-drop. This
+  // still listens because the composer clicks this same hidden input.
   $("#fileInput").onchange = (e) => doUpload(e.target.files);
-  const dz = $("#dropzone");
-  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag"); });
-  dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
-  dz.addEventListener("drop", (e) => {
-    e.preventDefault(); dz.classList.remove("drag"); doUpload(e.dataTransfer.files);
-  });
 
-  $("#btnPlan").onclick = async () => {
-    busy($("#btnPlan"), true, "Reading…");
-    toast("Building the plan — the AI is reading the records (up to a minute).");
-    try {
-      const out = await (await fetch("/api/plan", { method: "POST" })).json();
-      if (out.ok) { toast(`Plan #${out.plan_id} built — read it, then approve.`); openPlan(out.text); }
-      else toast(out.error, "bad");
-    } catch { toast("Plan failed — is the server still running?", "bad"); }
-    busy($("#btnPlan"), false);
-    refresh();
-  };
-
-  $("#btnApprove").onclick = approve;
-  /* Approving from the manual modal must not strand the user: the plan says
-     "nothing reconciles until you approve", so after approving we tell them
-     what to do next instead of silently closing. */
   $("#planApprove").onclick = async () => {
     $("#planModal").hidden = true;
     await approve();
@@ -718,39 +731,9 @@ function wire() {
     busy($("#planRevise"), false);
     refresh();
   };
-  $("#btnViewPlan").onclick = () => openPlan(STATE.plan.text);
   $("#planClose").onclick = () => { $("#planModal").hidden = true; };
   $("#planModal").onclick = (e) => { if (e.target.id === "planModal") $("#planModal").hidden = true; };
 
-  $("#btnReconcile").onclick = async () => {
-    const from = $("#periodFrom").value, to = $("#periodTo").value;
-    if (from && to && from > to) {
-      toast("The 'From' month is after the 'To' month — swap them.", "bad");
-      return;
-    }
-    busy($("#btnReconcile"), true, "Reconciling…");
-    skeletonDash();
-    const span = (from && to) ? ` (${from} → ${to})` : "";
-    toast(`Reconciling books vs bank${span} — this takes a minute or two.`);
-    try {
-      const out = await (await fetch("/api/reconcile", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ period_from: from, period_to: to }) })).json();
-      if (out.ok) {
-        const w = out.window;
-        toast(w ? `Reconciliation complete for ${w.from} → ${w.to}.`
-                : "Reconciliation complete (full span).");
-      } else toast(out.error || "Reconciliation refused.", "bad");
-    } catch { toast("Reconcile failed — is the server still running?", "bad"); }
-    busy($("#btnReconcile"), false);
-    refresh();
-  };
-
-  $("#periodReset").onclick = () => {
-    if (!PERIODS.from) return;
-    $("#periodFrom").value = PERIODS.from;
-    $("#periodTo").value = PERIODS.to;
-  };
 
   $("#runSelect").onchange = async (e) => {
     const id = e.target.value;
@@ -766,34 +749,9 @@ function wire() {
   $("#askLaunch").onclick = toggleAsk;
   $("#askClose").onclick = () => { $("#askPanel").hidden = true; };
 
-  // one handler for every ✕ in the file list (the list re-renders often)
-  $("#fileList").onclick = async (e) => {
-    const btn = e.target.closest("[data-rm]");
-    if (!btn) return;
-    const f = btn.dataset.rm;
-    if (!confirm(`Remove "${f}" from the system?`)) return;
-    try {
-      const out = await (await fetch("/api/remove", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: f }) })).json();
-      toast(out.ok ? `Removed ${f}.` : out.error, out.ok ? "" : "bad");
-    } catch { toast("Remove failed.", "bad"); }
-    refresh();
-  };
-
-  // Per-file role picker — you tell it what each file is, name doesn't matter.
-  $("#fileList").onchange = async (e) => {
-    const sel = e.target.closest("[data-role]");
-    if (!sel) return;
-    const name = sel.dataset.role, role = sel.value;
-    try {
-      const out = await (await fetch("/api/role", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, role }) })).json();
-      if (!out.ok) toast(out.error, "bad");
-    } catch { toast("Could not set the role.", "bad"); }
-    refresh();
-  };
+  // File removal and the per-file role picker moved to the conversation: it
+  // asks which document is which, and the composer chips carry the ✕. The
+  // sidebar list they were attached to is gone.
 }
 
 async function approve() {
@@ -1165,6 +1123,196 @@ function tiersHTML(items, gap) {
   </div>`;
 }
 
+/* ===========================================================================
+   Tabs. The dashboard was one long scroll holding four unrelated jobs; these
+   split it without inventing anything — every pane is fed by a field the run
+   already produces, and a pane with no data says so rather than showing an
+   empty frame that reads as "nothing wrong here".
+   ======================================================================== */
+const TABS = [
+  { id: "dashboard", label: "Dashboard" },
+  { id: "analytics", label: "Analytics" },
+  { id: "forensics", label: "Forensics" },
+  { id: "payroll",   label: "Payroll" },
+];
+let ACTIVE_TAB = "dashboard";
+
+function tabsHTML(r) {
+  const counts = {
+    forensics: r.exceptions || 0,
+    payroll: (r.salary_months || []).length,
+  };
+  return `<nav class="tabs no-print" role="tablist">${TABS.map((t) => `
+    <button class="tab${t.id === ACTIVE_TAB ? " on" : ""}" data-tab="${t.id}"
+            role="tab" aria-selected="${t.id === ACTIVE_TAB}">
+      ${esc(t.label)}${counts[t.id] ? `<span class="tcount">${counts[t.id]}</span>` : ""}
+    </button>`).join("")}</nav>`;
+}
+
+function showTab(id) {
+  ACTIVE_TAB = id;
+  document.querySelectorAll("[data-pane]").forEach(
+    (p) => { p.hidden = p.dataset.pane !== id; });
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const on = b.dataset.tab === id;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  // A chart built inside a hidden pane measures its canvas as zero and draws
+  // nothing. Resizing on reveal is what makes tabbed charts work at all.
+  CHARTS.forEach((c) => { try { c.resize(); } catch { /* chart already gone */ } });
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]");
+  if (b) showTab(b.dataset.tab);
+});
+
+/* Forensic detectors, grouped by what they found. Counts are real: the run
+   emits exceptions_by_kind. The wording avoids calling any of it fraud —
+   a stale item is usually an ageing timing difference, and the detector cannot
+   tell the difference. That judgement belongs to a person. */
+function forensicsHTML(r) {
+  const kinds = r.exceptions_by_kind || {};
+  const entries = Object.entries(kinds).sort((a, b) => b[1] - a[1]);
+  if (!entries.length)
+    return `<div class="tcard"><h3>Detectors</h3>
+      <p class="hint">No detector flagged anything on this run.</p></div>`;
+  const MEANING = {
+    STALE_OUTSTANDING: ["Outstanding too long",
+      "Recorded on one side and never cleared on the other. Past a certain age this stops being timing and becomes a question."],
+    ANOMALY: ["Unusual for its peers",
+      "Far outside the normal size or pattern for its category. Unusual is not wrong — it is worth a look."],
+    DUPLICATE: ["Possible duplicate posting",
+      "The same amount, date and counterparty more than once. Often a genuine repeat payment; sometimes a double entry."],
+    BENFORD: ["Digit distribution deviates",
+      "The leading digits depart from what a natural ledger looks like."],
+    MISSING: ["Expected but absent",
+      "A recurring item that stopped appearing."],
+    VELOCITY: ["Pattern break", "Volume or frequency shifted against its own baseline."],
+    UNMATCHED: ["No counterpart found", "Often correct — a bank charge has no cashbook twin."],
+    UNSUPPORTED: ["No supporting document", "A bulk figure with no schedule behind it."],
+  };
+  return `
+  <div class="tcard">
+    <h3>Detectors</h3>
+    <p class="hint">What the deterministic checks flagged. None of this is a
+      finding on its own — it is where to look.</p>
+    <div class="fgrid">${entries.map(([k, n]) => {
+      const [title, why] = MEANING[k] || [k, ""];
+      return `<div class="fcell">
+        <div class="fc-n">${n}</div>
+        <div class="fc-t">${esc(title)}</div>
+        <div class="fc-w">${esc(why)}</div>
+      </div>`;
+    }).join("")}</div>
+  </div>`;
+}
+
+/* ===========================================================================
+   THE INVESTIGATION — what the AI concluded, and how far to trust it.
+
+   Everything the reconciliation now produces about MEANING comes from here:
+   the engine computes the gap, the investigator says what it is and what to do.
+   Until this existed the run emitted a verdict, a summary, findings and a
+   per-item action plan, and the screen showed none of it.
+
+   The load-bearing detail is `grounded`. A finding whose figures were NOT
+   produced by any tool is stamped UNVERIFIED by record_finding, and that stamp
+   must survive to the screen — an ungrounded finding that looks identical to a
+   proven one is worse than no finding at all, because someone signs this.
+   ======================================================================== */
+function investigationHTML(inv) {
+  if (!inv) return "";
+  const findings = inv.findings || [];
+  const shaky = findings.filter((f) => f.grounded === false);
+
+  const sevRank = { high: 0, critical: 0, medium: 1, low: 2 };
+  const sorted = findings.slice().sort(
+    (a, b) => (sevRank[(a.severity || "").toLowerCase()] ?? 3)
+            - (sevRank[(b.severity || "").toLowerCase()] ?? 3));
+
+  const findingRows = sorted.map((f) => {
+    const sev = (f.severity || "").toLowerCase();
+    const cls = sev === "high" || sev === "critical" ? "bad"
+              : sev === "medium" ? "warn" : "mut";
+    return `<tr class="${cls}">
+      <td><span class="tag ${cls}">${esc(f.severity || "—")}</span></td>
+      <td class="desc"><b>${esc(f.title || "")}</b>
+        <div class="f-detail">${esc(f.detail || "")}</div></td>
+      <td>${f.grounded === false
+            ? `<span class="tag bad" title="Figures in this finding were not produced by any tool this run">UNVERIFIED</span>`
+            : `<span class="tag ok">${CHECK} proven</span>`}</td>
+    </tr>`;
+  }).join("");
+
+  const u = inv.usage || {};
+  const cost = (u.prompt || u.completion)
+    ? `${(u.prompt || 0).toLocaleString()} in / ${(u.completion || 0).toLocaleString()} out tokens`
+    : "";
+
+  return `
+  <div class="tcard invcard">
+    <h3>The investigation</h3>
+    <p class="hint">The engine computed the difference; this is what the
+      investigator established it <b>means</b>, and what it could not.
+      ${inv.attached != null
+        ? `<b>${inv.attached}</b> item${inv.attached === 1 ? "" : "s"} received an explanation.`
+        : ""}</p>
+
+    ${shaky.length ? `<p class="notice bad"><b>${shaky.length} finding${
+      shaky.length === 1 ? " quotes a figure" : "s quote figures"} no tool
+      produced.</b> Treat as unverified — re-check before relying on
+      ${shaky.length === 1 ? "it" : "them"}.</p>` : ""}
+
+    ${inv.summary ? `<div class="inv-summary">${esc(inv.summary)}</div>` : ""}
+
+    ${findings.length ? `
+      <table class="items findings">
+        <thead><tr><th>Severity</th><th>Finding</th><th>Evidence</th></tr></thead>
+        <tbody>${findingRows}</tbody>
+      </table>` : `<p class="hint">No findings were recorded.</p>`}
+
+    <p class="inv-meta">${inv.verdict ? `Verdict: <b>${esc(inv.verdict)}</b>` : ""}
+      ${inv.turns ? ` · ${inv.turns} turns` : ""}${cost ? ` · ${esc(cost)}` : ""}</p>
+  </div>`;
+}
+
+/* The worklist: what a person actually has to DO, straight from the
+   investigation. Ordered by amount, because that is the order the work is worth
+   doing in. An item the investigator could not settle stays on the list saying
+   so, rather than dropping off and looking finished. */
+function actionPlanHTML(monthly) {
+  const all = [];
+  for (const m of monthly)
+    for (const a of (m.action_plan || []))
+      all.push({ ...a, period: m.period });
+  if (!all.length) return "";
+  all.sort((x, y) => Math.abs(Number(y.amount)) - Math.abs(Number(x.amount)));
+  const open = all.filter((a) => a.status === "UNEXPLAINED").length;
+  return `
+  <div class="tcard">
+    <h3>What to do</h3>
+    <p class="hint">One line per item the investigation reached${
+      open ? `, including <b>${open}</b> it could not settle — those say what
+              evidence would close them.` : "."}</p>
+    <table class="items plan">
+      <thead><tr><th>Month</th><th class="amt">Amount</th><th>Item</th>
+        <th>Action</th><th>State</th></tr></thead>
+      <tbody>${all.slice(0, 60).map((a) => `
+        <tr class="${a.status === "UNEXPLAINED" ? "warn" : ""}">
+          <td>${esc(monthName(a.period))}</td>
+          <td class="amt">${naira(a.amount)}</td>
+          <td class="desc">${esc(a.item || "")}</td>
+          <td class="do">${esc(a.action || "")}</td>
+          <td><span class="tag ${a.status === "UNEXPLAINED" ? "warn" : "ok"}">${
+            esc(a.status === "UNEXPLAINED" ? "unexplained" : "explained")}</span></td>
+        </tr>`).join("")}</tbody>
+    </table>
+    ${all.length > 60 ? `<p class="hint">…and ${all.length - 60} more.</p>` : ""}
+  </div>`;
+}
+
 /* #12 — the table an auditor looks for first: how much of the data did the
    system actually account for? Every figure is a real count already carried on
    each month; nothing here is derived by guesswork. "Outstanding" is the
@@ -1213,8 +1361,13 @@ function groupHTML(cat, list) {
         <td class="side">${esc(i.side)}</td>
         <td class="desc">${esc(i.description || "")}</td>
         <td class="amt">${naira(i.amount)}</td>
-        <td class="why">${esc(i.root_cause || "")}</td>
-        <td class="do">${esc(i.action || "")}</td>
+        <td class="why">${esc(i.root_cause || "")}${
+          // What ESTABLISHED the cause, not just what the cause is. A reader
+          // who cannot see the basis has to take the explanation on trust.
+          i.evidence ? `<div class="ev">${esc(i.evidence)}</div>` : ""}</td>
+        <td class="do">${esc(i.action || "")}${
+          i.status === "UNEXPLAINED"
+            ? ` <span class="tag warn">unexplained</span>` : ""}</td>
       </tr>`).join("");
   // Big groups collapse: 1,387 bank charges must not bury four real causes.
   const open = list.length <= 12 ? " open" : "";

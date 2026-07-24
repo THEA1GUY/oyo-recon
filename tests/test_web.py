@@ -140,6 +140,21 @@ def test_no_password_means_open_local_use(monkeypatch):
     assert _client().get("/", follow_redirects=False).status_code == 200
 
 
+def test_no_password_refuses_anything_arriving_over_a_network(monkeypatch):
+    """Unset password is tolerated on this machine and NOWHERE else.
+
+    The gate used to be documented as mandatory for a hosted deploy but was not
+    enforced, so a .env that lost one line would have served real bank records
+    to the internet. A forwarding header means the request came through a proxy,
+    which is precisely the deployment that must never be treated as trusted.
+    """
+    monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
+    r = _client().get("/", headers={"X-Forwarded-For": "203.0.113.9"},
+                      follow_redirects=False)
+    assert r.status_code == 503
+    assert "OYORECON_PASSWORD" in r.json()["error"]
+
+
 def test_password_locks_pages_and_api(monkeypatch):
     monkeypatch.setenv("OYORECON_PASSWORD", "s3cret")
     c = _client()

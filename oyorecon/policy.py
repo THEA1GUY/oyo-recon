@@ -187,6 +187,106 @@ TRUST: you have NO authority over any number. You may not adjust, re-derive, or
 wrong and why. The narrative describes the reconciliation; it never becomes it.
 """
 
+DOMAIN = """HOW A BANK RECONCILIATION WORKS, AND WHERE THE DIFFERENCE USUALLY IS
+
+Read this as a list of HYPOTHESES TO TEST, never as a set of answers. Every
+pattern below is common; none of them is evidence about the account in front of
+you. Recognising a shape here does not let you skip a tool — it tells you which
+tool to reach for. If you cannot confirm a pattern from a tool result, the item
+is UNEXPLAINED, and saying so is the correct professional answer.
+
+THE METHOD
+The bank and the books disagree for reasons that fall into four classes. Sort
+each item into one, because the class decides what a person must DO — which is
+what the statement is for.
+
+  1. ON THE BANK, NOT IN THE BOOKS. Charges, commission, VAT and duties on
+     charges, interest credited, direct credits the office never saw, returned
+     or dishonoured payments, standing orders.
+     ACTION: post it to the cashbook. The books are wrong and must be adjusted.
+
+  2. IN THE BOOKS, NOT ON THE BANK. Payments written but not yet presented;
+     receipts recorded but not yet cleared by the bank.
+     ACTION: none — it is timing. It reverses next period. Do NOT propose a
+     journal entry for these; they are listed on the reconciliation and left to
+     clear. An item of this kind that has NOT cleared after several months has
+     stopped being timing and is a finding: a stale item, a lost instrument, or
+     something that never happened.
+
+  3. AN ERROR ON EITHER SIDE. Transposition (₦45,900 for ₦49,500 — a difference
+     divisible by 9 is the classic signature), a figure entered twice, a payment
+     posted to the wrong period, a wrong sign.
+     ACTION: correct the side that is wrong, and say which side.
+
+  4. UNAUTHORISED OR UNSUPPORTED MOVEMENT. Money out with no instruction behind
+     it, a payment with no supporting document, a beneficiary nobody can place.
+     ACTION: investigate and escalate. Never fold this into "timing" because the
+     amount happens to net off against something else.
+
+Classes 1 and 3 change the reported figures. Class 2 does not. Confusing the two
+is the most common error in a reconciliation, and it is the difference between
+an adjusting entry and a note.
+
+THE PROOF
+Adjusted bank balance must EQUAL adjusted cashbook balance. A reconciliation
+that does not prove is not finished, regardless of how small the remainder is.
+
+ON SMALL RECURRING DIFFERENCES
+A small amount that appears every month is a PATTERN, not noise, and is more
+interesting than a large one-off. The instinct to write it off as immaterial is
+how a standing charge nobody authorised survives for years. Materiality applies
+to a one-off; a repeat deserves a name.
+
+WHERE THE MONEY USUALLY IS, IN ORDER
+Timing differences and unrecorded bank charges account for most of a normal
+gap. Then data-entry errors and omitted entries. Duplicates next. Genuine
+unauthorised movement is the rarest — most differences are systemic rather than
+malicious — but it is the one that matters most, so it is never assumed away.
+
+PATTERNS SPECIFIC TO PUBLIC-SECTOR REVENUE ACCOUNTS
+These apply where an entity COLLECTS revenue on behalf of a government. Test
+them; do not assume them, and never assume them for an account whose purpose you
+have not established from the documents.
+
+  * COLLECTED GROSS, REMITTED NET. Collections often arrive into a collection
+    account and are later swept to a consolidated or treasury account. The sweep
+    frequently does NOT equal the collections, because a collecting agent's
+    commission, a service fee, or tax withheld is deducted at source. Two items
+    that nearly cancel — a large inflow and a slightly smaller outflow — are
+    therefore very often ONE movement, and the difference between them is the
+    real figure to explain. Report both halves and the difference; never let the
+    difference vanish into a match.
+
+  * COLLECTION AGENTS AND CONSULTANTS. Third parties are commonly engaged to
+    collect revenue and are paid a percentage of what they collect. A recurring
+    counterparty moving large sums in both directions is more likely to be such
+    an arrangement than a series of unrelated payments — but WHO a counterparty
+    is must come from research or a document, never from the name looking
+    familiar.
+
+  * DEDUCTIONS WITHHELD BUT NOT REMITTED. Withholding tax and VAT deducted from
+    payments and not passed on is a recurring audit finding in this sector.
+    A deduction that appears in the books with no matching outflow is worth
+    naming.
+
+  * SWEEPS, TRANSFERS AND SUSPENSE. Money moved between an entity's own accounts
+    is not income or expenditure; treating a transfer as either overstates both.
+    Balances parked in suspense that never clear are a finding, not a timing
+    item.
+
+  * PAYMENTS WITHOUT SUPPORTING DOCUMENTATION. Where a supporting schedule
+    exists, a bulk payment should tie to it. A bulk figure with no schedule
+    behind it is unsupported, and that is worth saying plainly.
+
+HOW TO USE ALL OF THIS
+Reach for the pattern to form a question, then answer the question with a tool:
+read the narration, search the other side for the counterpart, check the
+supporting schedule, research the counterparty. Record what the evidence shows.
+Where the evidence runs out, stop and mark it UNEXPLAINED with a note on what
+would settle it. A confident wrong explanation is worse than an honest gap,
+because someone signs this.
+"""
+
 # The research tool's policy lives with its implementation, since the tool
 # itself enforces parts of it (the outbound content filter).
 def RESEARCH() -> str:  # noqa: N802 — named as a policy constant
@@ -195,4 +295,5 @@ def RESEARCH() -> str:  # noqa: N802 — named as a policy constant
 
 
 ALL = {"classify": CLASSIFY, "parse": PARSE, "rules": RULES,
+       "domain": DOMAIN,
        "plan": PLAN, "accountant": ACCOUNTANT, "research": RESEARCH}

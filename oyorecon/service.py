@@ -11,7 +11,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from . import storage
+from . import problems, storage
 from .config import settings
 from .money import quantize
 from .pipeline import ingest
@@ -452,6 +452,83 @@ def _rate(total: int, matched: int) -> float:
     return round(100.0 * matched / total, 1) if total else 0.0
 
 
+def _investigate(monthly_output: list) -> dict:
+    """Run the investigator and attach its conclusions to the residual items.
+
+    THE DIVISION OF LABOUR
+        The engine computes the gap and splits it into items — arithmetic, where
+        a guess is unacceptable. What each item MEANS, whether it is a problem,
+        and what anyone should do about it are judgement, and they belong here,
+        to a model that can read narrations and research counterparties.
+
+        Until this existed the statement shipped `narrative: ""` and
+        `action_plan: []` on every month, and the Action column was filled by a
+        rule table — advice-shaped text that no one had thought about.
+
+    NO INVESTIGATION, NO REPORT
+        A reconciliation whose items have no causes is not a reconciliation. If
+        the investigator cannot run, the caller refuses rather than shipping a
+        statement that looks complete because its empty fields render as blanks.
+    """
+    from .accountant import run_accountant
+
+    rep = run_accountant()
+
+    # A stopped investigation is not the same as an absent one. When the turn
+    # budget runs out the report STILL carries every explanation established
+    # before it stopped — and the first version of this threw all of them away
+    # because `error` was set, turning 40 turns of real work into nothing.
+    #
+    # So: no explanations at all is a failure and the run is refused. Some
+    # explanations is partial work, which is kept and labelled. What was never
+    # reached simply stays UNEXPLAINED, which is the honest state and exactly
+    # what the statement is meant to show.
+    got = list(rep.explanations or [])
+    if rep.error:
+        problems.record("running the investigation", rep.error,
+                        detail=f"{len(got)} item(s) were explained before it stopped")
+    if rep.error and not got:
+        return {"ok": False, "error": rep.error}
+
+    # amount -> conclusion, matched back onto the items the engine produced
+    by_amount = {str(e.get("amount", "")).replace(",", ""): e for e in got}
+    attached = 0
+    for m in monthly_output:
+        notes = []
+        for it in m.get("reconciling_items", []):
+            e = by_amount.get(str(it.get("amount", "")).replace(",", ""))
+            if not e:
+                continue
+            attached += 1
+            it["category"] = e.get("category") or it.get("category", "other")
+            it["root_cause"] = e.get("what_it_is") or it["root_cause"]
+            it["evidence"] = e.get("evidence", "")
+            # The suggested action now comes from the investigation, not a
+            # lookup table. An item it could not establish keeps saying so.
+            it["action"] = e.get("action") or it["action"]
+            it["status"] = e.get("status", "UNEXPLAINED")
+            notes.append(e)
+        m["action_plan"] = [
+            {"item": n.get("label") or n.get("what_it_is", ""),
+             "amount": n.get("amount", ""), "action": n.get("action", ""),
+             "status": n.get("status", "")}
+            for n in notes if n.get("action")]
+        # Mirror onto the month-list view, which renders the same list.
+        m["variance_items"] = [
+            {"group": r.get("category", "other"), "description": r["description"],
+             "amount": r["amount"], "root_cause": r["root_cause"],
+             "action_required": r["action"]}
+            for r in m.get("reconciling_items", [])]
+
+    return {"ok": True, "verdict": rep.verdict, "summary": rep.summary,
+            "complete": not rep.error,
+            "incomplete_reason": rep.error or "",
+            "findings": [f.__dict__ for f in (rep.findings or [])],
+            "explanations": rep.explanations, "attached": attached,
+            "usage": rep.usage, "turns": rep.turns,
+            "unverified": rep.unverified_summary_figures}
+
+
 def _materiality(period_activity: Decimal, run_avg_activity: Decimal) -> Decimal:
     """How large an unexplained amount must be before it warrants alarm.
 
@@ -775,6 +852,8 @@ def run_reconcile(period_from: str | None = None,
             # engine's invariant holds; anything else is an arithmetic fault in
             # this system, not a finding about the client's books.
             "variance_residual": str(quantize(-proof_gap)),
+            # Filled by the investigation, which runs after this loop. Empty
+            # here means the run was refused before reaching it.
             "narrative": "", "action_plan": [],
         })
         bank_open, cb_open = b_close, c_close
@@ -799,9 +878,31 @@ def run_reconcile(period_from: str | None = None,
         "offsetting": offsetting_summary(vyear),
     }
 
+    # THE INVESTIGATION. The engine has computed the gap exactly and split it
+    # into items; nothing yet says what any of them MEAN. That is this step.
+    #
+    # It runs before the report is assembled, and a failure here refuses the
+    # whole run: a statement whose items have no causes and no actions is not a
+    # reconciliation, and shipping one would be the same error as reporting an
+    # empty item list as "the books tie" — a blank that renders as an answer.
+    inv = _investigate(monthly_output)
+    if not inv.get("ok"):
+        return {"ok": False,
+                "error": ("The reconciliation was not produced: the "
+                          f"investigation could not run — {inv.get('error')}. "
+                          "The arithmetic succeeded, but a statement with no "
+                          "explanations and no actions is not a reconciliation, "
+                          "so it is refused rather than shipped looking "
+                          "complete."),
+                "stage": "investigation",
+                "problems": problems.summary()}
+
     out = {
         "ok": True,
         "run_id": run_id,
+        "investigation": {k: inv[k] for k in
+                          ("verdict", "summary", "findings", "attached",
+                           "usage", "turns", "unverified") if k in inv},
         "window": {"from": window[0], "to": window[1]} if window else None,
         # What the chosen window EXCLUDED, stated plainly. Money before the
         # window still moved the opening balance, so it is disclosed rather

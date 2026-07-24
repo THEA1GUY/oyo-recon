@@ -938,7 +938,7 @@ function build() {
                   aria-label="Send">${ICON_SEND}</button>
         </div>
         <p class="composer-note">
-          <span>Runs only on this computer. Your files never go online.</span>
+          <span>Every figure is computed exactly — the AI never invents a number.</span>
           <span class="k">Enter to send · Shift + Enter for a new line</span>
         </p>
       </form>

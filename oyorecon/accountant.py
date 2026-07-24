@@ -25,7 +25,10 @@ from typing import Callable, Optional
 
 from .config import settings
 
-MAX_TURNS = 40
+# Sized for a WHOLE-YEAR engagement, not a single question. A question run
+# historically takes ~30 turns; the engagement must also rule on the residual,
+# and with explain_group a detector class costs one turn, not one per item.
+MAX_TURNS = 80
 _TOOL_OUTPUT_CAP = 6000          # chars per tool result fed back to the model
 
 _SYSTEM = """You are a SENIOR FORENSIC ACCOUNTANT engaged to perform a bank \
@@ -253,6 +256,84 @@ _TOOLS = [
             "question": {"type": "string"}},
             "required": ["question"]}}},
     {"type": "function", "function": {
+        "name": "explain_item",
+        "description": "Attach a conclusion to ONE residual item — this is the "
+                       "output the reconciliation statement is built from, so "
+                       "every unexplained item needs one. `amount` and `period` "
+                       "must match an item the `variance` tool actually "
+                       "returned; anything else is rejected, so you cannot "
+                       "explain an item that does not exist. Set status="
+                       "EXPLAINED only when a tool result establishes what the "
+                       "item is — recognising a name is not establishing it. "
+                       "Set status=UNEXPLAINED when you genuinely could not "
+                       "establish it: that is a real and useful answer, and far "
+                       "better than a plausible guess. `action` is what a person "
+                       "should DO about it in plain words (e.g. 'post the charge "
+                       "to the cashbook', 'recover from the beneficiary', 'ask "
+                       "ICMA to confirm the sweep covers these collections') — "
+                       "for UNEXPLAINED items say what evidence would settle it.",
+        "parameters": {"type": "object", "properties": {
+            "period": {"type": "string", "description": "YYYY-MM of the item"},
+            "amount": {"type": "string",
+                       "description": "the item's signed contribution, exactly "
+                                      "as the variance tool reported it"},
+            "status": {"type": "string", "enum": ["EXPLAINED", "UNEXPLAINED"]},
+            "category": {"type": "string",
+                         "description": "short label, e.g. bank_charge, timing, "
+                                        "pass_through, duplicate, unrecorded_credit"},
+            "what_it_is": {"type": "string",
+                           "description": "plain English, for a reader who has "
+                                          "not seen the records"},
+            "evidence": {"type": "string",
+                         "description": "which tool result established this"},
+            "action": {"type": "string", "description": "what a person should do"}},
+            "required": ["period", "amount", "status", "what_it_is", "action"]}}},
+    {"type": "function", "function": {
+        "name": "residual_groups",
+        "description": "The unexplained residual, clustered by recurring "
+                       "counterparty token — counts, totals, gross, periods and "
+                       "samples per cluster, biggest first. START HERE: this is "
+                       "the triage map. A cluster whose gross is much larger "
+                       "than its net is the pass-through shape (money in that "
+                       "went back out). For each cluster: research the name if "
+                       "it is not already in researched_entities, read the "
+                       "sample narrations, then rule on it with explain_group. "
+                       "The clustering is arithmetic; what a cluster IS remains "
+                       "yours to establish.",
+        "parameters": {"type": "object", "properties": {
+            "min_size": {"type": "integer",
+                         "description": "smallest cluster to report (default 3)"}}}}},
+    {"type": "function", "function": {
+        "name": "explain_group",
+        "description": "Attach ONE conclusion to MANY residual items at once, "
+                       "selected by a narration keyword and optional direction. "
+                       "This is how a real audit handles volume: nobody "
+                       "explains 1,400 bank charges one at a time — they "
+                       "establish what the CLASS is, verify a sample, and rule "
+                       "on the class. The tool returns exactly which items "
+                       "matched and their total, so you see what you ruled on. "
+                       "Use explain_item for anything individually material; "
+                       "use this for the long tail that shares one cause. The "
+                       "same honesty rules apply: status=EXPLAINED needs "
+                       "evidence, and UNEXPLAINED is a valid ruling for a "
+                       "group you could not establish.",
+        "parameters": {"type": "object", "properties": {
+            "contains": {"type": "string",
+                         "description": "narration substring that selects the "
+                                        "group (case-insensitive)"},
+            "direction": {"type": "string", "enum": ["in", "out", "any"],
+                          "description": "restrict to inflows/outflows (default any)"},
+            "max_abs": {"type": "string",
+                        "description": "only items at or below this absolute "
+                                       "amount — protects a big item from being "
+                                       "swept up with small fees"},
+            "status": {"type": "string", "enum": ["EXPLAINED", "UNEXPLAINED"]},
+            "category": {"type": "string"},
+            "what_it_is": {"type": "string"},
+            "evidence": {"type": "string"},
+            "action": {"type": "string"}},
+            "required": ["contains", "status", "what_it_is", "action"]}}},
+    {"type": "function", "function": {
         "name": "record_finding",
         "description": "Record one material conclusion of the engagement. Cite "
                        "every money figure exactly as a tool returned it; "
@@ -299,6 +380,8 @@ class AccountantReport:
     plan_response: str = ""                         # what the human said to it
     questions: list = field(default_factory=list)   # [{"question", "answer"}]
     unverified_summary_figures: list = field(default_factory=list)
+    # Per-residual-item conclusions — what the statement is built from.
+    explanations: list = field(default_factory=list)
     # token accounting, for real per-run cost (prompt/completion/reasoning)
     usage: dict = field(default_factory=lambda: {"prompt": 0, "completion": 0,
                                                  "reasoning": 0, "calls": 0})
@@ -338,6 +421,9 @@ class _Office:
         self.plan: list[str] = []
         self.plan_response: str = ""
         self.questions: list[dict] = []
+        self.explanations: dict = {}       # amount -> per-item conclusion
+        self._residual_idx = None
+        self.called: set[str] = set()      # tools actually invoked this session
 
     # ---- plumbing ----------------------------------------------------------
     def _j(self, obj) -> str:
@@ -368,6 +454,7 @@ class _Office:
         fn = getattr(self, f"t_{name}", None)
         if fn is None:
             return self._j({"error": f"unknown tool '{name}'"})
+        self.called.add(name)          # the evidence gate checks this set
         try:
             out = fn(**args)
         except TypeError as e:
@@ -760,6 +847,222 @@ class _Office:
                 "reminder": "testimony, not proof — verify any figure in it "
                             "before citing it as fact"}
 
+    def t_explain_item(self, period: str, amount: str, status: str,
+                       what_it_is: str, action: str,
+                       category: str = "", evidence: str = ""):
+        """Record a conclusion about one residual item.
+
+        The amount is checked against the real residual before the explanation
+        is accepted. Without that check the model could explain items that were
+        never in the gap, and the statement would fill up with confident prose
+        about money that does not exist.
+        """
+        key = _norm_fig(amount)
+        known = self._residual_index()
+        if key not in known:
+            return {"accepted": False,
+                    "error": ("no residual item with that amount — call "
+                              "`variance` and use an amount it reported. Do not "
+                              "round or re-type it."),
+                    "nearest": known.get("_sample", [])[:5]}
+        pers = known[key].get("periods") or []
+        if period and pers and period not in pers:
+            return {"accepted": False,
+                    "error": f"that amount belongs to {', '.join(pers)}, "
+                             f"not {period}"}
+        st = (status or "").strip().upper()
+        if st not in ("EXPLAINED", "UNEXPLAINED"):
+            return {"accepted": False, "error": "status must be EXPLAINED or UNEXPLAINED"}
+        # An explanation with no evidence is a guess wearing a conclusion's
+        # clothes — the one thing this whole system exists to prevent.
+        if st == "EXPLAINED":
+            bad = self._evidence_gate(evidence)
+            if bad:
+                return bad
+        self.explanations[key] = {
+            "period": (pers[0] if pers else period),
+            "amount": amount,
+            "label": (known[key].get("labels") or [""])[0],
+            "covers": known[key].get("n", 1),   # duplicates share the ruling
+            "status": st, "category": (category or "").strip() or "other",
+            "what_it_is": what_it_is, "evidence": evidence, "action": action,
+        }
+        covered = sum(known[k].get("n", 1) for k in self.explanations if k in known)
+        return {"accepted": True, "items_covered_total": covered,
+                "still_open": max(0, known.get("_count", 0) - covered)}
+
+    # Tools whose output can legitimately ESTABLISH what an item is. The gate
+    # below turns evidence from an asserted string into a checked one: naming a
+    # tool that never ran is rejected at the door, and the rejection is what
+    # forces the model to actually go and call it.
+    _EVIDENCE_TOOLS = ("search_bank", "search_cashbook", "research_term",
+                       "variance", "residual_groups", "offsetting_candidates",
+                       "batch_tieout", "anomalies", "verify_parsing",
+                       "preview_sheet", "supporting_schedules",
+                       "reconciliation_statement", "ingest_summary")
+
+    def _evidence_gate(self, evidence: str):
+        """None when the evidence passes; a rejection dict when it does not."""
+        ev = (evidence or "").lower()
+        named = [t for t in self._EVIDENCE_TOOLS if t in ev]
+        if not named:
+            return {"accepted": False,
+                    "error": ("`evidence` must NAME the tool result that "
+                              "established this (e.g. 'search_bank: sweep out "
+                              "on 04-Mar'). A conclusion with no named source "
+                              "cannot go on a signed statement.")}
+        missing = [t for t in named if t not in self.called]
+        if missing:
+            return {"accepted": False,
+                    "error": (f"evidence cites {', '.join(missing)}, but that "
+                              f"tool has not been called this session. Call it "
+                              f"first — the citation must follow the work, "
+                              f"never replace it.")}
+        return None
+
+    def _residual_index(self) -> dict:
+        """Every residual item, keyed by its exact amount — the whitelist an
+        explanation must land on.
+
+        Amounts REPEAT — the same bank charge lands dozens of times at exactly
+        the same figure — so each entry AGGREGATES every item at that amount
+        (n, periods, labels). Keyed one-per-amount and last-one-wins, the index
+        under-counted the residual and the coverage numbers lied. A ruling on
+        an amount deliberately covers all its duplicates: identical charges
+        have one cause, and the item count is carried so coverage stays honest.
+        """
+        if self._residual_idx is None:
+            year = self._get_year()
+            out: dict = {}
+            sample = []
+            total = 0
+            for m in year.months:
+                for i in m.unexplained:
+                    total += 1
+                    key = _norm_fig(str(i.contribution))
+                    e = out.setdefault(key, {"n": 0, "periods": [], "labels": []})
+                    e["n"] += 1
+                    per = i.period or m.period
+                    if per and per not in e["periods"]:
+                        e["periods"].append(per)
+                    if i.label and i.label not in e["labels"]:
+                        e["labels"].append(i.label)
+                    if len(sample) < 5:
+                        sample.append(str(i.contribution))
+            out["_count"] = total
+            out["_sample"] = sample
+            self._residual_idx = out
+        return self._residual_idx
+
+    def _get_year(self):
+        """The explained year, computed once per office. Four tools used to
+        re-run the whole evidence pass each — minutes of redundant work per
+        engagement turn."""
+        if getattr(self, "_year", None) is None:
+            from .dates import period_key
+            from .variance import EvidenceIndex, explain_year
+            b = self._get_bundle()
+            rows = self._get_rows()
+            idx = EvidenceIndex(b.statement_lines, rows, b.adhoc_tables)
+            allp = sorted({period_key(l.date) for l in b.statement_lines if l.date})
+            self._year = explain_year(b.statement_lines, rows, b.adhoc_tables,
+                                      allp, index=idx)
+        return self._year
+
+    def t_residual_groups(self, min_size: int = 3):
+        """Triage map over the residual. Counting is ours; meaning is the AI's."""
+        from .variance import residual_groups
+        year = self._get_year()
+        groups = residual_groups(year, min_size=max(2, int(min_size or 3)))
+        return {"clusters": [
+            {**g, "total": str(g["total"]), "gross": str(g["gross"]),
+             "sample": [{**sm, "amount": str(sm["amount"])} for sm in g["sample"]]}
+            for g in groups],
+            "how_to_use": ("For each cluster: establish what the counterparty "
+                           "is (researched_entities / research_term), read the "
+                           "sample, then rule with explain_group(contains="
+                           "<token>). gross >> |total| means paired in-and-out "
+                           "movements — check offsetting_candidates before "
+                           "calling anything missing.")}
+
+    def t_explain_group(self, contains: str, status: str, what_it_is: str,
+                        action: str, direction: str = "any",
+                        max_abs: str = "", category: str = "",
+                        evidence: str = ""):
+        """One ruling across every residual item matching a narration pattern.
+
+        The selection is computed HERE, against the real residual — the model
+        names a pattern, the code decides what matches. It cannot quietly widen
+        or narrow the group, and it is told exactly what its ruling covered.
+        """
+        from decimal import Decimal, InvalidOperation
+        st = (status or "").strip().upper()
+        if st not in ("EXPLAINED", "UNEXPLAINED"):
+            return {"accepted": False, "error": "status must be EXPLAINED or UNEXPLAINED"}
+        if st == "EXPLAINED":
+            bad = self._evidence_gate(evidence)
+            if bad:
+                return bad
+        needle = (contains or "").strip().lower()
+        if len(needle) < 3:
+            return {"accepted": False,
+                    "error": "`contains` must be at least 3 characters — a "
+                             "shorter pattern sweeps up unrelated items"}
+        cap = None
+        if str(max_abs or "").strip():
+            try:
+                cap = abs(Decimal(str(max_abs).replace(",", "")))
+            except InvalidOperation:
+                return {"accepted": False, "error": f"max_abs {max_abs!r} is not a number"}
+
+        known = self._residual_index()
+        hit, total, skipped, covered_n = [], Decimal("0"), 0, 0
+        for key, meta in known.items():
+            if key.startswith("_"):
+                continue
+            labels = meta.get("labels") or []
+            if not any(needle in (lb or "").lower() for lb in labels):
+                continue
+            amt = Decimal(key)
+            if direction == "in" and amt <= 0:
+                continue
+            if direction == "out" and amt >= 0:
+                continue
+            if cap is not None and abs(amt) > cap:
+                skipped += meta.get("n", 1)   # matched the words but too big
+                continue
+            hit.append((key, meta, amt))
+            n = meta.get("n", 1)
+            covered_n += n
+            total += amt * n                  # duplicates each sit in the gap
+        if not hit:
+            return {"accepted": False,
+                    "error": f"no residual item matches {contains!r}"
+                             + (f" (but {skipped} matched the words and were "
+                                f"over max_abs — rule on those individually)"
+                                if skipped else "")}
+        for key, meta, amt in hit:
+            self.explanations[key] = {
+                "period": (meta.get("periods") or [""])[0], "amount": key,
+                "label": (meta.get("labels") or [""])[0],
+                "covers": meta.get("n", 1), "status": st,
+                "category": (category or "").strip() or "other",
+                "what_it_is": what_it_is, "evidence": evidence, "action": action,
+            }
+        return {"accepted": True, "items_covered": covered_n,
+                "group_total": str(total),
+                "over_cap_not_covered": skipped,
+                "sample": [{"periods": m.get("periods"), "amount": k,
+                            "n": m.get("n", 1),
+                            "label": ((m.get("labels") or [""])[0])[:60]}
+                           for k, m, _ in hit[:5]],
+                "note": ("This ruling now covers every item listed. If the "
+                         "sample shows anything that does NOT belong, re-rule "
+                         "with a tighter pattern — the last ruling on an item "
+                         "wins."),
+                "still_open": max(0, known.get("_count", 0) - sum(
+                    known[k].get("n", 1) for k in self.explanations if k in known))}
+
     def t_record_finding(self, severity: str, title: str, detail: str,
                          figures: list):
         # every money figure must be grounded — both the ones the model LISTS
@@ -848,11 +1151,47 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                 "for a question. Then call finish(verdict='ANSWERED', "
                 "summary=<the answer, in plain language>).")
     else:
-        task = ("Carry out the reconciliation engagement on the records in "
-                "the data folder now. Propose your plan first; investigate "
-                "before concluding; record findings; then finish.")
+        # Headless (no ask_fn): the human already approved the plan before this
+        # engagement started, and nobody is on the other end of ask_human. Both
+        # tools exist for the interactive route; here they are turns spent
+        # talking to an empty room.
+        opening = (
+            "Carry out the reconciliation engagement on the records in the "
+            "data folder now. The engagement plan was approved by the human "
+            "BEFORE this run started — do NOT call propose_plan, and do NOT "
+            "call ask_human (no one is attached; record open questions as "
+            "findings instead). Investigate before concluding; record "
+            "findings; then finish.\n\n"
+            if ask_fn is None else
+            "Carry out the reconciliation engagement on the records in "
+            "the data folder now. Propose your plan first; investigate "
+            "before concluding; record findings; then finish.\n\n")
+        task = (opening +
+                "The reconciliation statement is built from your explanations, "
+                "so the engagement is not done until EVERY residual item has "
+                "one. Work like an auditor triages: RULE ON CLASSES FIRST, THEN "
+                "THE MATERIAL FEW. Call `variance` to see the residual, then "
+                "use `explain_group` to rule on whole classes sharing one cause "
+                "(charges, sweeps, a detector's pile) — one ruling covers "
+                "hundreds of items and the tool shows exactly what it covered. "
+                "Reserve `explain_item` for the individually material items, "
+                "and mark what you cannot establish UNEXPLAINED with a note on "
+                "what evidence would settle it. An honest UNEXPLAINED is worth more "
+                "than a plausible guess; a missing explanation is worth "
+                "nothing, because the statement then shows the item with no "
+                "cause and no action at all.\n"
+                "Where the unexplained total is much larger gross than net, "
+                "start with `offsetting_candidates` — most of that pile is "
+                "usually one movement recorded twice.")
     messages = [
-        {"role": "system", "content": policy.preamble(policy.ACCOUNTANT) + _SYSTEM},
+        # DOMAIN goes last, and deliberately after the ground rules: it is the
+        # only part of the prompt that describes what differences usually ARE,
+        # so it is the part most likely to be mistaken for permission to assume.
+        # Rule 2a above still governs it — a pattern tells you which tool to
+        # reach for, never what the answer is.
+        {"role": "system",
+         "content": (policy.preamble(policy.ACCOUNTANT) + _SYSTEM
+                     + "\n\n" + policy.DOMAIN)},
         {"role": "user", "content": task},
     ]
     nudged = False
@@ -906,6 +1245,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             break
 
     report.findings = office.findings
+    report.explanations = list(office.explanations.values())
     report.plan = office.plan
     report.plan_response = office.plan_response
     report.questions = office.questions

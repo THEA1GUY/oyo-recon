@@ -1,31 +1,82 @@
-/* ===== OYO Recon — editorial light theme =====
-   One ink, one accent, hairline borders, tabular numerals.
-   Confidence through restraint — this is a financial document, not a game. */
-:root {
-  --paper: #f1f5f9;
+/* ===== Luxeron — enterprise theme, light and dark =====================
+
+   Tokens from the Luxeron Enterprise design system. The app's existing
+   semantic names (--ink, --card, --line …) are MAPPED onto those tokens rather
+   than replaced, so both themes drive all 700 lines below without rewriting
+   them, and a future palette change is one block.
+
+   Dark is the design's default intent (long auditing sessions), but the theme
+   follows the operating system unless a person has chosen, and their choice
+   sticks. Neither theme is a "mode" the product prefers on their behalf.
+
+   FONTS: the design specifies Hanken Grotesk / Inter / JetBrains Mono. This app
+   serves every asset from disk and reaches no CDN — that is a deliberate
+   property of a system holding bank records, not an oversight — so the stacks
+   below name those faces first and fall back to what the machine has. The
+   functional half of the spec survives regardless: money is monospaced so
+   decimal points align down a column, which is what makes a figure scannable.
+   ==================================================================== */
+:root, :root[data-theme="light"] {
+  --paper: #f7f9fb;
   --card: #ffffff;
-  --line: #e6ebf2;
-  --line2: #cbd5e1;
-  --ink: #0f172a;
-  --ink2: #475569;
-  --mut: #64748b;
-  --brand: #2563eb;
-  --brand-d: #1d4ed8;
-  --brand-l: #60a5fa;
-  --brand-soft: #eef4ff;
+  --card2: #f2f4f6;
+  --line: #e0e3e5;
+  --line2: #c3c6d7;
+  --ink: #191c1e;
+  --ink2: #434655;
+  --mut: #737686;
+  --brand: #004ac6;
+  --brand-d: #003ea8;
+  --brand-l: #2563eb;
+  --brand-soft: #dbe1ff;
+  --on-brand: #ffffff;
+  --on-ink: #ffffff;
   --green: #15803d;
   --green-soft: #e9f6ee;
-  --red: #b91c1c;
-  --red-soft: #fdecec;
+  --red: #ba1a1a;
+  --red-soft: #ffdad6;
   --amber: #b45309;
   --amber-soft: #fbf2e6;
-  --r: 12px;
+  /* Anomaly gets its own hue in this system: AI-flagged patterns are not the
+     same claim as an accounting error, and must not borrow error's red. */
+  --anomaly: #6f00be;
+  --anomaly-soft: #f0dbff;
   --shadow: 0 1px 2px rgba(15,23,42,.04), 0 10px 30px -16px rgba(15,23,42,.18);
 }
+:root[data-theme="dark"] {
+  --paper: #0b1326;
+  --card: #171f33;
+  --card2: #131b2e;
+  --line: #2d3449;
+  --line2: #424754;
+  --ink: #dae2fd;
+  --ink2: #c2c6d6;
+  --mut: #8c909f;
+  --brand: #adc6ff;
+  --brand-d: #4d8eff;
+  --brand-l: #d8e2ff;
+  --brand-soft: #00285d;
+  --on-brand: #002e6a;
+  --on-ink: #283044;
+  --green: #7ee2a8;
+  --green-soft: #10331f;
+  --red: #ffb4ab;
+  --red-soft: #93000a;
+  --amber: #ffb786;
+  --amber-soft: #502400;
+  --anomaly: #ddb7ff;
+  --anomaly-soft: #490080;
+  /* Depth in a dark theme comes from tonal layers and hairlines, not from
+     heavier shadow — a strong drop shadow on near-black reads as smudge. */
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px -16px rgba(0,0,0,.6);
+}
+:root { --r: 12px; color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body {
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   background: var(--paper);
   color: var(--ink);
   font-size: 13.5px;
@@ -33,8 +84,15 @@ body {
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
-h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
-.amt, .stat-v, td.amt, .hero-num { font-variant-numeric: tabular-nums; }
+h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em;
+  font-family: "Hanken Grotesk", "Inter", system-ui, sans-serif; }
+.amt, .stat-v, td.amt, .hero-num, .mkpi, .ml-amt {
+  font-family: "JetBrains Mono", ui-monospace, "Cascadia Mono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+/* Tables: hairline dividers, never zebra stripes — the design system forbids
+   them, and on dense financial rows they compete with the status colours. */
+.items tbody tr { border-top: 1px solid var(--line); }
+.items tbody tr:hover { background: var(--card2); }
 
 .app { display: grid; grid-template-columns: 290px 1fr; min-height: 100vh; }
 
@@ -49,7 +107,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .brand { display: flex; align-items: center; gap: 11px; }
 .mark {
   width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center;
-  background: var(--ink); color: #fff; font-size: 16px; font-weight: 600;
+  background: var(--ink); color: var(--on-ink); font-size: 16px; font-weight: 600;
 }
 .brand-name { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
 .brand-sub { font-size: 11.5px; color: var(--mut); }
@@ -61,10 +119,10 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .step-dot {
   width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center;
   font-size: 11px; font-weight: 600; color: var(--mut);
-  border: 1px solid var(--line2); flex: none; transition: all .25s; background: #fff;
+  border: 1px solid var(--line2); flex: none; transition: all .25s; background: var(--card);
 }
-.step.active .step-dot { background: var(--ink); border-color: var(--ink); color: #fff; }
-.step.done .step-dot { background: var(--green); border-color: var(--green); color: #fff; }
+.step.active .step-dot { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.step.done .step-dot { background: var(--green); border-color: var(--green); color: var(--on-ink); }
 .step-title { font-weight: 600; font-size: 13px; flex: 1; }
 .status { font-size: 11px; color: var(--mut); }
 .status.ok { color: var(--green); }
@@ -77,7 +135,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .range label { display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; color: var(--ink2); }
 .range input[type="month"] { font: inherit; font-size: 12px; padding: 5px 7px;
-  border: 1px solid var(--line2); border-radius: 7px; background: #fff;
+  border: 1px solid var(--line2); border-radius: 7px; background: var(--card);
   color: var(--ink); }
 .range input[type="month"]:disabled { opacity: .5; cursor: not-allowed; }
 
@@ -86,7 +144,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .filelist b { color: var(--ink); font-weight: 600; word-break: break-all; }
 .fl-empty { color: var(--mut); font-size: 12px; line-height: 1.5; font-style: italic; }
 .frow { display: flex; flex-direction: column; gap: 5px; padding: 8px 9px;
-        border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+        border: 1px solid var(--line); border-radius: 9px; background: var(--card); }
 .fmain { display: flex; align-items: center; gap: 6px; }
 .fmain b { flex: 1; font-size: 12px; }
 .fctl { display: flex; align-items: center; gap: 6px; }
@@ -100,7 +158,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .frole.r-adhoc     { border-left: 3px solid #9333ea; }
 .frole.r-ignore    { border-left: 3px solid #94a3b8; color: var(--mut); }
 .frole.r-unknown   { border-left: 3px solid #f59e0b; }
-.fwarn { font-size: 10px; font-weight: 600; color: #b45309; background: #fffbeb;
+.fwarn { font-size: 10px; font-weight: 600; color: var(--amber); background: var(--amber-soft);
          border: 1px solid #fde68a; border-radius: 999px; padding: 1px 7px; flex: none; }
 .frm { background: none; border: 0; color: var(--mut); cursor: pointer;
        font-size: 13px; padding: 0 4px; flex: none; }
@@ -110,21 +168,21 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 
 /* ===== buttons ===== */
 .btn {
-  border: 0; background: var(--ink); color: #fff;
+  border: 0; background: var(--ink); color: var(--on-ink);
   border-radius: 8px; padding: 9px 16px; font-size: 13px; font-weight: 600;
   cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
   gap: 8px; justify-content: center; transition: opacity .15s, background .15s;
   font-family: inherit;
 }
 .btn:hover:not(:disabled) { opacity: .85; }
-.btn.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line2); }
+.btn.ghost { background: var(--card); color: var(--ink); border: 1px solid var(--line2); }
 .btn.ghost:hover:not(:disabled) { background: var(--paper); opacity: 1; }
 .btn.link { background: none; border: 0; color: var(--ink2); text-decoration: underline; padding: 9px 4px; }
 .btn.sm { padding: 7px 12px; font-size: 12px; }
 .btn:disabled { opacity: .35; cursor: not-allowed; }
 .btn .spin {
   width: 12px; height: 12px; border: 2px solid rgba(255, 255, 255, .4);
-  border-top-color: #fff; border-radius: 50%; animation: rot .8s linear infinite;
+  border-top-color: currentColor; border-radius: 50%; animation: rot .8s linear infinite;
 }
 .btn.ghost .spin { border-color: rgba(28, 25, 23, .25); border-top-color: var(--ink); }
 @keyframes rot { to { transform: rotate(360deg); } }
@@ -135,7 +193,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--mut); margin-bottom: 5px; }
 .topbar h1 { font-size: 19px; font-weight: 650; }
 #runSelect {
-  background: #fff; border: 1px solid var(--line2); border-radius: 8px;
+  background: var(--card); border: 1px solid var(--line2); border-radius: 8px;
   padding: 8px 10px; font-size: 12.5px; font-family: inherit; color: var(--ink);
   cursor: pointer;
 }
@@ -229,14 +287,14 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 /* ===== ask chat — floating panel, always within reach ===== */
 .ask-launch {
   position: fixed; right: 22px; bottom: 22px; width: 48px; height: 48px;
-  border-radius: 50%; background: var(--ink); color: #fff; border: 0;
+  border-radius: 50%; background: var(--ink); color: var(--on-ink); border: 0;
   cursor: pointer; display: grid; place-items: center; z-index: 60;
   box-shadow: 0 8px 24px rgba(28, 25, 23, .28); transition: transform .15s;
 }
 .ask-launch:hover { transform: scale(1.06); }
 .ask-launch .dot {
   position: absolute; top: 1px; right: 1px; width: 11px; height: 11px;
-  border-radius: 50%; background: var(--red); border: 2px solid #fff;
+  border-radius: 50%; background: var(--red); border: 2px solid var(--card);
 }
 .ask-panel {
   position: fixed; right: 22px; bottom: 82px;
@@ -284,7 +342,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
   border-top: 1px solid var(--line);
 }
 .ask-form input {
-  flex: 1; background: #fff; color: var(--ink); border: 1px solid var(--line2);
+  flex: 1; background: var(--card); color: var(--ink); border: 1px solid var(--line2);
   border-radius: 8px; padding: 10px 14px; font-size: 13.5px; outline: none;
   font-family: inherit; transition: border-color .15s, box-shadow .15s;
 }
@@ -316,7 +374,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
   display: flex; gap: 8px; align-items: center;
 }
 .modal-foot input {
-  flex: 1; background: #fff; color: var(--ink); border: 1px solid var(--line2);
+  flex: 1; background: var(--card); color: var(--ink); border: 1px solid var(--line2);
   border-radius: 8px; padding: 9px 13px; font-size: 13px; outline: none;
   font-family: inherit;
 }
@@ -325,7 +383,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 /* ===== toasts ===== */
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 10px; z-index: 80; }
 .toast {
-  background: var(--ink); color: #fff; border-radius: 8px; padding: 11px 16px;
+  background: var(--ink); color: var(--on-ink); border-radius: 8px; padding: 11px 16px;
   font-size: 12.5px; box-shadow: 0 8px 24px rgba(28, 25, 23, .25);
   animation: fade .25s both; max-width: 380px;
 }
@@ -340,7 +398,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 }
 
 /* ===== Luxeron blue refit ===== */
-.mark { background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: #fff;
+.mark { background: linear-gradient(135deg, var(--brand-l), var(--brand-d)); color: var(--on-brand);
         box-shadow: 0 6px 14px -6px rgba(37, 99, 235, .55); }
 .mark svg { display: block; }
 
@@ -348,7 +406,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .btn { background: linear-gradient(180deg, #3b82f6, var(--brand));
        box-shadow: 0 8px 16px -8px rgba(37, 99, 235, .5); }
 .btn:hover:not(:disabled) { opacity: 1; filter: brightness(1.06); }
-.btn.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line2); box-shadow: none; }
+.btn.ghost { background: var(--card); color: var(--ink); border: 1px solid var(--line2); box-shadow: none; }
 .btn.ghost:hover:not(:disabled) { background: var(--brand-soft); border-color: var(--brand-l);
   color: var(--brand-d); filter: none; }
 .btn.link { background: none; box-shadow: none; color: var(--brand-d); }
@@ -382,7 +440,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .dropzone {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 5px; text-align: center; padding: 22px 14px; border: 1.5px dashed var(--line2);
-  border-radius: 12px; background: #fff; cursor: pointer; color: var(--ink2);
+  border-radius: 12px; background: var(--card); cursor: pointer; color: var(--ink2);
   transition: border-color .15s, background .15s, box-shadow .15s;
 }
 .dropzone:hover { border-color: var(--brand-l); background: var(--brand-soft); }
@@ -400,7 +458,7 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 
 /* ===== month-by-month reconciliation cards ===== */
 .month-card {
-  border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 10px;
+  border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 14px;
   background: var(--card); overflow: hidden;
   box-shadow: 0 1px 2px rgba(15,23,42,.03);
   transition: box-shadow .2s;
@@ -412,11 +470,12 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
   padding: 14px 18px; cursor: pointer; user-select: none;
   transition: background .15s;
 }
-.month-head:hover { background: #f8fafc; }
+.month-head:hover { background: var(--card2); }
 .month-title { display: flex; align-items: center; gap: 10px; min-width: 200px; }
 .month-label { font-weight: 650; font-size: 14px; }
 .month-kpis { display: flex; gap: 16px; flex: 1; flex-wrap: wrap; }
-.mkpi { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.mkpi { font-size: 12px; color: var(--ink2); white-space: nowrap;
+  margin-right: 18px; line-height: 2; }
 .mkpi b { color: var(--ink); font-weight: 600; margin-right: 3px; }
 /* Severity, not sign. .pos/.neg kept only so any stale markup still renders. */
 .mkpi.ok  { color: var(--green); }
@@ -634,8 +693,20 @@ table.items tr:last-child td { border-bottom: 0; }
 @media print {
   .sidebar, .topbar, .ask-launch, .toast, .no-print, #dash { display: none !important; }
   .app { display: block; }
-  :root { --paper: #fff; --card: #fff; }
-  body { background: #fff; font-size: 10.5pt; }
+  /* Print is ALWAYS the light palette. Overriding only the background left
+     the dark theme's near-white --ink in place, which prints as blank paper —
+     and the thing being printed is a statement someone signs. Every token that
+     carries contrast is reset, not just the surface. */
+  :root, :root[data-theme="dark"] {
+    --paper: #fff; --card: #ffffff; --card2: #f7f9fb;
+    --ink: #191c1e; --ink2: #434655; --mut: #737686;
+    --line: #d5d9dd; --line2: #b6bbc2;
+    --brand: #004ac6; --brand-d: #003ea8; --brand-l: #2563eb;
+    --green: #15803d; --red: #ba1a1a; --amber: #a1522a;
+    --on-ink: #ffffff; --on-brand: #ffffff;
+    --shadow: none;
+  }
+  body { background: var(--card); font-size: 10.5pt; }
   .statement { max-width: none; padding: 0; }
 
   /* A section split across a page break is unreadable, and a signed sheet that
@@ -668,7 +739,16 @@ table.items tr:last-child td { border-bottom: 0; }
 
 /* Out-of-window disclosure: records the chosen period left out */
 .notice { border-radius: 10px; padding: 14px 16px; margin: 0 0 16px; font-size: 14px; }
-.notice.warn { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber); }
+.notice.warn { background: var(--card); color: var(--ink2);
+  border: 1px solid var(--line); border-left: 3px solid var(--amber); }
+.notice.warn > summary, .notice.warn b { color: var(--amber); }
+.notice.warn summary { cursor: pointer; font-weight: 650; list-style: none;
+  display: flex; align-items: center; gap: 8px; }
+.notice.warn summary::-webkit-details-marker { display: none; }
+.notice.warn summary::after { content: "▸"; margin-left: auto; color: var(--mut);
+  transition: transform .15s; }
+.notice.warn[open] summary::after { transform: rotate(90deg); }
+.notice.warn .n-body { margin-top: 10px; }
 .notice b { display: block; margin-bottom: 6px; }
 .notice ul { margin: 0; padding-left: 18px; }
 .notice li { margin: 3px 0; line-height: 1.45; }
@@ -683,10 +763,12 @@ table.items tr:last-child td { border-bottom: 0; }
 .btn.danger { border-color: var(--red); color: var(--red); }
 
 /* Non-fatal problems: a failed step must never look like an empty answer */
-.notice.bad { background: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
+.notice.bad { background: var(--card); color: var(--ink2);
+  border: 1px solid var(--line); border-left: 3px solid var(--red); }
+.notice.bad b { color: var(--red); }
 .notice-note { margin-top: 8px; font-size: 12.5px; opacity: .85; }
 .warnmark { display:inline-grid; place-items:center; width:15px; height:15px;
-  border-radius:50%; background:var(--amber); color:#fff; font-size:10px;
+  border-radius:50%; background:var(--amber); color:var(--on-ink); font-size:10px;
   font-weight:800; vertical-align:middle; }
 
 /* Coverage table — counts, ranked by whether they need a human. */
@@ -701,3 +783,74 @@ table.items tr:last-child td { border-bottom: 0; }
 .pairs tr.ok  td.amt:first-child { color: var(--green); font-weight: 650; }
 .pairs tr.warn td.amt:first-child { color: var(--amber); font-weight: 650; }
 .pairs td.desc { font-size: 12.5px; max-width: 30ch; }
+
+/* ---- The investigation: the AI's conclusions, and their standing. ------- */
+.invcard { border-left: 3px solid var(--brand); }
+.inv-summary { font-size: 13.5px; line-height: 1.62; color: var(--ink);
+  background: var(--card2, #f8fafc); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px 16px; margin: 12px 0 16px;
+  white-space: pre-wrap; max-width: 78ch; }
+.inv-meta { font-size: 12px; color: var(--mut); margin: 12px 0 0; }
+.findings td.desc { max-width: 52ch; }
+.findings .f-detail { font-size: 12.5px; color: var(--ink2); margin-top: 4px;
+  line-height: 1.5; }
+.findings tr.bad td:first-child, .plan tr.warn td:first-child { font-weight: 650; }
+/* The basis for a cause, set quieter than the cause itself. */
+.items .ev { font-size: 11.5px; color: var(--mut); margin-top: 3px;
+  font-style: italic; }
+.plan td.do { font-size: 12.5px; max-width: 34ch; }
+.plan td.desc { max-width: 30ch; }
+
+/* ---- Theme toggle ------------------------------------------------------ */
+.themebtn { background: none; border: 1px solid var(--line2); color: var(--ink2);
+  border-radius: 8px; width: 32px; height: 32px; cursor: pointer; font-size: 14px;
+  display: grid; place-items: center; padding: 0; line-height: 1; }
+.themebtn:hover { border-color: var(--brand); color: var(--brand); }
+
+/* Toggle lives in the sidebar, which is visible on every view. The topbar is
+   not rendered on the front door, so a control placed there is missing exactly
+   when someone first wants to change the theme. */
+.side-theme { display: flex; align-items: center; gap: 9px; padding: 0 18px 12px; }
+.side-theme .st-label { font-size: 12px; color: var(--mut); }
+
+/* ---- Tabs ------------------------------------------------------------- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line);
+  margin: 0 0 22px; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { background: none; border: 0; border-bottom: 2.5px solid transparent;
+  color: var(--ink2); font-size: 14.5px; font-weight: 650;
+  font-family: "Hanken Grotesk", "Inter", system-ui, sans-serif;
+  padding: 13px 18px; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 8px; margin-bottom: -1px; }
+.tab:hover { color: var(--ink); }
+.tab.on { color: var(--brand); border-bottom-color: var(--brand); }
+.tab .tcount { font-size: 11px; font-weight: 700; background: var(--card2);
+  color: var(--mut); border-radius: 9999px; padding: 1px 7px;
+  font-family: ui-monospace, monospace; }
+.tab.on .tcount { background: var(--brand-soft); color: var(--brand); }
+
+/* Detector grid — counts, with what each one actually means underneath. */
+.fgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px; margin-top: 14px; }
+.fcell { border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--card2); padding: 14px 15px; }
+.fc-n { font-size: 26px; font-weight: 700; letter-spacing: -.02em;
+  font-family: ui-monospace, "Consolas", monospace; }
+.fc-t { font-size: 13px; font-weight: 650; margin-top: 2px; }
+.fc-w { font-size: 12px; color: var(--ink2); margin-top: 5px; line-height: 1.5; }
+
+/* Print takes the whole report, not whichever tab happened to be open. */
+@media print { .tabpane[hidden] { display: block !important; } .tabs { display: none; } }
+
+/* Chart controls — quiet until wanted. Style only; the data never changes. */
+.cctl { display: flex; justify-content: flex-end; margin: 2px 0 6px; }
+.cctl select { font: inherit; font-size: 11.5px; color: var(--ink2);
+  background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+  padding: 3px 7px; cursor: pointer; }
+.cctl select:hover { border-color: var(--brand); }
+
+/* Sidebar sections: collapsible, quiet headers. */
+.side-sec > summary.side-h, .side-h { cursor: pointer; list-style: none;
+  font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--mut);
+  text-transform: uppercase; padding: 2px 0 8px; }
+.side-sec > summary.side-h::-webkit-details-marker { display: none; }

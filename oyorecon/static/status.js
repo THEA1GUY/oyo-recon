@@ -100,3 +100,38 @@ const LUXSTATUS = (() => {
 
   return { LABEL, label, severityOf, severityClass, runState, proofClaim };
 })();
+
+
+/* ===========================================================================
+   Theme. Follows the operating system until a person chooses, then their
+   choice sticks. Applied before first paint (see index.html) so the page never
+   flashes the wrong theme — a white flash at 2am is exactly the eye strain the
+   dark theme exists to avoid.
+   ======================================================================== */
+const LUXTHEME = (() => {
+  const KEY = "luxeron_theme";
+  const os = () => (window.matchMedia
+    && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const stored = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
+
+  function apply(t) { document.documentElement.setAttribute("data-theme", t); }
+  function current() { return document.documentElement.getAttribute("data-theme") || os(); }
+  function init() {
+    apply(stored() || os());
+    // Keep following the OS for anyone who has NOT expressed a preference.
+    if (window.matchMedia) {
+      window.matchMedia("(prefers-color-scheme: dark)")
+        .addEventListener("change", (e) => { if (!stored()) apply(e.matches ? "dark" : "light"); });
+    }
+  }
+  function toggle() {
+    const t = current() === "dark" ? "light" : "dark";
+    apply(t);
+    try { localStorage.setItem(KEY, t); } catch { /* private mode: session only */ }
+    const b = document.querySelector("[data-theme-toggle]");
+    if (b) { b.textContent = t === "dark" ? "☀" : "☾";
+             b.title = `Switch to ${t === "dark" ? "light" : "dark"} theme`; }
+    return t;
+  }
+  return { init, toggle, current };
+})();
