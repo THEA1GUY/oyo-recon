@@ -400,7 +400,7 @@ function resultCardHTML(rec) {
         <button class="mlink" data-month="${safe(m.period)}" type="button">
           <span class="ml-name">${safe(mName(m.period))}</span>
           <span class="ml-amt">${money(m.variance)}</span>
-          <span class="tag ${m.status === "REVIEW" ? "warn" : "mut"}">${safe(m.status)}</span>
+          <span class="tag ${LUXSTATUS.severityClass(m)}">${safe(LUXSTATUS.label(m.status))}</span>
         </button>`).join("")}
       ${review.length > 12
         ? `<p class="rc-l" style="padding:6px 10px">…and ${review.length - 12} more in the full report.</p>`
@@ -410,19 +410,19 @@ function resultCardHTML(rec) {
   return `
   <div class="rescard">
     <div class="rc-head">
-      <h3>Reconciliation complete — run #${safe(rec.run_id)}</h3>
-      <p>${months.length} month${months.length === 1 ? "" : "s"} reconciled${
+      <h3>Run #${safe(rec.run_id)} — ${safe(LUXSTATUS.runState(rec).headline)}</h3>
+      <p>${months.length} month${months.length === 1 ? "" : "s"} processed${
         ys.period_from ? " · " + safe(ys.period_from) + " → " + safe(ys.period_to) : ""}</p>
     </div>
     <div class="rc-figs">
-      ${figure(diff, "difference · bank − cashbook", "money")}
-      ${figure(unrec, "unreconciled variance", "money", unrecCls)}
+      ${figure(diff, "closing difference at year end · bank − cashbook", "money")}
+      ${figure(unrec, "still unexplained · total across all months", "money", unrecCls)}
       ${figure(ys.months_needing_review, "months needing review", "count")}
     </div>
     ${monthLinks}
     <div class="rc-foot">
       <button class="btn sm" data-open-report type="button">Open the full report</button>
-      <button class="btn ghost sm" data-print-all type="button">Print whole report</button>
+      <button class="btn ghost sm" data-print-all type="button">Print report</button>
       ${STATE && STATE.report_ready
         ? `<a class="btn link sm" href="/download">Download Excel</a>` : ""}
     </div>
@@ -640,9 +640,17 @@ async function askPeriod() {
 
   const known = span.from
     ? `The data covers <b>${safe(mName(span.from))}</b> to
-       <b>${safe(mName(span.to))}</b>.`
+       <b>${safe(mName(span.to))}</b> — that is what the boxes start on, not a
+       limit. Type any month or year you want.`
     : `I could not read a month range from the files, so I'll use the engine's
        full span unless you set one.`;
+
+  // The button that HONOURS the boxes leads. The old order put "full span"
+  // first, so editing the months and clicking the obvious button silently threw
+  // the edit away — it read as the picker refusing to leave the detected year.
+  const fullLabel = span.from
+    ? `Ignore the boxes — do all of ${safe(mName(span.from))} to ${safe(mName(span.to))}`
+    : "Reconcile everything";
 
   const ans = await askInline({
     title: "Which months should I reconcile?",
@@ -652,8 +660,8 @@ async function askPeriod() {
         <label>To <input type="month" data-to value="${safe(span.to)}"></label>
       </div>`,
     buttons: [
-      { label: span.from ? "Reconcile the full span" : "Reconcile everything", kind: "", value: "full" },
-      { label: "Use the months above", kind: "ghost", value: "range" },
+      { label: "Reconcile the months above", kind: "", value: "range" },
+      { label: fullLabel, kind: "ghost", value: "full" },
       { label: "Cancel", kind: "ghost", value: "cancel" },
     ],
     focus: false,
@@ -667,6 +675,15 @@ async function askPeriod() {
   if (from && to && from > to) {
     sayAgent("<p>The <b>From</b> month is after the <b>To</b> month — using the full span instead.</p>");
     return { from: span.from, to: span.to };
+  }
+  // Say so out loud when the chosen window reaches past the data. It is a legal
+  // choice (those months simply come out empty), but a silent empty month looks
+  // identical to a month that genuinely balanced to nothing.
+  if (span.from && from && to && (from < span.from || to > span.to)) {
+    sayAgent(`<p>Noted — <b>${safe(mName(from))}</b> to <b>${safe(mName(to))}</b>
+      reaches outside the ${safe(mName(span.from))}–${safe(mName(span.to))} the
+      files actually cover. I'll run it as asked; the months with no data will
+      come back empty rather than balanced.</p>`);
   }
   return { from, to };
 }

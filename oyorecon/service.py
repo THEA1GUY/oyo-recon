@@ -420,13 +420,74 @@ def _window_notice(bundle, window) -> dict | None:
             "undated_excluded": ex.get("undated", 0)}
 
 
+# The categories the statement knows how to name and give an action for. A
+# reason that is not one of these is NOT quietly relabelled as routine — it
+# becomes "other", which the statement titles "Unclassified — needs a human".
+_CATEGORIES = {
+    "bank_charge", "direct_credit", "reversal", "timing", "pass_through",
+    "opening_difference", "duplicate", "erroneous_payment",
+    "unrecorded_credit", "unrecorded_debit",
+}
+
+
+def _category_of(reason: str) -> str:
+    """Map a variance reason onto a statement category, or 'other'.
+
+    Reasons are written for humans ("timing — cleared next month"), so only the
+    leading clause is meaningful as a key.
+    """
+    head = (reason or "").split("—")[0].strip().lower()
+    key = "_".join(head.split())
+    if key in _CATEGORIES:
+        return key
+    # tolerate plurals/near-misses without inventing a category
+    for c in _CATEGORIES:
+        if key.startswith(c) or c.startswith(key) and key:
+            return c
+    return "other"
+
+
+def _rate(total: int, matched: int) -> float:
+    """Percent of lines paired. Zero lines is 0%, not a division by zero."""
+    return round(100.0 * matched / total, 1) if total else 0.0
+
+
+def _materiality(period_activity: Decimal, run_avg_activity: Decimal) -> Decimal:
+    """How large an unexplained amount must be before it warrants alarm.
+
+    Derived entirely from this client's own money: a share of what actually
+    moved through the account this period, floored by a share of the run's
+    average period so a quiet month cannot make small change look serious.
+    Both shares are settings, so no figure here belongs to any one client.
+    """
+    pct = settings.materiality_pct / Decimal("100")
+    floor_pct = settings.materiality_floor_pct / Decimal("100")
+    return quantize(max(abs(period_activity) * pct, abs(run_avg_activity) * floor_pct))
+
+
+def _severity(unexplained_gross: Decimal, materiality: Decimal, adds_up: bool) -> str:
+    """clean | attention | severe | broken — what the COLOUR should mean.
+
+    Judged on gross, not net: two unexplained halves of the same movement can
+    net to nothing while both remain unexplained, and netting them away would
+    paint the worst months green. Judged on size, never on sign — money missing
+    from the bank and money missing from the books are equally unexplained.
+    """
+    if not adds_up:
+        return "broken"
+    if unexplained_gross == Decimal("0"):
+        return "clean"
+    return "severe" if unexplained_gross >= materiality else "attention"
+
+
 def run_variance_only() -> dict:
     """The variance-first reconciliation with no plan and no matching stack —
     just the exact gap and its decomposition. Read-only, so it is the quickest
     way to see the investigator engine's output while testing."""
     from .dates import period_key
     from .matching import cashbook_rows
-    from .variance import EvidenceIndex, explain_year, residual_items
+    from .variance import (EvidenceIndex, explain_year, offsetting_summary,
+                           residual_items)
 
     bundle = _ingest_cached()
     rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
@@ -488,7 +549,8 @@ def run_reconcile(period_from: str | None = None,
     # (or the AI investigator) explains. There is no separate matching "engine"
     # deciding the number — matching only ever EXPLAINS the gap.
     from .dates import period_key
-    from .variance import EvidenceIndex, explain_year, residual_items
+    from .variance import (EvidenceIndex, explain_year, offsetting_summary,
+                           residual_items)
 
     # Opening balances come from the documents themselves — the statement's own
     # stated opening and the cashbook's own opening row. Nothing is hardcoded.
@@ -566,8 +628,16 @@ def run_reconcile(period_from: str | None = None,
     matched_bank = {i for mt in result.matches for i in mt.bank_indexes}
     matched_cb = {i for mt in result.matches for i in mt.cashbook_row_indexes}
 
+    # The run's own yardstick for "a normal month", used to floor materiality so
+    # a quiet period cannot make small change look serious. Derived from the
+    # data in hand — nothing about any client is assumed.
+    _acts = [quantize(sum((abs(x.amount) for x in bank_by_p.get(mm.period, [])),
+                          Decimal("0"))) for mm in vyear.months]
+    avg_activity = (quantize(sum(_acts, Decimal("0")) / len(_acts)) if _acts
+                    else Decimal("0"))
+
     monthly_output = []
-    for m in vyear.months:
+    for m in vyear.months:  # noqa: PLR1702
         bl, cr = bank_by_p.get(m.period, []), cb_by_p.get(m.period, [])
         b_cred = quantize(sum((x.amount for x in bl if x.amount > 0), Decimal("0")))
         b_deb = quantize(sum((x.amount for x in bl if x.amount < 0), Decimal("0")))
@@ -575,6 +645,9 @@ def run_reconcile(period_from: str | None = None,
         c_deb = quantize(sum((x.total for x in cr if x.total < 0), Decimal("0")))
         b_close = quantize(bank_open + b_cred + b_deb)
         c_close = quantize(cb_open + c_cred + c_deb)
+
+        matched_bank_m = {x.row_index for x in bl if x.row_index in matched_bank}
+        matched_cb_m = {x.row_index for x in cr if x.row_index in matched_cb}
 
         explained = [i for i in m.items if i.reason]
         unexplained = sorted(m.unexplained, key=lambda i: -abs(i.contribution))
@@ -588,30 +661,89 @@ def run_reconcile(period_from: str | None = None,
         # Lead with what NEEDS ATTENTION, then the settled items. A reader
         # should see the worklist first, not a wall of "already handled". The
         # action wording is plain English, not a bare "none".
-        rows_out = []
-        # 1) unexplained — the actual worklist, biggest first
-        for i in unexplained[:40]:
-            rows_out.append({
-                "group": "unexplained", "description": i.label,
-                "amount": str(i.contribution),
+        recon_items = []
+        # 1) unexplained — the actual worklist, biggest first.
+        #
+        # EVERY unexplained item is listed, not the top 40. The proof adds these
+        # up, so a capped list would leave a remainder that looks like missing
+        # money when it is really just a display limit. Volume is a rendering
+        # problem (the statement collapses big groups); it is not a reason to
+        # under-report the gap.
+        for i in unexplained:
+            recon_items.append({
+                "category": "other", "side": i.side,
+                "date": i.date.isoformat() if i.date else "",
+                "description": i.label, "amount": str(i.contribution),
                 "root_cause": "no explanation yet — needs investigation",
-                "action_required": "Investigate"})
+                "action": "Investigate"})
         # 2) explained but low-confidence — a human should glance at these
         # 3) explained and settled — accounted for, nothing to do
         for i in explained:
             if i.contribution == Decimal("0"):
                 continue                     # settled to nothing (paired reversal)
             settled = i.confidence == "high"
-            rows_out.append({
-                "group": i.reason.split("—")[0].strip(),
+            recon_items.append({
+                "category": _category_of(i.reason), "side": i.side,
+                "date": i.date.isoformat() if i.date else "",
                 "description": i.label, "amount": str(i.contribution),
                 "root_cause": i.evidence or i.reason,
-                "action_required": ("Settled — no action" if settled
-                                    else "Confirm")})
+                "action": ("Settled — no action" if settled else "Confirm")})
+
+        # The month list and the statement render the SAME list under two names.
+        # They used to be built separately, drifted apart, and disagreed on
+        # screen — the list showing a residual while the statement said the
+        # books tied. One source, two projections.
+        rows_out = [{"group": r["category"], "description": r["description"],
+                     "amount": r["amount"], "root_cause": r["root_cause"],
+                     "action_required": r["action"]} for r in recon_items]
+
+        # TWO different questions, previously muddled into one number.
+        #
+        #   (a) Does the page ADD UP?  opening gap + every listed item = closing
+        #       gap. Pure arithmetic. The engine's invariant says the items sum
+        #       to the variance, so this ties or the engine is broken — and if
+        #       it is broken the reader must see it, hence `proof_gap`.
+        #
+        #   (b) Is the gap EXPLAINED?  a listed item still says "Investigate"
+        #       until someone gives it a reason. Listing is not explaining.
+        #
+        # A month is RECONCILED only when both hold. The old code answered (a)
+        # and printed the answer as if it were (b).
+        listed = quantize(sum((Decimal(r["amount"]) for r in recon_items), Decimal("0")))
+        proof_gap = quantize(
+            (quantize(bank_open - cb_open) + listed) - quantize(b_close - c_close))
+        unexplained_value = quantize(sum((i.contribution for i in unexplained), Decimal("0")))
+        unexplained_gross = quantize(sum((abs(i.contribution) for i in unexplained), Decimal("0")))
+        explained_gross = quantize(sum((abs(i.contribution) for i in explained), Decimal("0")))
+        adds_up = proof_gap == Decimal("0")
+        ties = adds_up and not unexplained
+
+        # Progress, not a verdict. "Nothing unexplained" is the right bar to
+        # PASS, but as the only signal it flattens every month to REVIEW and
+        # hides whether the work is going well. This says how far along it is.
+        total_gross = quantize(explained_gross + unexplained_gross)
+        explained_pct = (round(100.0 * float(explained_gross / total_gross), 1)
+                         if total_gross else 100.0)
+        activity = quantize(abs(b_cred) + abs(b_deb))
+        materiality = _materiality(activity, avg_activity)
+        severity = _severity(unexplained_gross, materiality, adds_up)
 
         monthly_output.append({
             "period": m.period,
-            "status": "RECONCILED" if m.residual == Decimal("0") else "REVIEW",
+            # Three rungs, not two. Everything-or-nothing marked every month
+            # alike and buried which one an auditor should open first.
+            "status": ("RECONCILED" if ties else
+                       "MATERIAL" if severity == "severe" else "REVIEW"),
+            "proof_gap": str(proof_gap),          # ≠0 means the page does not add up
+            "adds_up": adds_up,
+            "unexplained_count": len(unexplained),
+            "unexplained_value": str(unexplained_value),
+            "unexplained_gross": str(unexplained_gross),
+            "explained_gross": str(explained_gross),
+            "explained_pct": explained_pct,       # progress, 0–100
+            "severity": severity,                 # clean|attention|severe|broken
+            "materiality": str(materiality),      # the bar this month was judged against
+            "activity": str(activity),
             "variance": str(m.residual),
             "difference": str(m.variance),
             "explained_total": str(quantize(m.variance - m.residual)),
@@ -629,9 +761,20 @@ def run_reconcile(period_from: str | None = None,
             "matched_count": len([i for i in (x.row_index for x in bl) if i in matched_bank]),
             "unmatched_bank_count": len([x for x in bl if x.row_index not in matched_bank]),
             "unmatched_cashbook_count": len([x for x in cr if x.row_index not in matched_cb]),
-            "match_rate": None,
+            # Both counts, or the reader gets "-7/0". The statement shows rows
+            # PAIRED as (total - unmatched), which goes negative the moment the
+            # total is missing — an impossible figure that looked like a maths
+            # bug when it was really an unpopulated field.
+            "bank_line_count": len(bl),
+            "cashbook_line_count": len(cr),
+            "match_rate": _rate(len(bl) + len(cr), len(matched_bank_m) + len(matched_cb_m)),
             "needs_confirmation_count": len(unexplained),
             "variance_items": rows_out,
+            "reconciling_items": recon_items,
+            # What the listed items FAIL to account for. Zero whenever the
+            # engine's invariant holds; anything else is an arithmetic fault in
+            # this system, not a finding about the client's books.
+            "variance_residual": str(quantize(-proof_gap)),
             "narrative": "", "action_plan": [],
         })
         bank_open, cb_open = b_close, c_close
@@ -649,6 +792,11 @@ def run_reconcile(period_from: str | None = None,
         "residual_worklist": [
             {"period": i["period"], "amount": str(i["amount"]), "line": i["line"]}
             for i in residual_items(vyear, limit=30)],
+        # How much of the unexplained pile cancels within itself — a
+        # measurement. The PAIRS are the investigator's to establish (it has an
+        # offsetting_candidates tool); naming them here from amount overlap
+        # would be this module guessing meaning, which it must not do.
+        "offsetting": offsetting_summary(vyear),
     }
 
     out = {

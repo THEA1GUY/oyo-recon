@@ -418,7 +418,12 @@ ul.plain li { margin: 5px 0; font-size: 13px; }
 .month-kpis { display: flex; gap: 16px; flex: 1; flex-wrap: wrap; }
 .mkpi { font-size: 12px; color: var(--ink2); white-space: nowrap; }
 .mkpi b { color: var(--ink); font-weight: 600; margin-right: 3px; }
-.mkpi.pos { color: var(--green); } .mkpi.neg { color: var(--red); }
+/* Severity, not sign. .pos/.neg kept only so any stale markup still renders. */
+.mkpi.ok  { color: var(--green); }
+.mkpi.warn { color: var(--amber); }
+.mkpi.bad { color: var(--red); font-weight: 600; }
+.mkpi.mut { color: var(--mut); font-weight: 400; }
+.mkpi.pos, .mkpi.neg { color: inherit; }
 .chevron {
   font-size: 12px; color: var(--mut); transition: transform .2s; flex: none;
 }
@@ -683,3 +688,16 @@ table.items tr:last-child td { border-bottom: 0; }
 .warnmark { display:inline-grid; place-items:center; width:15px; height:15px;
   border-radius:50%; background:var(--amber); color:#fff; font-size:10px;
   font-weight:800; vertical-align:middle; }
+
+/* Coverage table — counts, ranked by whether they need a human. */
+.cov td.why { color: var(--ink2); font-size: 12.5px; }
+.cov tr.ok  td.amt { color: var(--green); font-weight: 650; }
+.cov tr.warn td.amt { color: var(--amber); font-weight: 650; }
+.cov tr.bad td.amt { color: var(--red); font-weight: 700; }
+.hero-note { font-size: 12.5px; color: var(--ink2); margin: 10px 0 0;
+             max-width: 62ch; line-height: 1.5; }
+
+/* Proposed pairs — amber until a human confirms; green only when exact. */
+.pairs tr.ok  td.amt:first-child { color: var(--green); font-weight: 650; }
+.pairs tr.warn td.amt:first-child { color: var(--amber); font-weight: 650; }
+.pairs td.desc { font-size: 12.5px; max-width: 30ch; }

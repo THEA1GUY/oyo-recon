@@ -137,8 +137,8 @@
     <section id="convo" hidden></section>
 
     <div class="report-nav no-print" id="reportNav" hidden>
-      <button class="btn ghost sm" data-back-convo type="button">← Back to the conversation</button>
-      <button class="btn ghost sm" data-print-report type="button">Print whole report</button>
+      <button class="btn ghost sm" data-back-convo type="button">← Overview</button>
+      <button class="btn ghost sm" data-print-report type="button">Print report</button>
     </div>
 
     <section id="dash"><!-- dashboard renders here --></section>
@@ -200,6 +200,7 @@
 <script src="/static/chart.js"></script>
 <!-- chat.js first: it only publishes window.CHAT, and app.js calls CHAT.build()
      on boot. It reads app.js's helpers through window.LUX, never at load time. -->
+<script src="/static/status.js?v=1"></script>
 <script src="/static/chat.js?v=5"></script>
 <script src="/static/app.js?v=6"></script>
 </body>

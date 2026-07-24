@@ -168,7 +168,7 @@ def _verdict(bulk_off_by: Optional[Decimal], matched_n: int,
                          "total exactly")
     if bulk_off_by is not None:
         from .money import format_money
-        return ("NEAR", f"POSSIBLE — closest bank transfer is off by "
+        return ("NEAR", f"POSSIBLE — closest matching bank transfer differs by "
                         f"{format_money(bulk_off_by)}; needs a human eye")
     if pct >= 90:
         return ("INDIVIDUAL", f"PAID INDIVIDUALLY — {pct:.0f}% of staff "

@@ -164,16 +164,25 @@ function renderDash(r) {
   const monthly = r.monthly_results || [];
   const yearSummary = r.year_summary || {};
 
-  const proof = t.consistent
-    ? `<span class="ok">${CHECK} Every naira of the gap is accounted for</span>`
-    : '<span class="bad">The gap does not add up — investigate</span>';
+  // Same claim as the statement's, from the same function — it used to be a
+  // second hand-written copy, so fixing one left the other lying.
+  const openItems = monthly.reduce((n, m) => n + (m.unexplained_count || 0), 0);
+  const claim = LUXSTATUS.proofClaim(t.consistent !== false, openItems);
+  const proof = `<span class="${claim.ok ? "ok" : "bad"}">${
+    claim.ok ? CHECK : ""} ${esc(claim.text)}</span>`;
 
   // ============= NEW: Month-by-month reconciliation cards =============
   const monthCards = monthly.map((m, idx) => {
     const mLabel = monthName(m.period);
-    const statusCls = m.status === "RECONCILED" ? "ok" : m.status === "REVIEW" ? "warn" : "mut";
+    // COLOUR MEANS SEVERITY, NEVER SIGN. Sign only says which side is short —
+    // it carries no judgement, so painting a huge unexplained inflow green and
+    // a trivial shortfall red told the reader the opposite of the truth. The
+    // minus sign already shows direction; colour is reserved for "how much of
+    // this still needs a human", measured against the client's own materiality.
+    const sev = m.severity || (m.adds_up === false ? "broken" : "attention");
+    const statusCls = { clean: "ok", attention: "warn", severe: "bad", broken: "bad" }[sev] || "mut";
     const variance = Number(m.variance);
-    const varianceCls = variance > 0 ? "pos" : variance < 0 ? "neg" : "";
+    const varianceCls = statusCls;
 
     // Variance items (Part 3). Items needing attention (Investigate/Confirm)
     // are highlighted; settled items are muted so the worklist stands out.
@@ -199,8 +208,10 @@ function renderDash(r) {
         </div>
         <div class="month-kpis">
           <span class="mkpi"><b>Difference (bank−books):</b> ${naira(m.difference)}</span>
-          <span class="mkpi ${varianceCls}"><b>Unreconciled:</b> ${naira(m.variance)}</span>
-          <span class="mkpi"><b>To investigate:</b> ${m.needs_confirmation_count ?? 0}</span>
+          <span class="mkpi ${varianceCls}"><b>Unexplained:</b> ${naira(m.unexplained_gross ?? m.variance)}</span>
+          <span class="mkpi"><b>Explained:</b> ${m.explained_pct ?? 0}%</span>
+          <span class="mkpi"><b>To investigate:</b> ${m.unexplained_count ?? m.needs_confirmation_count ?? 0}</span>
+          <span class="mkpi mut" title="Unexplained above this is treated as material for this month, derived from ${naira(m.activity)} of activity"><b>Materiality:</b> ${naira(m.materiality)}</span>
         </div>
         <button class="btn link sm open-stmt"
                 onclick="event.stopPropagation();gotoMonth('${esc(m.period)}')"
@@ -261,24 +272,37 @@ function renderDash(r) {
     </div>`;
   }).join("");
 
+  // The gross-vs-net difference is unexplained items cancelling each other.
+  // This states the MEASUREMENT and points at the investigation; it does not
+  // name pairs. Deciding that one item is another's other half is judgement,
+  // and judgement here belongs to the investigator, which can read narrations
+  // and research counterparties — not to a table built from amount overlap.
+  const off = (r.variance_first || {}).offsetting || {};
+  const offsetNote = Number(off.offsetting || 0) > 0
+    ? ` <b>${naira(off.offsetting)}</b> of that cancels within itself — items
+        that may be one movement recorded twice. The investigation resolves
+        these; each one it cannot resolve is flagged below.`
+    : "";
+
   // ============= Year summary header =============
   const yearHeader = yearSummary.total_months ? `
     <div class="year-summary fade">
       <div class="ys-kpis">
         <div class="stat"><div class="stat-v">${yearSummary.months_that_tie} / ${yearSummary.total_months}</div>
-          <div class="stat-l">months that tie</div></div>
+          <div class="stat-l">months fully reconciled</div></div>
         <div class="stat"><div class="stat-v">${yearSummary.months_needing_review}</div>
           <div class="stat-l">months needing review</div></div>
         <div class="stat"><div class="stat-v">${naira(yearSummary.total_variance)}</div>
-          <div class="stat-l">unreconciled (net)${
+          <div class="stat-l">still unexplained · net, after opposite months cancel${
             yearSummary.residual_overstates_gap ? ' <span class="warnmark">!</span>' : ""
           }</div></div>
         <div class="stat"><div class="stat-v">${naira(yearSummary.residual_gross)}</div>
-          <div class="stat-l">still to explain (${yearSummary.residual_items ?? 0} items)</div></div>
+          <div class="stat-l">still unexplained · gross, the real workload
+            (${yearSummary.residual_items ?? 0} items)</div></div>
         <div class="stat"><div class="stat-v">${yearSummary.arithmetic_consistent ? "✓ YES" : "✗ NO"}</div>
           <div class="stat-l">arithmetic consistent</div></div>
         <div class="stat"><div class="stat-v">${r.matches ?? 0}</div>
-          <div class="stat-l">lines matched book-to-bank</div></div>
+          <div class="stat-l">bank transactions matched to cashbook</div></div>
       </div>
     </div>` : "";
 
@@ -355,14 +379,19 @@ function renderDash(r) {
     ${windowNotice}
     ${residualCaveat}
     <div class="hero">
-      <div class="label">Year-end difference · books vs bank</div>
+      <div class="label">Closing difference at year end · bank − cashbook</div>
       <div class="hero-num" id="heroGap">₦0.00</div>
       <div class="proof">${proof}<span class="sep">·</span>
-        ${nTie} of ${months.length} months tie<span class="sep">·</span>
+        ${nTie} of ${months.length} months fully reconciled<span class="sep">·</span>
         run #${r.run_id}</div>
+      <p class="hero-note">The gap at <b>one moment</b> — 31 December. The
+        &ldquo;still unexplained&rdquo; figures below are summed across every
+        month, so they run larger.${offsetNote}</p>
     </div>
 
     ${yearHeader}
+
+    ${coverageHTML(monthly)}
 
     ${monthly.length ? `
     <div class="tcard">
@@ -581,7 +610,11 @@ function renderRail() {
   $("#btnViewPlan").hidden = !plan.text;
 
   const top = $("#topStatus");
-  if (rec && rec.ok) top.textContent = `Run #${rec.run_id} — reconciled`;
+  // `rec.ok` means THE JOB FINISHED, not that the books reconcile. Calling that
+  // "reconciled" while the same page reports unexplained lines is the single
+  // most damaging thing this interface can say to an auditor.
+  if (rec && rec.ok)
+    top.textContent = `Run #${rec.run_id} — ${LUXSTATUS.runState(rec).headline}`;
   else if (!haveFiles) top.textContent = "Add your files to begin";
   else if (plan.approved) top.textContent = "Plan approved — ready to reconcile";
   else if (plan.exists) top.textContent = "Plan built — awaiting your approval";
@@ -923,7 +956,7 @@ function renderStatement(period) {
   if (html === null) {            // deep link before a run exists — teach, don't blank
     el.innerHTML = `<article class="statement"><p class="verdict" data-status="NONE">
       No reconciliation has been run for ${esc(monthName(period))} yet.</p>
-      <button class="btn ghost sm" onclick="gotoConvo()">Back to the conversation</button></article>`;
+      <button class="btn ghost sm" onclick="gotoConvo()">Overview</button></article>`;
     return;
   }
   el.innerHTML = html;
@@ -960,7 +993,7 @@ function statementHTML(period, withNav) {
     <header class="statement-head">
       <h1>Bank Reconciliation Statement</h1>
       <p class="org">Oyo State Board of Internal Revenue — Running Cost Account</p>
-      <p class="meta">Period: ${esc(monthName(period))} &nbsp;·&nbsp; Status: ${esc(m.status)}</p>
+      <p class="meta">Period: ${esc(monthName(period))} &nbsp;·&nbsp; Status: ${esc(LUXSTATUS.label(m.status))}</p>
     </header>
 
     ${verdictHTML(m, items)}
@@ -985,10 +1018,10 @@ function statementHTML(period, withNav) {
       ${row("Closing gap (bank − cashbook)", closingGap, "subtotal")}
     </section>
 
-    ${tiersHTML(items)}
+    ${tiersHTML(items, closingGap)}
 
     <section class="stmt-sec"><h2>Proof</h2>
-      ${proofHTML(order, groups, openingGap, residual, closingGap, proven)}
+      ${proofHTML(order, groups, openingGap, residual, closingGap, proven, m.unexplained_count || 0)}
     </section>
 
     <footer class="authorisation">
@@ -1016,10 +1049,30 @@ function verdictHTML(m, items) {
   const pending = items.filter(isPending);
   const fTot = sumOf(findings), pTot = sumOf(pending);
 
-  if (m.status === "TIES" || (!findings.length && !pending.length))
+  // Two questions, kept apart. ADDS UP = the page's arithmetic closes.
+  // EXPLAINED = every item has a reason. A month may add up perfectly and still
+  // be entirely unexplained; saying "reconciles" for that is the contradiction
+  // an auditor catches first.
+  const addsUp = m.adds_up !== false;
+  const unexCount = m.unexplained_count ?? 0;
+  const unexValue = Number(m.unexplained_value || 0);
+
+  if (!addsUp)
+    return `<p class="verdict" data-status="BROKEN">${esc(monthName(m.period))} does not add up.
+      The listed items miss <b class="amt">${naira(Math.abs(Number(m.proof_gap || 0)))}</b>
+      of the <b class="amt">${naira(Math.abs(gap))}</b> difference. This is a fault in
+      <b>this system</b>, not a finding about the books — do not sign it.</p>`;
+
+  if (unexCount)
+    return `<p class="verdict" data-status="REVIEW">${esc(monthName(m.period))} is under review.
+      The full <b class="amt">${naira(Math.abs(gap))}</b> difference is itemised below and adds up,
+      but <b class="amt">${naira(Math.abs(unexValue))}</b> across <b>${unexCount}</b>
+      item${unexCount === 1 ? "" : "s"} has <b>no explanation yet</b>. Listed is not explained.</p>`;
+
+  if (m.status === "TIES" || m.status === "RECONCILED" || (!findings.length && !pending.length))
     return `<p class="verdict" data-status="TIES">${esc(monthName(m.period))} reconciles.
-      The <b class="amt">${naira(Math.abs(gap))}</b> difference is entirely routine
-      (timing, charges) — no unexplained findings.</p>`;
+      Every naira of the <b class="amt">${naira(Math.abs(gap))}</b> difference is itemised
+      below with a reason, and the proof closes exactly.</p>`;
 
   // Lead with the number that matters: the genuine findings, not the raw gap.
   const findingBit = findings.length
@@ -1040,16 +1093,33 @@ function rateHTML(m) {
   const r = m.match_rate ?? 0;
   const band = r >= 60 ? "high" : r >= 25 ? "mid" : "low";
   const cbTot = m.cashbook_line_count || 0;
-  const cbMatched = cbTot - (m.unmatched_cashbook_count || 0);
+  // Never show a negative pairing. If the total is missing the subtraction is
+  // meaningless, so say so rather than print an impossible number.
+  const cbMatched = Math.max(0, cbTot - (m.unmatched_cashbook_count || 0));
+  const bkTot = m.bank_line_count || 0;
+  const bkOut = m.unmatched_bank_count || 0;
+  // "unexplained" was the wrong word here and clashed with the verdict: an
+  // unmatched line is one with no counterpart found, which is a normal and
+  // often correct outcome (a bank charge has no cashbook twin). Whether the
+  // GAP is explained is a separate question, answered by the worklist.
   return `<p class="rate" data-band="${band}">
-    <b>${r}%</b> of lines matched · cashbook rows paired
-    <b>${cbMatched}/${cbTot}</b> · <b>${m.unmatched_bank_count || 0}</b> bank lines unexplained</p>`;
+    <b>${r}%</b> of lines paired ·
+    <b>${bkTot - bkOut}</b> of <b>${bkTot}</b> bank lines paired,
+    <b>${bkOut}</b> outstanding ·
+    <b>${cbMatched}</b> of <b>${cbTot}</b> cashbook rows paired,
+    <b>${cbTot - cbMatched}</b> outstanding</p>
+  <p class="rate" data-band="${m.severity === "clean" ? "high"
+      : m.severity === "attention" ? "mid" : "low"}">
+    <b>${m.explained_pct ?? 0}%</b> of the difference is explained ·
+    <b>${naira(m.unexplained_gross ?? 0)}</b> still unexplained against a
+    materiality of <b>${naira(m.materiality ?? 0)}</b>
+    (${naira(m.activity ?? 0)} of activity this month)</p>`;
 }
 
 /* Section H, split into the two tiers a reader actually needs: routine items to
    post/monitor, and genuine findings to investigate — plus any big item the AI
    proposed that still needs a human's sign-off. */
-function tiersHTML(items) {
+function tiersHTML(items, gap) {
   const routine = items.filter(isRoutine);
   const pending = items.filter(isPending);
   const findings = items.filter(isFinding);
@@ -1071,9 +1141,15 @@ function tiersHTML(items) {
     </section>`;
   };
 
+  // An empty list only means the books tie when the gap is genuinely nil. If
+  // there IS a gap and nothing is listed against it, the itemiser produced
+  // nothing — a failure, and it must not be worded as a clean result.
   if (!items.length)
     return `<section class="stmt-sec"><h2>H · Reconciling items</h2>
-      <p class="hint">Nothing unreconciled this month — the books tie.</p></section>`;
+      <p class="hint">${Math.abs(gap) < 0.005
+        ? "No difference to reconcile this month — the books tie."
+        : "<b>No items were produced against a non-zero difference.</b> This is a "
+          + "failure of the itemiser, not evidence that the books tie."}</p></section>`;
 
   return `
   <div class="tier-wrap">
@@ -1086,6 +1162,43 @@ function tiersHTML(items) {
     ${tier("routine", "Routine reconciling items — post or monitor",
            "Legitimate timing and recording differences. Post them to the cashbook or watch for them to clear; not a cause for alarm.",
            routine)}
+  </div>`;
+}
+
+/* #12 — the table an auditor looks for first: how much of the data did the
+   system actually account for? Every figure is a real count already carried on
+   each month; nothing here is derived by guesswork. "Outstanding" is the
+   honest word — an unmatched line is often CORRECT (a bank charge has no
+   cashbook twin), so it is not called "missing". */
+function coverageHTML(monthly) {
+  if (!monthly.length) return "";
+  const sum = (k) => monthly.reduce((n, m) => n + (Number(m[k]) || 0), 0);
+  const bank = sum("bank_line_count"), cb = sum("cashbook_line_count");
+  const bankOut = sum("unmatched_bank_count"), cbOut = sum("unmatched_cashbook_count");
+  const matched = sum("matched_count");
+  const unex = sum("unexplained_count");
+  if (!bank && !cb) return "";
+  const pct = (n, d) => d ? `${(100 * n / d).toFixed(1)}%` : "—";
+  const row = (label, val, note, cls) => `<tr class="${cls || ""}">
+    <td>${esc(label)}</td><td class="amt">${val.toLocaleString("en-NG")}</td>
+    <td class="why">${esc(note)}</td></tr>`;
+  return `
+  <div class="tcard">
+    <h3>Coverage</h3>
+    <p class="hint">How much of the data the system accounted for. Outstanding
+      lines are not errors — many legitimately have no counterpart.</p>
+    <table class="items cov">
+      <thead><tr><th>Metric</th><th class="amt">Count</th><th>Meaning</th></tr></thead>
+      <tbody>
+        ${row("Bank transactions read", bank, "lines on the statement")}
+        ${row("Cashbook entries read", cb, "rows in the office's own record")}
+        ${row("Matched to each other", matched, `${pct(matched, bank)} of bank lines`, "ok")}
+        ${row("Bank lines outstanding", bankOut, "no cashbook counterpart found", bankOut ? "warn" : "")}
+        ${row("Cashbook rows outstanding", cbOut, "no bank counterpart found", cbOut ? "warn" : "")}
+        ${row("Still unexplained", unex, "identified, but no reason yet — the worklist",
+              unex ? "bad" : "ok")}
+      </tbody>
+    </table>
   </div>`;
 }
 
@@ -1124,7 +1237,7 @@ function groupHTML(cat, list) {
 /* The single most trust-building element on the page. If the classified items
    don't sum to the gap, that remainder is the most interesting number here —
    so it is shown, never absorbed. */
-function proofHTML(order, groups, openingGap, residual, closingGap, proven) {
+function proofHTML(order, groups, openingGap, residual, closingGap, proven, unexplainedCount) {
   const comps = order.map((c) => {
     const [title] = CATEGORY_LABEL[c] || [c];
     return row(title, sumOf(groups[c]));
@@ -1134,11 +1247,14 @@ function proofHTML(order, groups, openingGap, residual, closingGap, proven) {
     <h3>Proof of variance</h3>
     ${row("Opening gap brought forward", openingGap)}
     ${comps}
-    ${row("Residual / unmatched", residual, residual !== 0 ? "residual-flag" : "")}
+    ${residual !== 0
+      ? row("NOT ACCOUNTED FOR — system fault", residual, "residual-flag")
+      : ""}
     ${row("Total — must equal the closing gap", closingGap, "subtotal")}
-    <p class="proof-verdict">${proven
-      ? `${CHECK} Every naira of the gap is accounted for.`
-      : `These components do not sum to the closing gap — investigate.`}</p>
+    <p class="proof-verdict">${(() => {
+      const c = LUXSTATUS.proofClaim(proven, unexplainedCount);
+      return `${c.ok ? CHECK : ""} ${esc(c.text)}`;
+    })()}</p>
   </div>`;
 }
 

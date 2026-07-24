@@ -130,5 +130,24 @@ class Settings:
         """Header for client-facing documents. Never a client name in code."""
         return self.client_name or "BANK RECONCILIATION"
 
+    # --- Materiality ---------------------------------------------------------
+    # No auditor chases every kobo, so "anything unexplained is a problem" is a
+    # useless bar — it marks every month alike and hides which one actually
+    # matters. The profession's answer is materiality: a proportion of the
+    # entity's own activity.
+    #
+    # A RATE, never an amount. An amount hardcoded here would be wrong for the
+    # next client by orders of magnitude; a rate re-derives itself from whatever
+    # passes through the account. The benchmark is computed per period from the
+    # real data (see service._materiality), so nothing about any one client is
+    # baked into this file.
+    #
+    # 0.5% of activity is the common starting point for a public body; a
+    # deployment overrides it with MATERIALITY_PCT.
+    materiality_pct: Decimal = Decimal(os.getenv("MATERIALITY_PCT", "0.5"))
+    # A floor stops a quiet month making trivia look material. Rate-derived too,
+    # as a share of the whole run's average activity.
+    materiality_floor_pct: Decimal = Decimal(os.getenv("MATERIALITY_FLOOR_PCT", "0.1"))
+
 
 settings = Settings()
