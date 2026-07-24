@@ -167,8 +167,9 @@ def _verdict(bulk_off_by: Optional[Decimal], matched_n: int,
         return ("EXACT", "PAID — one bank transfer matches the payroll "
                          "total exactly")
     if bulk_off_by is not None:
+        from .money import format_money
         return ("NEAR", f"POSSIBLE — closest bank transfer is off by "
-                        f"₦{bulk_off_by:,}; needs a human eye")
+                        f"{format_money(bulk_off_by)}; needs a human eye")
     if pct >= 90:
         return ("INDIVIDUAL", f"PAID INDIVIDUALLY — {pct:.0f}% of staff "
                               f"matched to their own bank transfers")

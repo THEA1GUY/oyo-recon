@@ -453,8 +453,7 @@ def run_variance_only() -> dict:
 
 
 def run_reconcile(period_from: str | None = None,
-                  period_to: str | None = None,
-                  ai_review: bool = False) -> dict:
+                  period_to: str | None = None) -> dict:
     """Full deterministic run — REFUSES unless a plan is approved. Returns a
     summary dict with both the new month-by-month results AND the legacy
     tieout structure for backward compatibility with the dashboard.

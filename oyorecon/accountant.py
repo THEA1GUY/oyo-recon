@@ -474,7 +474,6 @@ class _Office:
         (record_finding). The system does not decide these for you on purpose.
         """
         from decimal import Decimal
-        from .matching import cashbook_rows
         from .money import quantize
         from .variance import EvidenceIndex, explain_year, residual_items
         from .dates import period_key

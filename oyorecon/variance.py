@@ -32,7 +32,6 @@ WHY THERE ARE NO "STRATEGIES" HERE
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Optional

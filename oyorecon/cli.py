@@ -81,9 +81,10 @@ def cmd_reconcile() -> None:
     t = out.get("tieout")
     if t:
         print("\nRECONCILIATION STATEMENT (books vs bank):")
-        print(f"  opening gap: ₦{t['opening_difference']}  ->  "
-              f"closing gap: ₦{t['closing_difference']}")
-        print(f"  every naira of the gap accounted for (math consistent): "
+        from .money import format_money
+        print(f"  opening gap: {format_money(t['opening_difference'])}  ->  "
+              f"closing gap: {format_money(t['closing_difference'])}")
+        print(f"  every unit of the gap accounted for (math consistent): "
               f"{t['consistent']}")
         print(f"  months that tie vs need review: "
               f"{sum(1 for m in t['months'] if m['status'] == 'TIES')} tie / "

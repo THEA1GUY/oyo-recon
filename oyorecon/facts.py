@@ -16,16 +16,14 @@ The AI then decides what the business is and how to reconcile.
 from __future__ import annotations
 
 import glob
-import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Optional
 
 from .dates import period_key
 from .money import quantize
-from .parsers.excel_universal import read_excel_sheets, _grid_preview, _safe
+from .parsers.excel_universal import read_excel_sheets, _safe
 from .pipeline import IngestBundle, statement_periods, cashbook_periods
 
 

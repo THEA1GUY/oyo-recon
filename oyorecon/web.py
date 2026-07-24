@@ -376,10 +376,8 @@ def api_periods() -> dict:
 def api_reconcile(payload: dict = Body(default={})) -> dict:
     period_from = str(payload.get("period_from", "")).strip() or None
     period_to = str(payload.get("period_to", "")).strip() or None
-    ai_review = bool(payload.get("ai_review", False))
     try:
-        out = service.run_reconcile(period_from=period_from, period_to=period_to,
-                                    ai_review=ai_review)
+        out = service.run_reconcile(period_from=period_from, period_to=period_to)
     except Exception as e:  # noqa: BLE001 — a bad input file must not 500 the app
         return {"ok": False, "error": f"Reconcile failed: {type(e).__name__}: {e}"}
     if out.get("ok"):

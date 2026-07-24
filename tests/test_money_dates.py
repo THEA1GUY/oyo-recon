@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from oyorecon.money import parse_money, format_naira
+from oyorecon.money import parse_money
 from oyorecon.dates import parse_date, period_key, is_date_like
 
 

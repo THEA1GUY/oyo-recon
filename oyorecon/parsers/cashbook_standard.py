@@ -9,7 +9,6 @@ auto-detects which format a file uses and delegates accordingly.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Optional
 

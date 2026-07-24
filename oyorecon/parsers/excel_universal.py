@@ -18,7 +18,7 @@ from .. import policy
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Optional
@@ -187,7 +187,7 @@ def detect_schema_ai(grid: list[list]) -> Optional[FileSchema]:
             closing_balance=closing,
             notes=raw.get("notes", ""),
         )
-    except Exception as e:
+    except Exception:
         # AI failed — fall back to heuristic detection
         return None
 
