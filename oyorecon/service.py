@@ -520,6 +520,33 @@ def _investigate(monthly_output: list) -> dict:
              "action_required": r["action"]}
             for r in m.get("reconciling_items", [])]
 
+        # RECOMPUTE the month's explained metrics now that rulings are attached.
+        # They were first computed by the engine BEFORE the investigation ran,
+        # and left stale they contradict the page they sit on: "0.0% explained"
+        # printed beside nineteen AI explanations. The mini run surfaced exactly
+        # that. One definition, applied after the last writer:
+        #   still open = engine-unexplained items the AI did not rule EXPLAINED.
+        _open_g = Decimal("0")
+        _tot_g = Decimal("0")
+        _open_n = 0
+        for it in m.get("reconciling_items", []):
+            amt = abs(Decimal(str(it.get("amount", "0")).replace(",", "") or "0"))
+            _tot_g += amt
+            was_open = str(it.get("root_cause", "")).startswith("no explanation yet")
+            now_open = (was_open and it.get("status") != "EXPLAINED") \
+                or it.get("status") == "UNEXPLAINED"
+            if now_open:
+                _open_g += amt
+                _open_n += 1
+        if _tot_g:
+            m["unexplained_count"] = _open_n
+            m["unexplained_gross"] = str(quantize(_open_g))
+            m["explained_pct"] = round(100.0 * float((_tot_g - _open_g) / _tot_g), 1)
+            mat = Decimal(str(m.get("materiality", "0") or "0"))
+            m["severity"] = _severity(_open_g, mat, bool(m.get("adds_up", True)))
+            m["status"] = ("RECONCILED" if m["severity"] == "clean" and m.get("adds_up")
+                           else "MATERIAL" if m["severity"] == "severe" else "REVIEW")
+
     return {"ok": True, "verdict": rep.verdict, "summary": rep.summary,
             "complete": not rep.error,
             "incomplete_reason": rep.error or "",

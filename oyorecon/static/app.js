@@ -1247,8 +1247,13 @@ function investigationHTML(inv) {
   }).join("");
 
   const u = inv.usage || {};
+  // The cache-hit rate is a COST dial, shown so a broken prompt prefix is
+  // noticed as a number, not discovered on an invoice. Near-zero on a long
+  // run means every turn re-paid for the same history.
+  const cachePct = u.prompt ? Math.round(100 * (u.cached || 0) / u.prompt) : null;
   const cost = (u.prompt || u.completion)
     ? `${(u.prompt || 0).toLocaleString()} in / ${(u.completion || 0).toLocaleString()} out tokens`
+      + (cachePct !== null ? ` · ${cachePct}% of input served from cache` : "")
     : "";
 
   return `

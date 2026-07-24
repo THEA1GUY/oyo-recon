@@ -1099,8 +1099,11 @@ def _real_chat(messages: list, tools: list) -> dict:
     from openai import APIConnectionError, APITimeoutError, RateLimitError
     model = os.getenv("OPENAI_ACCOUNTANT_MODEL", settings.ai.accountant_model)
     last_err: Exception = RuntimeError("unreachable")
-    # a long engagement must survive a transient network blip mid-session
-    for attempt in range(3):
+    # A long engagement must survive a transient network outage mid-session.
+    # The first version retried 3 times over ~12 seconds — and a real 5am
+    # blip outlasted it, killing turn 12 of 80 and abandoning the remaining
+    # work. Outages are minutes-shaped, so the waits are too (~3 min total).
+    for attempt, wait in enumerate((5, 15, 45, 60, 60)):
         try:
             from .ai import sampling_kwargs
             resp = _client().chat.completions.create(
@@ -1109,7 +1112,7 @@ def _real_chat(messages: list, tools: list) -> dict:
             break
         except (APIConnectionError, APITimeoutError, RateLimitError) as e:
             last_err = e
-            time.sleep(2 * (attempt + 1))
+            time.sleep(wait)
     else:
         raise last_err
     m = resp.choices[0].message
@@ -1117,7 +1120,16 @@ def _real_chat(messages: list, tools: list) -> dict:
     usage = {}
     if u is not None:
         details = getattr(u, "completion_tokens_details", None)
+        # cached_tokens is the caching WIN, and the reason it is tracked: the
+        # provider discounts a stable prompt prefix automatically, and our loop
+        # is append-only behind a fixed system+tools front — so most of each
+        # turn's input should be cached. If this number sits near zero, the
+        # prefix is being broken somewhere and we are paying full price for
+        # the same tokens every turn. Invisible, that costs ~3x; visible, it
+        # is a one-line fix wherever the instability crept in.
+        pdetails = getattr(u, "prompt_tokens_details", None)
         usage = {"prompt": getattr(u, "prompt_tokens", 0) or 0,
+                 "cached": getattr(pdetails, "cached_tokens", 0) or 0,
                  "completion": getattr(u, "completion_tokens", 0) or 0,
                  "reasoning": getattr(details, "reasoning_tokens", 0) or 0}
     return {"content": m.content or "",
@@ -1205,6 +1217,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
         u = msg.get("usage") or {}
         if u:
             report.usage["prompt"] += u.get("prompt", 0)
+            report.usage["cached"] = report.usage.get("cached", 0) + u.get("cached", 0)
             report.usage["completion"] += u.get("completion", 0)
             report.usage["reasoning"] += u.get("reasoning", 0)
             report.usage["calls"] += 1
