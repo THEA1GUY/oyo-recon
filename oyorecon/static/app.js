@@ -315,6 +315,18 @@ function renderDash(r) {
         ${dropped ? "Count it — it's real" : "Drop it — it's a data error"}</button>
     </div>`;
   }).join("") : "";
+  // Steps that failed without stopping the run. Shown because an empty result
+  // and a failed step look identical otherwise.
+  const pr = r.problems;
+  const problemNotice = pr ? `
+    <div class="notice bad fade">
+      <b>${esc(pr.headline)}</b>
+      <ul>${(pr.problems || []).map((p) =>
+        `<li><b>${esc(p.context)}</b> — ${esc(p.error)}${
+          p.detail ? ` <i>(${esc(p.detail)})</i>` : ""}</li>`).join("")}</ul>
+      <div class="notice-note">${esc(pr.note)}</div>
+    </div>` : "";
+
   const windowNotice = wn ? `
     <div class="notice warn fade">
       <b>${esc(wn.headline)}</b>
@@ -324,6 +336,7 @@ function renderDash(r) {
 
   $("#dash").innerHTML = `
   <div class="fade">
+    ${problemNotice}
     ${windowNotice}
     <div class="hero">
       <div class="label">Year-end difference · books vs bank</div>

@@ -152,5 +152,10 @@ def is_standard_cashbook(path: str) -> bool:
         ws = wb[wb.sheetnames[0]]
         grid = [list(r) for r in ws.iter_rows(values_only=True, max_row=15)]
         return _find_header_row(grid) is not None
-    except Exception:
+    except Exception as e:
+        # Could not even open it — that is a read failure, NOT evidence that the
+        # file isn't a cashbook. Say so rather than quietly answering "no".
+        from ..problems import record
+        record(f"checking whether {path} is a cashbook", e,
+               detail="treated as 'not a cashbook' because it could not be read")
         return False

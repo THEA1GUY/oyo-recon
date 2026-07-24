@@ -214,7 +214,13 @@ def search_web(query: str, country: str = "", max_results: int = 6) -> list[dict
         return [{"title": x.get("title", ""), "url": x.get("url", ""),
                  "content": (x.get("content") or "")[:1200]}
                 for x in (r.json().get("results") or [])]
-    except Exception:  # noqa: BLE001 — research is best-effort by design
+    except Exception as e:  # noqa: BLE001 — research is best-effort by design
+        # An empty search result and a failed search look identical downstream;
+        # that is exactly how a 400 once got reported as a research finding.
+        from .problems import record
+        record(f"web search for {query[:60]!r}", e,
+               detail="no sources retrieved — treat the entity as UNVERIFIED, "
+                      "not as 'nothing found'")
         return []
 
 

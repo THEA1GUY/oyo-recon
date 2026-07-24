@@ -467,6 +467,9 @@ def run_reconcile(period_from: str | None = None,
     from .report import write_report, default_output_path
     from .tieout import build_tieout
 
+    from . import problems
+    problems.clear()          # this run's problems, not a previous run's
+
     conn = storage.connect()
     row = storage.latest_plan(conn)
     if row is None or not row["approved"]:
@@ -657,6 +660,9 @@ def run_reconcile(period_from: str | None = None,
         # than folded in silently; money after it, and undated rows, are simply
         # not part of this period.
         "window_notice": _window_notice(bundle, window),
+        # Steps that failed but did not stop the run. Reported so an empty
+        # result can never be mistaken for a finding.
+        "problems": problems.summary(),
         "variance_first": variance_first,
         "partition_holds": check_partition(result, bundle.statement_lines, rows),
         "matches": len(result.matches),

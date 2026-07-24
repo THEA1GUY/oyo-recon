@@ -261,7 +261,11 @@ def _research_narration_entities(bundle: IngestBundle, limit: int = 6) -> list:
         found = research.research_unknowns(
             lines, context=settings.client_context,
             country=settings.client_country, limit=limit)
-    except Exception:  # noqa: BLE001 — research is an aid, never a precondition
+    except Exception as e:  # noqa: BLE001 — research is an aid, not a precondition
+        from .problems import record
+        record("researching the recurring counterparties for the plan", e,
+               detail="the plan is ungrounded — entities must be treated as "
+                      "UNIDENTIFIED rather than assumed")
         return []
     return [{"entity": k, "is": f.get("entity_type", ""),
              "industry": f.get("industry", ""),

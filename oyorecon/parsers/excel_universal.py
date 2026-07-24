@@ -187,8 +187,12 @@ def detect_schema_ai(grid: list[list]) -> Optional[FileSchema]:
             closing_balance=closing,
             notes=raw.get("notes", ""),
         )
-    except Exception:
-        # AI failed — fall back to heuristic detection
+    except Exception as e:
+        # AI failed — fall back to heuristic detection. Recorded, because a
+        # silent fallback is indistinguishable from the AI having succeeded.
+        from ..problems import record
+        record("AI column detection for a spreadsheet", e,
+               detail="fell back to heuristic detection")
         return None
 
 
