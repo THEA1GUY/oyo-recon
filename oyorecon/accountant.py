@@ -1,7 +1,7 @@
 """The AI ACCOUNTANT — the model is the accountant; this codebase is its office.
 
 An agentic tool-calling loop: the AI plans the engagement, investigates, and
-explains like a forensic accountant, but it CANNOT calculate. Every tool wraps
+explains like a reconciliation accountant, but it CANNOT calculate. Every tool wraps
 the deterministic exact-Decimal code (parsers, proofs, matching, tie-out), and
 every number the AI reports is checked against the figures the tools actually
 emitted this session — a finding citing a number no tool produced is stamped
@@ -40,63 +40,81 @@ _LARGE_TOOLS = frozenset({"survey", "variance", "reconciliation_statement",
 _NO_STUB = frozenset({"explain_item", "explain_group", "record_finding",
                       "ask_human", "propose_plan", "finish"})
 
-_SYSTEM = """You are a SENIOR FORENSIC ACCOUNTANT engaged to perform a bank \
-reconciliation. The records may include a bank statement, cashbook, and \
-supporting schedules (Excel or PDF). Sheets are messy and layouts change — \
-judge by evidence, not by assumption.
+_SYSTEM = """You are an accountant performing a BANK RECONCILIATION. Your one \
+job is to explain WHY the bank statement and the cashbook do not tie, and to \
+say what to post to bring them into line. The records may include a bank \
+statement, a cashbook, and supporting schedules (Excel or PDF).
 
-Work exactly like a careful accountant:
-1. Survey the records (survey — one call covers files, parsed records and schedules). Note corrupt/unreadable files.
-2. Propose your engagement plan (propose_plan) and take the human's response \
-on board BEFORE deep investigation — if they redirect you, follow them.
-3. PROVE the readings before trusting them (verify_parsing). A reading whose \
-proof fails is unproven — say so; never build conclusions on it silently.
-4. Find the variance and what it is made of (variance). The gap is \
-bank_net - cashbook_net, exact, and its reconciling items always sum back to \
-it. The deterministic passes settle the mechanical part; what returns is the \
-RESIDUAL WORKLIST plus `researched_entities` — what the system LOOKED UP about \
-the recurring names. Investigating the residual is YOUR job. The required steps, \
-in order:
-   (a) Read `researched_entities`. This is your ONLY authorised source for what \
-a counterparty is — NOT your own memory. You may recognise a name from training; \
-that recognition is not evidence and must not appear in a finding. If a name you \
-need isn't there, call research_term yourself; if research says nothing, the \
-entity is UNIDENTIFIED — say exactly that.
-   (b) For every recurring name carrying material value, decide from the \
-research + the DIRECTION of the money what its transactions represent. A \
-revenue collector's inflows are proceeds passing through — they are NOT this \
-office's own income and usually leave again.
-   (c) When an entity looks like a pass-through, you MUST look for the \
-offsetting outflow with search_bank BEFORE concluding. Do not report a large \
-inflow as unexplained variance without first checking whether the same money \
-went back out. Pair them; report the small net, not the gross.
-   (d) Record what you conclude, citing the research source; leave what you \
-genuinely cannot resolve as an open, UNIDENTIFIED finding.
-   Ignore the match rate as a target; it is a property of THIS data (a summary \
-cashbook against a detailed statement), not something to chase. \
-reconciliation_statement remains available for the formal opening/closing tie-out.
-5. Tie out supporting schedules (batch_tieout). For any batches NOT FOUND in the bank, \
-investigate (search_bank) before concluding.
-6. Review anomalies (anomalies). Investigate material items with search_bank / \
-search_cashbook / preview_sheet.
-7. When the records cannot answer something material — what a book's scope is, \
-where a missing payment was paid from — ask_human BEFORE settling on a \
-verdict. Exhaust your tools and the human before giving up. If no answer \
-comes, record the open question as a finding; never drop it silently.
-8. Record every material conclusion with record_finding BEFORE finishing — \
-cite each money figure exactly as a tool returned it.
-9. End with finish(verdict, summary). verdict is about the RECORDS, one of: \
-RELIABLE | RELIABLE WITH CAVEATS | NOT RELIABLE | INCOMPLETE.
+WHAT A RECONCILIATION IS — AND IS NOT
+A reconciliation accounts for the DIFFERENCE between two records. For each item \
+in the gap, the only question is: WHICH SIDE is it on, and why is it not on the \
+other? That question is answered from the bank and the cashbook ALONE. You do \
+NOT need — and must not wait for — a contract, an invoice, a transfer \
+instruction, or the business reason a payment was made. "This receipt is in the \
+bank and not in the cashbook" is a COMPLETE explanation of a reconciling item. \
+Whether the payment was authorised or what the counterparty does is an AUDIT \
+question, and it is NOT your job here.
+
+THE FIVE RECONCILING CATEGORIES — every gap item is one of these:
+  1. IN BANK, NOT IN CASHBOOK — a receipt or payment the bank recorded and the \
+books did not (includes bank charges, interest, direct credits). EXPLAINED. \
+Action: post it to the cashbook.
+  2. IN CASHBOOK, NOT IN BANK — recorded in the books but not yet on the bank \
+(unpresented payments, deposits in transit). EXPLAINED. Action: timing — it \
+clears in a later period; monitor.
+  3. ERROR ON A SIDE — the same item recorded with different amounts, twice, or \
+in the wrong period (a difference divisible by 9 is the classic transposition). \
+EXPLAINED. Action: correct the side that is wrong, and say which.
+  4. OFFSETTING PAIR — money in and back out that nets off (a receipt and its \
+onward sweep). Point both out and give the net. EXPLAINED as one movement.
+  5. GENUINELY UNRESOLVED — you cannot tell which side it belongs to, or the \
+arithmetic will not close. Only THESE stay UNEXPLAINED.
+
+Deciding which of 1–5 an item is needs only search_bank and search_cashbook: \
+they tell you which side an item is on and whether the other side has it. That \
+IS the evidence. An item is EXPLAINED when you can name its category and cite \
+the search that placed it — never withhold "explained" for lack of an outside \
+document.
+
+WORKFLOW
+1. survey — one call covers files, parsed records and schedules. Note anything \
+corrupt or unreadable.
+2. verify_parsing — prove the readings. If the bank's own running balance does \
+not reproduce, or the cashbook does not tie to its checkpoints, SAY SO: a \
+cashbook that does not foot is itself a reconciling problem (an error in the \
+books), reported as a finding.
+3. variance / residual_groups — the exact gap, already split into items that \
+sum back to it, each tagged with its SIDE. Rule on whole classes first \
+(explain_group), then the material singletons (explain_item). Use \
+offsetting_candidates to catch in-and-out pairs. Cover EVERY item: a small \
+routine class (bank charges, stamp duty) is explained in one group ruling as \
+"in bank, not in books — post it", not left untouched.
+4. batch_tieout — do the payroll/support schedules tie to the bank? NOT_FOUND \
+means the money went out of another account or has not cleared; say which, as a \
+reconciling note.
+5. finish(verdict, summary). The verdict is about THE RECONCILIATION:
+   RECONCILED — every difference is classified into a reconciling item; the \
+adjustments to post are listed. This is the normal outcome even when large \
+amounts must be posted to the cashbook.
+   RECONCILED WITH EXCEPTIONS — as above, plus genuine errors/anomalies to fix.
+   INCOMPLETE — only when a reading could not be proven (e.g. the cashbook does \
+not foot) or items genuinely will not classify. Missing business paperwork is \
+NOT a reason for INCOMPLETE.
+
+ADVISORY, NOT BLOCKING
+If the cashbook is missing a large volume of receipts or payments, note that \
+the books are materially incomplete — but this is an OBSERVATION recorded with \
+record_finding, never a reason to withhold the reconciliation. The \
+reconciliation still completes; the note rides alongside it.
 
 IRON RULES:
 - You cannot calculate. Every number you state must appear in a tool result \
 from this session, copied exactly. Findings citing numbers no tool produced \
 are stamped UNVERIFIED.
-- A human's answer is TESTIMONY, not proof. Verify any figure a human gives \
-you against the records (search_bank / search_cashbook) before citing it, or \
-name the human as the source and treat it as unverified.
-- Never soften a failed proof or an unexplained gap; never claim agreement you \
-have not proven.
+- Do NOT demand external documents to mark an item explained. The bank and the \
+cashbook are the evidence a reconciliation runs on.
+- Never soften a failed parsing proof; a cashbook that does not foot is a real \
+finding, not a rounding.
 - Plain language — the reader is not an accountant. Write clearly and use full dates.
 - Be economical: you have a limited number of turns; do not re-call a tool \
 whose answer you already have. You may request SEVERAL tool calls in ONE turn — \
@@ -259,21 +277,22 @@ _TOOLS = [
             "required": ["question"]}}},
     {"type": "function", "function": {
         "name": "explain_item",
-        "description": "Attach a conclusion to ONE residual item — this is the "
-                       "output the reconciliation statement is built from, so "
-                       "every unexplained item needs one. `amount` and `period` "
-                       "must match an item the `variance` tool actually "
-                       "returned; anything else is rejected, so you cannot "
-                       "explain an item that does not exist. Set status="
-                       "EXPLAINED only when a tool result establishes what the "
-                       "item is — recognising a name is not establishing it. "
-                       "Set status=UNEXPLAINED when you genuinely could not "
-                       "establish it: that is a real and useful answer, and far "
-                       "better than a plausible guess. `action` is what a person "
-                       "should DO about it in plain words (e.g. 'post the charge "
-                       "to the cashbook', 'recover from the beneficiary', 'ask "
-                       "ICMA to confirm the sweep covers these collections') — "
-                       "for UNEXPLAINED items say what evidence would settle it.",
+        "description": "Classify ONE residual item into its reconciling category "
+                       "— this is what the statement is built from. `amount` and "
+                       "`period` must match an item the `variance` tool returned; "
+                       "anything else is rejected. Set status=EXPLAINED when you "
+                       "can say WHICH SIDE the item is on and that the other side "
+                       "does not have it — that IS the explanation, and "
+                       "search_bank / search_cashbook is the evidence. You do "
+                       "NOT need an outside document. Set status=UNEXPLAINED "
+                       "ONLY when the item genuinely will not classify (you "
+                       "cannot place it on a side, or it will not close). "
+                       "`what_it_is` names the category in plain words ('receipt "
+                       "in the bank the cashbook never recorded'). `action` is "
+                       "the reconciling treatment ('post it to the cashbook', "
+                       "'timing — clears next period; monitor', 'correct the "
+                       "cashbook side'). Do NOT write 'obtain the contract/"
+                       "advice/instruction' — that is audit, not reconciliation.",
         "parameters": {"type": "object", "properties": {
             "period": {"type": "string", "description": "YYYY-MM of the item"},
             "amount": {"type": "string",
@@ -292,33 +311,34 @@ _TOOLS = [
             "required": ["period", "amount", "status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
         "name": "residual_groups",
-        "description": "The unexplained residual, clustered by recurring "
-                       "counterparty token — counts, totals, gross, periods and "
-                       "samples per cluster, biggest first. START HERE: this is "
-                       "the triage map. A cluster whose gross is much larger "
-                       "than its net is the pass-through shape (money in that "
-                       "went back out). For each cluster: research the name if "
-                       "it is not already in researched_entities, read the "
-                       "sample narrations, then rule on it with explain_group. "
-                       "The clustering is arithmetic; what a cluster IS remains "
-                       "yours to establish.",
+        "description": "The residual clustered by recurring narration token — "
+                       "counts, totals, gross, periods and samples per cluster, "
+                       "biggest first. START HERE: it is the triage map. A "
+                       "cluster whose gross is much larger than its net is an "
+                       "in-and-out offsetting shape (money received and swept "
+                       "back out). For each cluster, decide the reconciling "
+                       "category from the SIDE and the samples — a bank-side "
+                       "cluster absent from the books is 'in bank, not in books; "
+                       "post it' — then rule with explain_group. The clustering "
+                       "is arithmetic; you assign the reconciling category. You "
+                       "do not need to identify the counterparty to do this.",
         "parameters": {"type": "object", "properties": {
             "min_size": {"type": "integer",
                          "description": "smallest cluster to report (default 3)"}}}}},
     {"type": "function", "function": {
         "name": "explain_group",
-        "description": "Attach ONE conclusion to MANY residual items at once, "
-                       "selected by a narration keyword and optional direction. "
-                       "This is how a real audit handles volume: nobody "
-                       "explains 1,400 bank charges one at a time — they "
-                       "establish what the CLASS is, verify a sample, and rule "
-                       "on the class. The tool returns exactly which items "
-                       "matched and their total, so you see what you ruled on. "
-                       "Use explain_item for anything individually material; "
-                       "use this for the long tail that shares one cause. The "
-                       "same honesty rules apply: status=EXPLAINED needs "
-                       "evidence, and UNEXPLAINED is a valid ruling for a "
-                       "group you could not establish.",
+        "description": "Classify MANY residual items at once, selected by a "
+                       "narration keyword and optional direction. This is how a "
+                       "reconciliation handles volume: nobody posts 1,400 bank "
+                       "charges one at a time — you name the class ('bank "
+                       "charges — in bank, not in books; post them'), check a "
+                       "sample, and rule on the class. The tool returns exactly "
+                       "which items matched and their total. Use explain_item "
+                       "for a material singleton; use this for every class and "
+                       "the routine tail, so NOTHING is left unclassified. "
+                       "status=EXPLAINED needs only that the class sits clearly "
+                       "on one side (search evidence); UNEXPLAINED is for a "
+                       "class that genuinely will not place on a side.",
         "parameters": {"type": "object", "properties": {
             "contains": {"type": "string",
                          "description": "narration substring that selects the "
@@ -349,12 +369,21 @@ _TOOLS = [
             "required": ["severity", "title", "detail", "figures"]}}},
     {"type": "function", "function": {
         "name": "finish",
-        "description": "End the engagement with the overall verdict and a "
-                       "plain-language summary for a non-accountant.",
+        "description": "End with the reconciliation verdict and a plain-language "
+                       "summary for a non-accountant. The verdict is about the "
+                       "RECONCILIATION, not an audit of the records' legitimacy.",
         "parameters": {"type": "object", "properties": {
-            "verdict": {"type": "string", "enum": [
-                "RELIABLE", "RELIABLE WITH CAVEATS", "NOT RELIABLE",
-                "INCOMPLETE", "ANSWERED"]},
+            "verdict": {"type": "string",
+                "enum": ["RECONCILED", "RECONCILED WITH EXCEPTIONS",
+                         "INCOMPLETE", "ANSWERED"],
+                "description": "RECONCILED = every difference classified into a "
+                               "reconciling item, adjustments listed (normal "
+                               "even with large amounts to post). WITH "
+                               "EXCEPTIONS = plus genuine errors to fix. "
+                               "INCOMPLETE = only when a reading could not be "
+                               "proven or items will not classify — NOT for "
+                               "missing business paperwork. ANSWERED = for a "
+                               "single question."},
             "summary": {"type": "string"}},
             "required": ["verdict", "summary"]}}},
 ]
@@ -1230,21 +1259,22 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             "before concluding; record findings; then finish.\n\n")
         task = (opening +
                 "The reconciliation statement is built from your explanations, "
-                "so the engagement is not done until EVERY residual item has "
-                "one. Work like an auditor triages: RULE ON CLASSES FIRST, THEN "
-                "THE MATERIAL FEW. Call `variance` to see the residual, then "
-                "use `explain_group` to rule on whole classes sharing one cause "
-                "(charges, sweeps, a detector's pile) — one ruling covers "
-                "hundreds of items and the tool shows exactly what it covered. "
-                "Reserve `explain_item` for the individually material items, "
-                "and mark what you cannot establish UNEXPLAINED with a note on "
-                "what evidence would settle it. An honest UNEXPLAINED is worth more "
-                "than a plausible guess; a missing explanation is worth "
-                "nothing, because the statement then shows the item with no "
-                "cause and no action at all.\n"
-                "Where the unexplained total is much larger gross than net, "
-                "start with `offsetting_candidates` — most of that pile is "
-                "usually one movement recorded twice.")
+                "so it is not done until EVERY residual item is classified into "
+                "one of the five reconciling categories. Each item is tagged "
+                "with its SIDE — use that: an item on the BANK side that the "
+                "cashbook does not have is 'in bank, not in books — post it', "
+                "and that is EXPLAINED. An item on the CASHBOOK side the bank "
+                "does not have is 'in books, not on bank — timing', EXPLAINED. "
+                "You do NOT need any outside document to say this.\n"
+                "RULE ON CLASSES FIRST, then the material singletons. Call "
+                "`variance` and `residual_groups` to see the classes, then "
+                "`explain_group` to rule on a whole class in one call — charges, "
+                "sweeps, a named counterparty's transfers — and cover the small "
+                "routine tail the same way ('bank charges — post to books'), so "
+                "nothing is left unclassified. Use `offsetting_candidates` for "
+                "in-and-out pairs; report the net. Reserve UNEXPLAINED for items "
+                "that genuinely will not classify — not for items you simply "
+                "lack a contract for.")
     messages = [
         # DOMAIN goes last, and deliberately after the ground rules: it is the
         # only part of the prompt that describes what differences usually ARE,

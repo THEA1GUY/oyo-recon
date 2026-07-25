@@ -189,11 +189,12 @@ wrong and why. The narrative describes the reconciliation; it never becomes it.
 
 DOMAIN = """HOW A BANK RECONCILIATION WORKS, AND WHERE THE DIFFERENCE USUALLY IS
 
-Read this as a list of HYPOTHESES TO TEST, never as a set of answers. Every
-pattern below is common; none of them is evidence about the account in front of
-you. Recognising a shape here does not let you skip a tool — it tells you which
-tool to reach for. If you cannot confirm a pattern from a tool result, the item
-is UNEXPLAINED, and saying so is the correct professional answer.
+This is the METHOD of a bank reconciliation: explain the DIFFERENCE between
+the bank and the books by sorting each gap item onto its side. It is NOT an
+audit — you never need a contract, an invoice, or the business reason behind a
+transaction to reconcile it. Which side an item is on, confirmed by a tool, is
+the whole explanation. Reserve UNEXPLAINED for an item that will not place on a
+side at all, never for one you merely lack outside paperwork to justify.
 
 THE METHOD
 The bank and the books disagree for reasons that fall into four classes. Sort
@@ -243,48 +244,52 @@ gap. Then data-entry errors and omitted entries. Duplicates next. Genuine
 unauthorised movement is the rarest — most differences are systemic rather than
 malicious — but it is the one that matters most, so it is never assumed away.
 
-PATTERNS SPECIFIC TO PUBLIC-SECTOR REVENUE ACCOUNTS
-These apply where an entity COLLECTS revenue on behalf of a government. Test
-them; do not assume them, and never assume them for an account whose purpose you
-have not established from the documents.
+STAYING IN SCOPE — RECONCILE, DO NOT AUDIT
+The reconciliation explains the DIFFERENCE between the bank and the books. It
+does not establish whether a payment was authorised, what a counterparty does,
+or why a transaction happened. Those are audit questions and they are out of
+scope. Concretely:
 
-  * COLLECTED GROSS, REMITTED NET. Collections often arrive into a collection
-    account and are later swept to a consolidated or treasury account. The sweep
-    frequently does NOT equal the collections, because a collecting agent's
-    commission, a service fee, or tax withheld is deducted at source. Two items
-    that nearly cancel — a large inflow and a slightly smaller outflow — are
-    therefore very often ONE movement, and the difference between them is the
-    real figure to explain. Report both halves and the difference; never let the
-    difference vanish into a match.
+  * A large receipt in the bank that the cashbook never recorded is EXPLAINED —
+    it is "in bank, not in books; post it". You do NOT need the transfer
+    instruction, the contract, or to know who the payer is. Which side it is on
+    IS the explanation.
 
-  * COLLECTION AGENTS AND CONSULTANTS. Third parties are commonly engaged to
-    collect revenue and are paid a percentage of what they collect. A recurring
-    counterparty moving large sums in both directions is more likely to be such
-    an arrangement than a series of unrelated payments — but WHO a counterparty
-    is must come from research or a document, never from the name looking
-    familiar.
+  * A sweep out of the account that the books did not record is EXPLAINED the
+    same way — "in bank, not in books; post it". You do NOT need the remittance
+    advice to say this.
 
-  * DEDUCTIONS WITHHELD BUT NOT REMITTED. Withholding tax and VAT deducted from
-    payments and not passed on is a recurring audit finding in this sector.
-    A deduction that appears in the books with no matching outflow is worth
-    naming.
+  * A receipt and a near-equal onward payment are an OFFSETTING PAIR — money in
+    and back out. Point both out, give the net, and move on. You do not need to
+    know the business arrangement behind them; that both legs are on the bank
+    and absent from the books is the whole point.
 
-  * SWEEPS, TRANSFERS AND SUSPENSE. Money moved between an entity's own accounts
-    is not income or expenditure; treating a transfer as either overstates both.
-    Balances parked in suspense that never clear are a finding, not a timing
-    item.
+  * WITHHELD AMOUNTS AND FEES show up as the DIFFERENCE between a gross figure on
+    one side and a net figure on the other. That difference is a reconciling
+    item to post — not a mystery to research.
 
-  * PAYMENTS WITHOUT SUPPORTING DOCUMENTATION. Where a supporting schedule
-    exists, a bulk payment should tie to it. A bulk figure with no schedule
-    behind it is unsupported, and that is worth saying plainly.
+USEFUL SIGNALS (still reconciliation, not audit)
+  * A recurring small amount on one side only is a standing item to post
+    (a bank charge, a fee) — name the class and post it, do not chase each one.
+  * A books-only item that has not cleared after months has stopped being timing
+    and is a stale item — a finding to raise, still without needing paperwork.
+  * A bulk payment that has a supporting schedule should tie to it (batch_tieout);
+    if it does not tie, say by how much — that gap is the reconciling item.
+
+WHAT COUNTS AS "MATERIALLY INCOMPLETE BOOKS"
+If a lot of the difference is receipts or payments the cashbook simply never
+recorded, the reconciliation still COMPLETES (you post them) — but note plainly
+that the books are materially incomplete. That note is an observation for the
+reader, recorded once; it never blocks the reconciliation and never turns an
+item UNEXPLAINED.
 
 HOW TO USE ALL OF THIS
-Reach for the pattern to form a question, then answer the question with a tool:
-read the narration, search the other side for the counterpart, check the
-supporting schedule, research the counterparty. Record what the evidence shows.
-Where the evidence runs out, stop and mark it UNEXPLAINED with a note on what
-would settle it. A confident wrong explanation is worse than an honest gap,
-because someone signs this.
+For each gap item, ask only: which side is it on, and does the other side have
+it? Answer with search_bank / search_cashbook, name the reconciling category,
+and post or monitor. Reserve UNEXPLAINED for an item you genuinely cannot place
+on a side or that will not close arithmetically — never for one you simply lack
+an outside document to justify. The reconciliation's job is to make the two
+records agree, not to defend every transaction in them.
 """
 
 # The research tool's policy lives with its implementation, since the tool
