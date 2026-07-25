@@ -30,6 +30,11 @@ from .config import settings
 # and with explain_group a detector class costs one turn, not one per item.
 MAX_TURNS = 80
 _TOOL_OUTPUT_CAP = 6000          # chars per tool result fed back to the model
+# Overview tools that legitimately return a whole picture; truncating them
+# mid-JSON is what made `survey` report an empty folder on a full one.
+_LARGE_OUTPUT_CAP = 24000
+_LARGE_TOOLS = frozenset({"survey", "variance", "reconciliation_statement",
+                          "batch_tieout", "residual_groups", "anomalies"})
 # Tools never stubbed on repeat: they carry state (a ruling recorded, a
 # question asked, a plan proposed) rather than just returning a reading.
 _NO_STUB = frozenset({"explain_item", "explain_group", "record_finding",
@@ -424,17 +429,24 @@ class _Office:
         self._seen_calls: set[str] = set() # name+args seen, for repeat stubs
 
     # ---- plumbing ----------------------------------------------------------
-    def _j(self, obj) -> str:
+    def _j(self, obj, cap: Optional[int] = None) -> str:
         """Serialize a tool result, registering every number it contains.
 
         Compact separators drop the spaces JSON adds after ',' and ':'. On a
         40-item worklist repeating the same keys per row that is ~10-15% off
         the tool output, and every tool output is re-sent on every later turn.
+
+        `cap` is the truncation ceiling. The default is deliberately modest, but
+        the OVERVIEW tools (survey, variance, the tie-out) legitimately return
+        more than that — the merged survey alone is ~15 KB — and truncating them
+        mid-JSON is what made survey report an empty folder. Those tools pass a
+        larger cap via dispatch. Truncation still guards against a runaway dump.
         """
+        cap = _TOOL_OUTPUT_CAP if cap is None else cap
         s = json.dumps(obj, default=str, separators=(",", ":"))
         for num in _NUM_RE.findall(s):
             self._emitted.add(num.replace(",", ""))
-        return s[:_TOOL_OUTPUT_CAP]
+        return s[:cap]
 
     def _get_bundle(self):
         if self._bundle is None:
@@ -485,16 +497,26 @@ class _Office:
             # a human's words are testimony, not computation — numbers in them
             # must NOT become "grounded" figures
             return json.dumps(out, default=str)[:_TOOL_OUTPUT_CAP]
-        return self._j(out)
+        # Overview tools return a whole picture of the data and are read once;
+        # starving them mid-JSON breaks them (survey reported an empty folder at
+        # the 6 KB default). They get room; everything else stays lean.
+        cap = _LARGE_OUTPUT_CAP if name in _LARGE_TOOLS else _TOOL_OUTPUT_CAP
+        return self._j(out, cap=cap)
 
     # ---- tools -------------------------------------------------------------
     def t_survey(self, period: Optional[str] = None):
         """The three old survey views in one turn. Each turn re-sends the whole
-        history, so two extra opening calls cost real money every engagement."""
-        import json as _json
-        return {"files": _json.loads(self._j(self.t_list_files())),
-                "records": _json.loads(self._j(self.t_ingest_summary())),
-                "schedules": _json.loads(self._j(self.t_supporting_schedules(period)))}
+        history, so two extra opening calls cost real money every engagement.
+
+        Combines the RAW dicts. The first version round-tripped each sub-result
+        through self._j — which truncates to _TOOL_OUTPUT_CAP and then re-parses
+        — so a 7.7 KB ingest summary was cut at 6 KB mid-string and json.loads
+        blew up, making survey report NO RECORDS on a folder full of them. Never
+        parse a deliberately-truncated string; hand dispatch the whole dict and
+        let it serialize once."""
+        return {"files": self.t_list_files(),
+                "records": self.t_ingest_summary(),
+                "schedules": self.t_supporting_schedules(period)}
 
     def t_list_files(self):
         out = []

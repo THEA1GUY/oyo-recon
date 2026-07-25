@@ -232,3 +232,29 @@ def test_question_mode_grounded_answer_carries_no_caution():
     rep = run_accountant(chat_fn=chat, question="any line of 100?", max_turns=3)
     assert rep.unverified_summary_figures == []
     assert "CAUTION" not in render_report_text(rep)
+
+
+def test_large_tool_output_is_valid_json_not_truncated_midstructure():
+    """survey merged three views and round-tripped each through _j, which
+    truncated a 7.7 KB ingest to 6 KB mid-string; json.loads then blew up and
+    survey reported an EMPTY folder on a full one. Two guarantees now:
+    a large dict serialised with the large cap stays parseable, and the small
+    default cap still truncates (the runaway-dump guard)."""
+    office = _Office()
+    big = {"rows": [{"i": i, "amount": f"-{i}.00", "label": "X" * 40}
+                    for i in range(150)]}  # ~12 KB: over default, under large
+    from oyorecon.accountant import _LARGE_OUTPUT_CAP, _TOOL_OUTPUT_CAP
+    full = json.dumps(big, separators=(",", ":"))
+    assert len(full) > _TOOL_OUTPUT_CAP        # would be truncated at the default
+    out = office._j(big, cap=_LARGE_OUTPUT_CAP)
+    assert len(full) <= _LARGE_OUTPUT_CAP       # fits under the large cap...
+    assert json.loads(out)["rows"][0]["i"] == 0  # ...and parses whole
+    # the default cap still guards against a genuine runaway
+    assert len(office._j(big)) == _TOOL_OUTPUT_CAP
+
+
+def test_survey_is_registered_as_a_large_tool():
+    """The merged survey (~12 KB) must dispatch under the large cap, not the
+    6 KB default that starved it into reporting no records."""
+    from oyorecon.accountant import _LARGE_TOOLS
+    assert "survey" in _LARGE_TOOLS
