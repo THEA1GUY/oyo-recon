@@ -381,3 +381,16 @@ def test_spa_client_routes_serve_the_shell():
         resp = c.get(path)
         assert resp.status_code == 200
         assert "<div class=\"app\">" in resp.text
+
+
+def test_login_next_only_accepts_same_origin_paths(monkeypatch):
+    # The post-login redirect must never become an open redirect: an absolute
+    # or protocol-relative URL is dropped in favour of "/".
+    monkeypatch.setenv("OYORECON_PASSWORD", "pw")
+    from oyorecon import web as w
+    # a good relative path is echoed into the form
+    html = w._login_html("/report")
+    assert 'value="/report"' in html
+    # an open-redirect attempt is neutralised
+    for bad in ("//evil.com", "https://evil.com", "javascript:alert(1)"):
+        assert f'value="{bad}"' not in w._login_html(bad)

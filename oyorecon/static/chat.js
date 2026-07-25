@@ -33,6 +33,21 @@
 const q = (sel, root) => (root || document).querySelector(sel);
 const LUX = () => window.LUX || {};
 
+/* A session can expire mid-workflow — the auth cookie is signed with the
+   password, so a server restart or a timeout invalidates it. When that happens
+   a write returns 401, and showing the raw "Not signed in" strands the user on
+   a half-finished plan. Instead: bounce to /login, remembering where they were,
+   so they sign in and land back here. Every write goes through this. */
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) {
+    const back = encodeURIComponent(location.pathname + location.search);
+    location.href = "/login?next=" + back;
+    throw new Error("session expired");     // stop the caller cleanly
+  }
+  return r.json();
+}
+
 /* app.js owns the formatters; never re-implement money formatting. */
 const money = (v) => LUX().naira(v);
 const safe = (s) => LUX().esc(s);
@@ -457,7 +472,7 @@ async function runWorkflow() {
     const stopP = subscribeToRunProgress("plan", p.step);
     let plan;
     try {
-      plan = await (await fetch("/api/plan", { method: "POST" })).json();
+      plan = await api("/api/plan", { method: "POST" });
     } catch {
       stopP(); p.finish("fail", "Could not reach the server");
       sayAgent("<p>The request failed — is the server still running?</p>");
@@ -492,10 +507,10 @@ async function runWorkflow() {
     const stopR = subscribeToRunProgress("reconcile", r.step);
     let start;
     try {
-      start = await (await fetch("/api/reconcile", {
+      start = await api("/api/reconcile", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ period_from: span.from, period_to: span.to }),
-      })).json();
+      });
     } catch {
       stopR(); r.finish("fail", "Could not reach the server");
       sayAgent("<p>The reconcile request failed — is the server still running?</p>");
@@ -619,7 +634,7 @@ async function planApprovalLoop(plan) {
     if (ans.choice === "stop") return false;
 
     if (ans.choice === "approve") {
-      const out = await (await fetch("/api/approve", { method: "POST" })).json();
+      const out = await api("/api/approve", { method: "POST" });
       if (!out.ok) {
         sayAgent(`<p>Approval failed: ${safe(out.error || "unknown error")}</p>`);
         return false;
@@ -634,10 +649,10 @@ async function planApprovalLoop(plan) {
     const stop = subscribeToRunProgress("plan", rv.step);
     let redraft;
     try {
-      redraft = await (await fetch("/api/plan", {
+      redraft = await api("/api/plan", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ feedback: ans.text }),
-      })).json();
+      });
     } catch {
       stop(); rv.finish("fail", "Could not reach the server");
       return false;

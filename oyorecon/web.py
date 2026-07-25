@@ -216,6 +216,7 @@ _LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <p class="sub">Sign in to open the reconciliation workspace.</p>
   <!--ERR-->
   <form method="post" action="/login">
+    <input type="hidden" name="next" value="<!--NEXT-->">
     <label for="pw">Password</label>
     <div class="field">
       <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
@@ -242,18 +243,28 @@ _LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </body></html>"""
 
 
-def _login_html() -> str:
-    """The sign-in page, branded for whichever tenant this deployment serves."""
-    return _LOGIN_HTML.replace("{org}", settings.org_title)
+def _login_html(next_path: str = "") -> str:
+    """The sign-in page, branded for whichever tenant this deployment serves.
+
+    `next_path` is echoed into a hidden field so a successful sign-in returns
+    the user where they were. It is escaped and only accepted as a same-origin
+    relative path, so it can never become an open redirect or inject markup.
+    """
+    from html import escape
+    safe_next = next_path if (next_path.startswith("/")
+                              and not next_path.startswith("//")) else ""
+    return (_LOGIN_HTML.replace("{org}", settings.org_title)
+            .replace("<!--NEXT-->", escape(safe_next, quote=True)))
 
 
 @app.get("/login", response_class=HTMLResponse)
-def login_page() -> str:
-    return _login_html()
+def login_page(next: str = "") -> str:
+    return _login_html(next)
 
 
 @app.post("/login")
-def login(request: Request, password: str = Form(...)):
+def login(request: Request, password: str = Form(...),
+          next: str = Form("")):
     pw = os.getenv("OYORECON_PASSWORD")
     who = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
            or (request.client.host if request.client else "?"))
@@ -263,7 +274,11 @@ def login(request: Request, password: str = Form(...)):
             status_code=429)
     if pw and hmac.compare_digest(password, pw):
         _failures.pop(who, None)
-        r = RedirectResponse("/", status_code=303)
+        # Return the user to where the session expired, so re-signing-in after a
+        # timeout lands them back on their half-finished work rather than the
+        # front door. Only same-origin relative paths, never an open redirect.
+        dest = next if (next.startswith("/") and not next.startswith("//")) else "/"
+        r = RedirectResponse(dest, status_code=303)
         # `secure` only when the request really arrived over TLS — setting it
         # unconditionally would silently break sign-in on a plain-http host.
         https = (request.url.scheme == "https"
