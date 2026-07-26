@@ -492,12 +492,26 @@ def _investigate(monthly_output: list) -> dict:
 
     # amount -> conclusion, matched back onto the items the engine produced
     by_amount = {str(e.get("amount", "")).replace(",", ""): e for e in got}
+
+    def _covers(expl, item) -> bool:
+        """Does this ruling actually cover this item — not merely share its
+        amount? A ruling records the narration labels it was made for; an item
+        is covered only if its own label is among them. Without this, a ruling
+        on one -950,000 payment (AWAKAN) landed on every other -950,000 item
+        (NGF ABUJA), and one 3.75 VAT ruling relabelled hundreds of unrelated
+        3.75 lines. Legacy rulings with no labels fall back to amount-only."""
+        labels = expl.get("labels")
+        if not labels:
+            return True
+        il = (item.get("description") or "").strip().lower()
+        return any(il == str(lb).strip().lower() for lb in labels)
+
     attached = 0
     for m in monthly_output:
         notes = []
         for it in m.get("reconciling_items", []):
             e = by_amount.get(str(it.get("amount", "")).replace(",", ""))
-            if not e:
+            if not e or not _covers(e, it):
                 continue
             attached += 1
             it["category"] = e.get("category") or it.get("category", "other")

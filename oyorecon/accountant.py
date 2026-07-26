@@ -962,7 +962,10 @@ class _Office:
             "period": (pers[0] if pers else period),
             "amount": amount,
             "label": (known[key].get("labels") or [""])[0],
-            "covers": known[key].get("n", 1),   # duplicates share the ruling
+            # A singleton ruling covers every narration at this amount — these
+            # are the material items and usually a unique amount anyway.
+            "labels": list(known[key].get("labels") or []),
+            "covers": known[key].get("n", 1),
             "status": st, "category": (category or "").strip() or "other",
             "what_it_is": what_it_is, "evidence": evidence, "action": action,
         }
@@ -1094,13 +1097,20 @@ class _Office:
             except InvalidOperation:
                 return {"accepted": False, "error": f"max_abs {max_abs!r} is not a number"}
 
+        # Word-boundary match, not raw substring. `needle in label` let
+        # contains="IRS" match "chaIRS" and swept REPAIR OF CHAIRS into an
+        # IRS-receipts ruling. A token boundary (non-alphanumeric on each side)
+        # matches "IRS", "IRS-3", "REV: IRS" but never the tail of "chairs".
+        boundary = re.compile(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])")
+        matched_labels: set[str] = set()
         known = self._residual_index()
         hit, total, skipped, covered_n = [], Decimal("0"), 0, 0
         for key, meta in known.items():
             if key.startswith("_"):
                 continue
             labels = meta.get("labels") or []
-            if not any(needle in (lb or "").lower() for lb in labels):
+            lab_hits = [lb for lb in labels if lb and boundary.search(lb.lower())]
+            if not lab_hits:
                 continue
             amt = Decimal(key)
             if direction == "in" and amt <= 0:
@@ -1110,21 +1120,27 @@ class _Office:
             if cap is not None and abs(amt) > cap:
                 skipped += meta.get("n", 1)   # matched the words but too big
                 continue
-            hit.append((key, meta, amt))
-            n = meta.get("n", 1)
+            hit.append((key, meta, amt, lab_hits))
+            matched_labels.update(lab_hits)
+            n = len(lab_hits)                  # only the labels that matched
             covered_n += n
-            total += amt * n                  # duplicates each sit in the gap
+            total += amt * len(lab_hits)
         if not hit:
             return {"accepted": False,
                     "error": f"no residual item matches {contains!r}"
                              + (f" (but {skipped} matched the words and were "
                                 f"over max_abs — rule on those individually)"
                                 if skipped else "")}
-        for key, meta, amt in hit:
+        for key, meta, amt, lab_hits in hit:
             self.explanations[key] = {
                 "period": (meta.get("periods") or [""])[0], "amount": key,
-                "label": (meta.get("labels") or [""])[0],
-                "covers": meta.get("n", 1), "status": st,
+                "label": lab_hits[0],
+                # ONLY the labels this pattern actually matched at this amount.
+                # Application checks the item's label against these, so a ruling
+                # never lands on an unrelated item that merely shares the amount
+                # (the AWAKAN -950,000 ruling must not hit NGF ABUJA -950,000).
+                "labels": lab_hits,
+                "covers": len(lab_hits), "status": st,
                 "category": (category or "").strip() or "other",
                 "what_it_is": what_it_is, "evidence": evidence, "action": action,
             }

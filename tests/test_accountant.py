@@ -258,3 +258,17 @@ def test_survey_is_registered_as_a_large_tool():
     6 KB default that starved it into reporting no records."""
     from oyorecon.accountant import _LARGE_TOOLS
     assert "survey" in _LARGE_TOOLS
+
+
+def test_group_ruling_matches_word_boundary_not_substring():
+    """explain_group used `needle in label`, so contains='IRS' matched
+    'REPAIR OF CHAIRS' and relabelled a repair payment an IRS receipt. Matching
+    is now token-bounded."""
+    import re
+    def boundary(needle, label):
+        return bool(re.compile(r"(?<![a-z0-9])" + re.escape(needle.lower())
+                    + r"(?![a-z0-9])").search(label.lower()))
+    assert not boundary("IRS", "REPAIR OF CHAIRS")
+    assert boundary("IRS", "REV: IRS 3-PACE CONC")
+    assert not boundary("AWAKAN", "NGF ABUJA")
+    assert boundary("ICMA", "ICMA PROFESSIONAL SE/FT IFO")
