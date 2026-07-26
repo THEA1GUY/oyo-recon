@@ -1205,7 +1205,20 @@ def _real_chat(messages: list, tools: list) -> dict:
                 model=model, messages=messages, tools=tools,
                 **sampling_kwargs(model))
             break
-        except (APIConnectionError, APITimeoutError, RateLimitError) as e:
+        except RateLimitError as e:
+            # 'insufficient_quota' is NOT a transient rate limit — the account
+            # is out of credits, and no amount of waiting fixes it. Retrying
+            # just burns the backoff and buries the real cause. Fail fast with a
+            # message that names the actual fix.
+            body = str(getattr(e, "body", "") or e)
+            if "insufficient_quota" in body:
+                raise RuntimeError(
+                    "OpenAI account is out of quota (insufficient_quota) — top up "
+                    "credits at platform.openai.com > Billing, then re-run. This "
+                    "is a billing limit, not a code error.") from e
+            last_err = e
+            time.sleep(wait)
+        except (APIConnectionError, APITimeoutError) as e:
             last_err = e
             time.sleep(wait)
     else:
