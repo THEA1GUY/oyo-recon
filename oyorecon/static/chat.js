@@ -467,12 +467,24 @@ async function runWorkflow() {
   busyRun = true;
   setComposerBusy(true);
   try {
-    /* ---- phase 1: the plan (real: POST /api/plan) ---- */
+    /* ---- question 1: WHICH MONTHS — asked BEFORE the plan is drafted ------
+       The period is a statement of intent, and the plan is written about it.
+       Asked afterwards, the planner described the whole dataset and the human
+       approved a plan for months they then narrowed — so the approved plan and
+       the executed work disagreed. The calendar comes first; everything after
+       it is scoped to the answer. */
+    const span = await askPeriod();
+    if (span === null) { sayAgent("<p>Cancelled — no reconciliation was run.</p>"); return; }
+
+    /* ---- phase 1: the plan, scoped to the chosen period ---- */
     const p = makeSteps("Reading the records");
     const stopP = subscribeToRunProgress("plan", p.step);
     let plan;
     try {
-      plan = await api("/api/plan", { method: "POST" });
+      plan = await api("/api/plan", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ period_from: span.from, period_to: span.to }),
+      });
     } catch {
       stopP(); p.finish("fail", "Could not reach the server");
       sayAgent("<p>The request failed — is the server still running?</p>");
@@ -486,17 +498,13 @@ async function runWorkflow() {
     }
     p.finish("done", "Plan drafted");
 
-    /* ---- inline question 1: approve the plan (a real backend gate) ---- */
-    const approved = await planApprovalLoop(plan);
+    /* ---- question 2: approve the plan (a real backend gate) ---- */
+    const approved = await planApprovalLoop(plan, span);
     if (!approved) {
       sayAgent(`<p>Stopped before reconciling. Nothing was run — say
         <b>reconcile</b> whenever you want to pick this back up.</p>`);
       return;
     }
-
-    /* ---- inline question 2: which months (real span from /api/periods) ---- */
-    const span = await askPeriod();
-    if (span === null) { sayAgent("<p>Cancelled — no reconciliation was run.</p>"); return; }
 
     /* ---- phase 2: reconcile, as a BACKGROUND job -------------------------
        The run includes the AI engagement (15-60 min). Held open in one fetch
@@ -611,7 +619,7 @@ document.addEventListener("change", async (e) => {
 });
 
 /** Approve / revise / stop, looping while the human keeps asking for changes. */
-async function planApprovalLoop(plan) {
+async function planApprovalLoop(plan, span) {
   let current = plan;
   for (;;) {
     const ans = await askInline({
@@ -651,7 +659,9 @@ async function planApprovalLoop(plan) {
     try {
       redraft = await api("/api/plan", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ feedback: ans.text }),
+        body: JSON.stringify({ feedback: ans.text,
+                              period_from: span && span.from,
+                              period_to: span && span.to }),
       });
     } catch {
       stop(); rv.finish("fail", "Could not reach the server");
@@ -679,24 +689,46 @@ async function askPeriod() {
 
   const known = span.from
     ? `The data covers <b>${safe(mName(span.from))}</b> to
-       <b>${safe(mName(span.to))}</b> — that is what the boxes start on, not a
-       limit. Type any month or year you want.`
+       <b>${safe(mName(span.to))}</b>. The pickers start there — pick any month
+       and year you like, they are not a limit.`
     : `I could not read a month range from the files, so I'll use the engine's
        full span unless you set one.`;
 
-  // The button that HONOURS the boxes leads. The old order put "full span"
-  // first, so editing the months and clicking the obvious button silently threw
-  // the edit away — it read as the picker refusing to leave the detected year.
+  // Native <input type="month"> hides the year behind a fiddly spinner and made
+  // it feel like the year was locked. Plain month + year <select>s put the year
+  // one obvious click away. The year range spans the detected data comfortably
+  // and a few years either side, so any real period is selectable.
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December"];
+  const years = (() => {
+    const now = new Date().getFullYear();
+    const lo = Math.min(now - 3, span.from ? +span.from.slice(0, 4) - 1 : now - 3);
+    const hi = Math.max(now + 1, span.to ? +span.to.slice(0, 4) + 1 : now + 1);
+    const out = []; for (let y = hi; y >= lo; y--) out.push(y); return out;
+  })();
+  const monthOpts = (sel) => MONTHS.map((m, i) =>
+    `<option value="${String(i + 1).padStart(2, "0")}"${
+      sel === i + 1 ? " selected" : ""}>${m}</option>`).join("");
+  const yearOpts = (sel) => years.map((y) =>
+    `<option value="${y}"${sel === y ? " selected" : ""}>${y}</option>`).join("");
+  const picker = (which, ym) => {
+    const y = ym ? +ym.slice(0, 4) : years[Math.floor(years.length / 2)];
+    const m = ym ? +ym.slice(5, 7) : 1;
+    return `<span class="ymsel">
+      <select data-${which}-m>${monthOpts(m)}</select>
+      <select data-${which}-y>${yearOpts(y)}</select></span>`;
+  };
+
   const fullLabel = span.from
-    ? `Ignore the boxes — do all of ${safe(mName(span.from))} to ${safe(mName(span.to))}`
+    ? `Ignore the pickers — do all of ${safe(mName(span.from))} to ${safe(mName(span.to))}`
     : "Reconcile everything";
 
   const ans = await askInline({
     title: "Which months should I reconcile?",
     bodyHTML: `<p style="margin:0 0 10px">${known}</p>
       <div class="q-range">
-        <label>From <input type="month" data-from value="${safe(span.from)}"></label>
-        <label>To <input type="month" data-to value="${safe(span.to)}"></label>
+        <label>From ${picker("from", span.from)}</label>
+        <label>To ${picker("to", span.to)}</label>
       </div>`,
     buttons: [
       { label: "Reconcile the months above", kind: "", value: "range" },
@@ -709,8 +741,12 @@ async function askPeriod() {
   if (ans.choice === "cancel") return null;
   if (ans.choice === "full") return { from: span.from, to: span.to };
 
-  const from = (q("[data-from]", ans.card) || {}).value || span.from;
-  const to = (q("[data-to]", ans.card) || {}).value || span.to;
+  const val = (w) => {
+    const mo = q(`[data-${w}-m]`, ans.card), yr = q(`[data-${w}-y]`, ans.card);
+    return (mo && yr) ? `${yr.value}-${mo.value}` : "";
+  };
+  const from = val("from") || span.from;
+  const to = val("to") || span.to;
   if (from && to && from > to) {
     sayAgent("<p>The <b>From</b> month is after the <b>To</b> month — using the full span instead.</p>");
     return { from: span.from, to: span.to };

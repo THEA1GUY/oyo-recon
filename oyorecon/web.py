@@ -478,8 +478,14 @@ def api_plan(payload: dict = Body(default={})) -> dict:
                 history = json.loads(cache.read_text(encoding="utf-8")).get("messages")
             except Exception:  # noqa: BLE001  (corrupt cache → just start over)
                 history = None
+    # The chosen months arrive with the FIRST draft and must survive a redraft:
+    # a reply like "focus on March" must not silently widen the plan back to
+    # the whole dataset.
+    pf = str(payload.get("period_from", "")).strip() or None
+    pt = str(payload.get("period_to", "")).strip() or None
     try:
-        out = service.make_plan(with_ai=True, feedback=feedback, history=history)
+        out = service.make_plan(with_ai=True, feedback=feedback, history=history,
+                                period_from=pf, period_to=pt)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"Plan failed: {type(e).__name__}: {e}"}
     _plan_text_cache().parent.mkdir(parents=True, exist_ok=True)

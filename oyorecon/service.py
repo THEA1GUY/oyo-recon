@@ -94,13 +94,28 @@ def clear_role(name: str) -> None:
 
 
 def make_plan(with_ai: bool = True, feedback: str | None = None,
-              history: list | None = None) -> dict:
+              history: list | None = None,
+              period_from: str | None = None,
+              period_to: str | None = None) -> dict:
     """Build the draft plan, save it UNAPPROVED, return its text + id.
     `feedback` is the human's reply to the previous draft; `history` is the
     running discussion thread so far — together they let each rebuild build on
     the last instead of starting fresh. The updated thread is returned so the
-    caller can persist it for the next round."""
+    caller can persist it for the next round.
+
+    `period_from`/`period_to` scope the plan to the months the human chose
+    BEFORE planning. Without them the planner described the whole dataset and
+    the human approved a plan for months the run then narrowed — the approved
+    plan and the executed work disagreed.
+    """
     bundle = _ingest_cached()
+    if period_from or period_to:
+        # The window helper mutates in place, so the plan works on its own COPY.
+        # Trimming the shared cached bundle would silently shrink the data every
+        # later step sees — the reconcile included.
+        import copy
+        bundle = copy.deepcopy(bundle)
+        _apply_period_window(bundle, period_from, period_to)
     plan = build_plan(bundle, with_ai=with_ai, feedback=feedback, history=history)
     conn = storage.connect()
     run_id = storage.create_run(conn, label="plan")
