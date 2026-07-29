@@ -317,33 +317,45 @@ def _plan_thread_cache() -> Path:
     return settings.output_dir / "_plan_thread.json"
 
 
+def _spa(_req: Request | None = None) -> HTMLResponse:
+    """The single-page shell, served without caching.
+
+    Every route below renders the same file; a cached copy pins the ?v= markers
+    inside it, so the browser keeps loading yesterday's JS against today's
+    backend. That produced a workflow running an order that had already been
+    changed — the sort of "the fix did not work" that is really a stale asset.
+    """
+    return HTMLResponse((_STATIC / "index.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store, max-age=0"})
+
+
 @app.get("/", response_class=HTMLResponse)
-def home() -> str:
-    return (_STATIC / "index.html").read_text(encoding="utf-8")
+def home() -> HTMLResponse:
+    return _spa()
 
 
 @app.get("/report", response_class=HTMLResponse)
-def report_page() -> str:
+def report_page() -> HTMLResponse:
     """The dashboard now lives at its own URL: the conversation is the front
     door at "/", and the report is what a run produces. Same SPA — the browser
     reads the path and renders that surface — so a hard refresh still lands on
     the report instead of bouncing to the chat."""
-    return (_STATIC / "index.html").read_text(encoding="utf-8")
+    return _spa()
 
 
 @app.get("/month/{period}", response_class=HTMLResponse)
-def month_page(period: str) -> str:
+def month_page(period: str) -> HTMLResponse:
     """A month statement owns a real URL, so it survives a hard refresh and can
     be sent to an auditor. The page is the same SPA; the browser reads the path
     and renders that month."""
-    return (_STATIC / "index.html").read_text(encoding="utf-8")
+    return _spa()
 
 
 @app.get("/settings", response_class=HTMLResponse)
-def settings_page() -> str:
+def settings_page() -> HTMLResponse:
     """Settings is a client surface of the same SPA; served so a hard refresh
     or a bookmarked /settings lands correctly instead of 404."""
-    return (_STATIC / "index.html").read_text(encoding="utf-8")
+    return _spa()
 
 
 @app.get("/item/{period}/{amount:path}", response_class=HTMLResponse)
@@ -351,7 +363,7 @@ def item_page(period: str, amount: str) -> str:
     """One line's investigation, at its own URL so it can be linked and shared.
     Same SPA — the browser reads the path and renders that item. `amount:path`
     lets a negative/decimal amount pass without being split on the slash."""
-    return (_STATIC / "index.html").read_text(encoding="utf-8")
+    return _spa()
 
 
 @app.get("/static/{name}")
@@ -360,7 +372,16 @@ def static_file(name: str):
     if media is None:
         return RedirectResponse("/", status_code=303)
     path = _STATIC / ("chart.umd.min.js" if name == "chart.js" else name)
-    return FileResponse(str(path), media_type=media)
+    # no-store: the browser must re-fetch these every load.
+    #
+    # Without it a cached chat.js survived a server restart AND a ?v= bump —
+    # the user ran a workflow whose order had been changed hours earlier and
+    # saw the old sequence, which reads as "the fix did not work" when the fix
+    # was live all along. This app is served from localhost or one small VPS;
+    # re-fetching a few tens of KB costs nothing next to shipping a stale UI
+    # against a changed backend.
+    return FileResponse(str(path), media_type=media,
+                        headers={"Cache-Control": "no-store, max-age=0"})
 
 
 # ---- the JSON API the app talks to ------------------------------------------
