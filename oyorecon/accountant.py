@@ -307,6 +307,11 @@ _TOOLS = [
                                           "not seen the records"},
             "evidence": {"type": "string",
                          "description": "which tool result established this"},
+            "label": {"type": "string",
+                      "description": "the item's narration, copied from the "
+                                     "variance/residual list. Several unrelated "
+                                     "items can share an amount, so this is what "
+                                     "pins the ruling to the one you mean."},
             "action": {"type": "string", "description": "what a person should do"}},
             "required": ["period", "amount", "status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
@@ -586,12 +591,29 @@ class _Office:
         b = self._get_bundle()
         opening = b.statement_header.get("opening")
         bank = bank_proof(b.statement_lines, opening) if opening is not None else None
+        # The stated closing on the PDF is the closing of the WHOLE statement.
+        # On a windowed run (say Jan-Mar of a 12-month PDF) the computed close
+        # is the window's, so comparing the two reports a parsing failure that
+        # is really just the window — and the investigator then refuses to
+        # conclude. The line-by-line running-balance proof is the real check and
+        # holds either way; the end-to-end closing tie is only meaningful when
+        # every line of the statement is present.
+        windowed = getattr(b, "window", None) is not None or bool(
+            getattr(b, "window_excluded", None))
+        stated_close = b.statement_header.get("closing")
         out = {"bank_statement": None if bank is None else {
             "proof": "opening + every line must reproduce the bank's own running balance",
             "lines_checked": bank.checked, "mismatches": len(bank.mismatches),
             "computed_closing": bank.computed_close,
-            "stated_closing": b.statement_header.get("closing"),
-            "passed": bank.ok and bank.computed_close == b.statement_header.get("closing"),
+            "stated_closing": stated_close,
+            "windowed": windowed,
+            "passed": bank.ok if windowed
+                      else (bank.ok and bank.computed_close == stated_close),
+            "note": ("A period was selected, so this proof checks that every "
+                     "line in the WINDOW reproduces the bank's running balance. "
+                     "The statement's printed closing covers the full document "
+                     "and is not expected to match a partial window — that is "
+                     "not a parsing failure." if windowed else ""),
         }}
         if b.cashbook:
             tie = cash_proof(b.cashbook)
@@ -928,7 +950,8 @@ class _Office:
 
     def t_explain_item(self, period: str, amount: str, status: str,
                        what_it_is: str, action: str,
-                       category: str = "", evidence: str = ""):
+                       category: str = "", evidence: str = "",
+                       label: str = ""):
         """Record a conclusion about one residual item.
 
         The amount is checked against the real residual before the explanation
@@ -958,14 +981,26 @@ class _Office:
             bad = self._evidence_gate(evidence)
             if bad:
                 return bad
+        # WHICH narrations this ruling speaks for. The model rules on ONE item
+        # and describes it ("Bank payment 'AWAKAN' absent from the cashbook"),
+        # so the ruling must claim only narrations that match that description
+        # — not every item that happens to share the amount. Storing them all
+        # is how a -950,000 AWAKAN ruling ended up labelling NGF ABUJA.
+        #
+        # The model's own words are the filter: keep the labels whose
+        # distinctive words appear in what it wrote. If none match (it described
+        # the item in other terms), fall back to the single primary label rather
+        # than claiming the whole amount group.
+        all_labels = list(known[key].get("labels") or [])
+        said = re.findall(r"[A-Za-z]{4,}", f"{what_it_is} {label}".upper())
+        owned = [lb for lb in all_labels
+                 if any(w in lb.upper() for w in said)] or all_labels[:1]
         self.explanations[key] = {
             "period": (pers[0] if pers else period),
             "amount": amount,
-            "label": (known[key].get("labels") or [""])[0],
-            # A singleton ruling covers every narration at this amount — these
-            # are the material items and usually a unique amount anyway.
-            "labels": list(known[key].get("labels") or []),
-            "covers": known[key].get("n", 1),
+            "label": owned[0] if owned else "",
+            "labels": owned,
+            "covers": len(owned),
             "status": st, "category": (category or "").strip() or "other",
             "what_it_is": what_it_is, "evidence": evidence, "action": action,
         }
@@ -1147,10 +1182,15 @@ class _Office:
         return {"accepted": True, "items_covered": covered_n,
                 "group_total": str(total),
                 "over_cap_not_covered": skipped,
+                # hit rows are 4-tuples (key, meta, amt, matched_labels).
+                # Unpacking three here raised "too many values to unpack" on
+                # EVERY group ruling, so the whole class-ruling path failed and
+                # the investigator fell back to explaining items one at a time.
+                # The sample shows the labels this pattern actually matched.
                 "sample": [{"periods": m.get("periods"), "amount": k,
-                            "n": m.get("n", 1),
-                            "label": ((m.get("labels") or [""])[0])[:60]}
-                           for k, m, _ in hit[:5]],
+                            "n": len(labs),
+                            "label": (labs[0] if labs else "")[:60]}
+                           for k, m, _amt, labs in hit[:5]],
                 "note": ("This ruling now covers every item listed. If the "
                          "sample shows anything that does NOT belong, re-rule "
                          "with a tighter pattern — the last ruling on an item "

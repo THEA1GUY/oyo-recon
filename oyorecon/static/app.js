@@ -363,6 +363,13 @@ function renderDash(r) {
         these; each one it cannot resolve is flagged below.`
     : "";
 
+  // The run covers whatever months were chosen — saying "year end / 31
+  // December" on a three-month run states a period the user did not pick and
+  // the figures do not describe.
+  const closeLabel = months.length
+    ? monthName(months[months.length - 1].period)
+    : "the period end";
+
   // ============= Year summary header =============
   const yearHeader = yearSummary.total_months ? `
     <div class="year-summary fade">
@@ -467,14 +474,14 @@ function renderDash(r) {
     ${windowNotice}
     ${residualCaveat}
     <div class="hero">
-      <div class="label">Closing difference at year end · bank − cashbook</div>
+      <div class="label">Closing difference at ${esc(closeLabel)} · bank − cashbook</div>
       <div class="hero-num" id="heroGap">₦0.00</div>
       <div class="proof">${proof}<span class="sep">·</span>
         ${nTie} of ${months.length} months fully reconciled<span class="sep">·</span>
         run #${r.run_id}</div>
-      <p class="hero-note">The gap at <b>one moment</b> — 31 December. The
-        &ldquo;still unexplained&rdquo; figures below are summed across every
-        month, so they run larger.${offsetNote}</p>
+      <p class="hero-note">The gap at <b>one moment</b> — the end of
+        ${esc(closeLabel)}. The &ldquo;still unexplained&rdquo; figures below are
+        summed across every month in the run, so they run larger.${offsetNote}</p>
     </div>
 
     ${yearHeader}

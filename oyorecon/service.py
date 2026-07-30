@@ -788,6 +788,16 @@ def run_reconcile(period_from: str | None = None,
     # one honest line per month: take the strongest option's verdict
     _rank = {"EXACT": 0, "INDIVIDUAL": 1, "NEAR": 2, "NOT_FOUND": 3}
     salary_lines, salary_months = [], []
+    # Payroll schedules are read from files, not from the windowed bundle, so
+    # a three-month run still reported all twelve months' payroll — a tab
+    # counting periods the run does not cover.
+    _lo = window[0] if window else None
+    _hi = window[1] if window else None
+    salary = [sec for sec in salary
+              if not window
+              or (not sec.get("period"))
+              or ((_lo is None or sec["period"] >= _lo)
+                  and (_hi is None or sec["period"] <= _hi))]
     for sec in salary:
         best = min(sec["options"],
                    key=lambda o: _rank.get(o["verdict_code"], 9))
