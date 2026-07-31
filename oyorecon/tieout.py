@@ -62,6 +62,9 @@ class TieOutReport:
     total_cashbook_net: Decimal = _ZERO
     total_difference: Decimal = _ZERO       # total_bank_net - total_cashbook_net
     consistent: bool = False                # opening_diff + sum(diffs) == closing_diff
+    stated_bank_closing: Decimal | None = None  # what the STATEMENT prints
+    closing_is_computed: bool = False       # True when a window forced us to compute it
+    closing_check_available: bool = True     # False = statement closing covers another period
     gap_breakdown: list = field(default_factory=list)  # [GapBreakdownItem]
     redated: list = field(default_factory=list)  # disclosed date-typo corrections
 
@@ -134,7 +137,22 @@ def build_tieout(bundle, match_result: MatchResult, cb_rows: list[CashbookRow],
 
     # ---- balances / opening positions ----
     rep.bank_opening = bundle.statement_header.get("opening", _ZERO) or _ZERO
-    rep.bank_closing = bundle.statement_header.get("closing", _ZERO) or _ZERO
+    # The statement's PRINTED closing describes the WHOLE document. On a windowed
+    # run (Jan-Mar of a 12-month PDF) it belongs to a different period, and
+    # subtracting the window's computed cashbook closing from it produced a
+    # closing gap of 76.5m where the real one was 7.35m — which then failed the
+    # identity below and told the reader "do not sign".
+    #
+    # So: use the printed figure only when the whole statement is in scope,
+    # where it is a genuine INDEPENDENT check that our parsed movement
+    # reproduces what the bank says. When windowed, compute it and record that
+    # the independent check was not available — never silently claim a proof we
+    # did not perform.
+    rep.stated_bank_closing = bundle.statement_header.get("closing") or None
+    _windowed = bool(getattr(bundle, "window_excluded", None))
+    rep.closing_check_available = not _windowed
+    rep.closing_is_computed = _windowed
+    rep.bank_closing = _ZERO if _windowed else (rep.stated_bank_closing or _ZERO)
     rep.cashbook_opening = (bundle.cashbook.opening if bundle.cashbook
                             and bundle.cashbook.opening is not None else _ZERO)
 
@@ -250,6 +268,8 @@ def build_tieout(bundle, match_result: MatchResult, cb_rows: list[CashbookRow],
     rep.total_cashbook_net = quantize(sum((m.cashbook_net for m in rep.months), _ZERO))
     rep.total_difference = quantize(rep.total_bank_net - rep.total_cashbook_net)
     rep.cashbook_closing = quantize(rep.cashbook_opening + rep.total_cashbook_net)
+    if rep.closing_is_computed:
+        rep.bank_closing = quantize(rep.bank_opening + rep.total_bank_net)
     rep.opening_difference = quantize(rep.bank_opening - rep.cashbook_opening)
     rep.closing_difference = quantize(rep.bank_closing - rep.cashbook_closing)
 

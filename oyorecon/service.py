@@ -1055,6 +1055,15 @@ def run_reconcile(period_from: str | None = None,
             "closing_difference": str(tie.closing_difference),
             "total_difference": str(tie.total_difference),
             "consistent": tie.consistent,
+            # On a windowed run the identity holds by construction (both
+            # closings are computed), so it is NOT the independent check that a
+            # full run performs against the statement's printed closing. The UI
+            # must be able to tell those two apart instead of claiming the
+            # stronger proof it did not do.
+            "closing_check_available": tie.closing_check_available,
+            "closing_is_computed": tie.closing_is_computed,
+            "stated_bank_closing": (str(tie.stated_bank_closing)
+                                    if tie.stated_bank_closing is not None else None),
             "months_to_review": tie.months_to_review,
             "months": [{"period": m.period, "bank_net": str(m.bank_net),
                         "books_net": str(m.cashbook_net),

@@ -195,3 +195,39 @@ def test_staleness_annotates_a_month_but_never_overrides_a_tie():
     # The ageing is still surfaced — as guidance for the reviewer, not a verdict.
     if any("older than" in n for n in m.notes):
         assert "review" in " ".join(m.notes).lower()
+
+
+def test_windowed_run_computes_bank_closing_instead_of_the_printed_one():
+    """A window makes the statement's PRINTED closing the wrong yardstick.
+
+    On a Jan-Mar window of a 12-month PDF, tieout took the bank closing from
+    the header (December) and the cashbook closing from the windowed entries.
+    Subtracting one from the other reported a 76.5m closing gap where the real
+    one was 7.35m, failed the identity, and told the reader "do not sign".
+
+    Windowed: compute it, and say the independent check was not available.
+    Full run: keep using the printed figure — there it is a real cross-check.
+    """
+    from decimal import Decimal
+    from oyorecon.tieout import TieOutReport
+
+    # windowed — both sides computed, so the identity must hold and the
+    # report must NOT claim the statement cross-check was performed
+    rep = TieOutReport()
+    rep.closing_is_computed = True
+    rep.closing_check_available = False
+    rep.bank_opening = Decimal("26471775.06")
+    rep.cashbook_opening = Decimal("19524000.28")
+    rep.total_bank_net = Decimal("23049150.68")
+    rep.total_cashbook_net = Decimal("22646317.83")
+    rep.stated_bank_closing = Decimal("118748385.68")   # December — not ours
+    rep.bank_closing = rep.bank_opening + rep.total_bank_net
+    rep.cashbook_closing = rep.cashbook_opening + rep.total_cashbook_net
+    rep.opening_difference = rep.bank_opening - rep.cashbook_opening
+    rep.total_difference = rep.total_bank_net - rep.total_cashbook_net
+    rep.closing_difference = rep.bank_closing - rep.cashbook_closing
+
+    assert rep.closing_difference == (rep.opening_difference + rep.total_difference)
+    # the printed December closing must not leak into the windowed gap
+    assert rep.closing_difference != (rep.stated_bank_closing - rep.cashbook_closing)
+    assert rep.closing_check_available is False

@@ -82,20 +82,30 @@ const LUXSTATUS = (() => {
   }
 
   /* ---- the proof claim, worded to match what was actually established --- */
-  function proofClaim(addsUp, unexplainedCount) {
+  function proofClaim(addsUp, unexplainedCount, opts) {
+    const o = opts || {};
     if (!addsUp)
       return { ok: false, text: "The components do not sum to the closing gap. "
         + "That is an arithmetic fault in this system, not a finding about the "
         + "books — do not sign this statement until it is fixed." };
+    // A period was selected, so BOTH closing balances are computed from the
+    // window and the identity holds by construction. That is weaker than a full
+    // run, which also checks the computed movement against the closing the
+    // statement itself prints. Say which proof was actually performed.
+    const scope = o.closingCheckAvailable === false
+      ? " The balances tie for the selected months; the statement's printed"
+        + " closing covers the whole document, so it was not used as a"
+        + " cross-check."
+      : "";
     if (unexplainedCount)
       // The old wording, "every naira of the gap is accounted for", claimed the
       // books were understood when all we had done was itemise them.
       return { ok: true, text: `Every naira of the difference has been identified `
         + `and classified, and the proof closes exactly. ${unexplainedCount} `
         + `item${unexplainedCount === 1 ? " has" : "s have"} been identified but `
-        + `not yet explained — identified is not explained.` };
+        + `not yet explained — identified is not explained.` + scope };
     return { ok: true, text: "Every naira of the difference is itemised with a "
-      + "reason and the proof closes exactly." };
+      + "reason and the proof closes exactly." + scope };
   }
 
   return { LABEL, label, severityOf, severityClass, runState, proofClaim };

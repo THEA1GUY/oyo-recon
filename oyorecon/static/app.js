@@ -246,7 +246,8 @@ function renderDash(r) {
   // Same claim as the statement's, from the same function — it used to be a
   // second hand-written copy, so fixing one left the other lying.
   const openItems = monthly.reduce((n, m) => n + (m.unexplained_count || 0), 0);
-  const claim = LUXSTATUS.proofClaim(t.consistent !== false, openItems);
+  const claim = LUXSTATUS.proofClaim(t.consistent !== false, openItems,
+    { closingCheckAvailable: t.closing_check_available });
   const proof = `<span class="${claim.ok ? "ok" : "bad"}">${
     claim.ok ? CHECK : ""} ${esc(claim.text)}</span>`;
 
