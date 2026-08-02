@@ -20,10 +20,12 @@ from . import policy
 import json
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .config import settings
+from .money import quantize
 
 # Sized for a WHOLE-YEAR engagement, not a single question. A question run
 # historically takes ~30 turns; the engagement must also rule on the residual,
@@ -84,8 +86,12 @@ not reproduce, or the cashbook does not tie to its checkpoints, SAY SO: a \
 cashbook that does not foot is itself a reconciling problem (an error in the \
 books), reported as a finding.
 3. variance / residual_groups — the exact gap, already split into items that \
-sum back to it, each tagged with its SIDE. Rule on whole classes first \
-(explain_group), then the material singletons (explain_item). Use \
+sum back to it, each tagged with its SIDE and its own ID. RULE BY ID: \
+explain_item(item_id=...) for one item, explain_group(item_ids=[...]) for a \
+class. explain_group(contains=...) is fine for volume, but READ the `covered` \
+list it returns — one word can catch more than you mean (a name fragment \
+matched two different people), and re-ruling a stray by its id fixes it. \
+Rule whole classes first, then the material singletons. Use \
 offsetting_candidates to catch in-and-out pairs. Cover EVERY item: a small \
 routine class (bank charges, stamp duty) is explained in one group ruling as \
 "in bank, not in books — post it", not left untouched.
@@ -277,89 +283,61 @@ _TOOLS = [
             "required": ["question"]}}},
     {"type": "function", "function": {
         "name": "explain_item",
-        "description": "Classify ONE residual item into its reconciling category "
-                       "— this is what the statement is built from. `amount` and "
-                       "`period` must match an item the `variance` tool returned; "
-                       "anything else is rejected. Set status=EXPLAINED when you "
-                       "can say WHICH SIDE the item is on and that the other side "
-                       "does not have it — that IS the explanation, and "
-                       "search_bank / search_cashbook is the evidence. You do "
-                       "NOT need an outside document. Set status=UNEXPLAINED "
-                       "ONLY when the item genuinely will not classify (you "
-                       "cannot place it on a side, or it will not close). "
-                       "`what_it_is` names the category in plain words ('receipt "
-                       "in the bank the cashbook never recorded'). `action` is "
-                       "the reconciling treatment ('post it to the cashbook', "
-                       "'timing — clears next period; monitor', 'correct the "
-                       "cashbook side'). Do NOT write 'obtain the contract/"
-                       "advice/instruction' — that is audit, not reconciliation.",
+        "description": "Rule on ONE residual item, named by its id. Ids come "
+                       "from `variance` and `residual_groups` and look like "
+                       "'2025-01#0007'. Set status=EXPLAINED only when a tool "
+                       "result establishes which side the item sits on and that "
+                       "the other side lacks it — that IS the evidence a "
+                       "reconciliation runs on; you do not need an invoice or a "
+                       "contract. Set status=UNEXPLAINED when you genuinely "
+                       "cannot place it: an honest UNEXPLAINED is worth more "
+                       "than a plausible guess. `action` is what a person should "
+                       "DO in plain words.",
         "parameters": {"type": "object", "properties": {
-            "period": {"type": "string", "description": "YYYY-MM of the item"},
-            "amount": {"type": "string",
-                       "description": "the item's signed contribution, exactly "
-                                      "as the variance tool reported it"},
+            "item_id": {"type": "string",
+                        "description": "the item's id, e.g. '2025-01#0007'"},
             "status": {"type": "string", "enum": ["EXPLAINED", "UNEXPLAINED"]},
             "category": {"type": "string",
-                         "description": "short label, e.g. bank_charge, timing, "
-                                        "pass_through, duplicate, unrecorded_credit"},
+                         "description": "short label, e.g. unrecorded_credit, "
+                                        "unrecorded_payment, timing, "
+                                        "bank_charge, pass_through, error"},
             "what_it_is": {"type": "string",
                            "description": "plain English, for a reader who has "
                                           "not seen the records"},
             "evidence": {"type": "string",
                          "description": "which tool result established this"},
-            "label": {"type": "string",
-                      "description": "the item's narration, copied from the "
-                                     "variance/residual list. Several unrelated "
-                                     "items can share an amount, so this is what "
-                                     "pins the ruling to the one you mean."},
             "action": {"type": "string", "description": "what a person should do"}},
-            "required": ["period", "amount", "status", "what_it_is", "action"]}}},
-    {"type": "function", "function": {
-        "name": "residual_groups",
-        "description": "The residual clustered by recurring narration token — "
-                       "counts, totals, gross, periods and samples per cluster, "
-                       "biggest first. START HERE: it is the triage map. A "
-                       "cluster whose gross is much larger than its net is an "
-                       "in-and-out offsetting shape (money received and swept "
-                       "back out). For each cluster, decide the reconciling "
-                       "category from the SIDE and the samples — a bank-side "
-                       "cluster absent from the books is 'in bank, not in books; "
-                       "post it' — then rule with explain_group. The clustering "
-                       "is arithmetic; you assign the reconciling category. You "
-                       "do not need to identify the counterparty to do this.",
-        "parameters": {"type": "object", "properties": {
-            "min_size": {"type": "integer",
-                         "description": "smallest cluster to report (default 3)"}}}}},
+            "required": ["item_id", "status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
         "name": "explain_group",
-        "description": "Classify MANY residual items at once, selected by a "
-                       "narration keyword and optional direction. This is how a "
-                       "reconciliation handles volume: nobody posts 1,400 bank "
-                       "charges one at a time — you name the class ('bank "
-                       "charges — in bank, not in books; post them'), check a "
-                       "sample, and rule on the class. The tool returns exactly "
-                       "which items matched and their total. Use explain_item "
-                       "for a material singleton; use this for every class and "
-                       "the routine tail, so NOTHING is left unclassified. "
-                       "status=EXPLAINED needs only that the class sits clearly "
-                       "on one side (search evidence); UNEXPLAINED is for a "
-                       "class that genuinely will not place on a side.",
+        "description": "Rule on a CLASS of residual items in one call — the "
+                       "efficient way to clear volume (a hundred bank charges "
+                       "are one ruling, not a hundred). Name the class either "
+                       "with `item_ids` (explicit, unambiguous — prefer this) "
+                       "or `contains` (a word in the narration). A pattern can "
+                       "catch more than you mean, so the reply lists EVERY item "
+                       "the ruling claimed with its id and label: read it, and "
+                       "re-rule any stray individually. The last ruling on an "
+                       "item wins.",
         "parameters": {"type": "object", "properties": {
+            "item_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "explicit item ids to rule on"},
             "contains": {"type": "string",
-                         "description": "narration substring that selects the "
-                                        "group (case-insensitive)"},
-            "direction": {"type": "string", "enum": ["in", "out", "any"],
-                          "description": "restrict to inflows/outflows (default any)"},
+                         "description": "word in the narration (3+ chars), used "
+                                        "when item_ids is not given"},
+            "direction": {"type": "string", "enum": ["any", "in", "out"],
+                          "description": "restrict to receipts or payments"},
             "max_abs": {"type": "string",
-                        "description": "only items at or below this absolute "
-                                       "amount — protects a big item from being "
-                                       "swept up with small fees"},
+                        "description": "skip items larger than this, so a "
+                                       "material outlier is not swept up with "
+                                       "its small look-alikes"},
             "status": {"type": "string", "enum": ["EXPLAINED", "UNEXPLAINED"]},
-            "category": {"type": "string"},
-            "what_it_is": {"type": "string"},
-            "evidence": {"type": "string"},
-            "action": {"type": "string"}},
-            "required": ["contains", "status", "what_it_is", "action"]}}},
+            "category": {"type": "string", "description": "short class label"},
+            "what_it_is": {"type": "string", "description": "plain English"},
+            "evidence": {"type": "string",
+                         "description": "which tool result established this"},
+            "action": {"type": "string", "description": "what a person should do"}},
+            "required": ["status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
         "name": "record_finding",
         "description": "Record one material conclusion of the engagement. Cite "
@@ -948,75 +926,53 @@ class _Office:
                 "reminder": "testimony, not proof — verify any figure in it "
                             "before citing it as fact"}
 
-    def t_explain_item(self, period: str, amount: str, status: str,
+    def t_explain_item(self, item_id: str, status: str,
                        what_it_is: str, action: str,
-                       category: str = "", evidence: str = "",
-                       label: str = ""):
-        """Record a conclusion about one residual item.
+                       category: str = "", evidence: str = ""):
+        """Rule on ONE residual item, named by its id.
 
-        The amount is checked against the real residual before the explanation
-        is accepted. Without that check the model could explain items that were
-        never in the gap, and the statement would fill up with confident prose
-        about money that does not exist.
+        The id comes from `variance` / `residual_groups`. Taking an amount
+        instead let a ruling land on any item that happened to share the
+        figure; an id names exactly one line and nothing else.
         """
-        key = _norm_fig(amount)
         known = self._residual_index()
-        if key not in known:
+        uid = (item_id or "").strip()
+        if uid not in known:
             return {"accepted": False,
-                    "error": ("no residual item with that amount — call "
-                              "`variance` and use an amount it reported. Do not "
-                              "round or re-type it."),
-                    "nearest": known.get("_sample", [])[:5]}
-        pers = known[key].get("periods") or []
-        if period and pers and period not in pers:
-            return {"accepted": False,
-                    "error": f"that amount belongs to {', '.join(pers)}, "
-                             f"not {period}"}
+                    "error": (f"no residual item has id {uid!r}. Use an id from "
+                              f"`variance` or `residual_groups` — ids look like "
+                              f"'2025-01#0007'."),
+                    "sample_ids": list(known)[:5]}
         st = (status or "").strip().upper()
         if st not in ("EXPLAINED", "UNEXPLAINED"):
-            return {"accepted": False, "error": "status must be EXPLAINED or UNEXPLAINED"}
+            return {"accepted": False,
+                    "error": "status must be EXPLAINED or UNEXPLAINED"}
         # An explanation with no evidence is a guess wearing a conclusion's
         # clothes — the one thing this whole system exists to prevent.
         if st == "EXPLAINED":
             bad = self._evidence_gate(evidence)
             if bad:
                 return bad
-        # WHICH narrations this ruling speaks for. The model rules on ONE item
-        # and describes it ("Bank payment 'AWAKAN' absent from the cashbook"),
-        # so the ruling must claim only narrations that match that description
-        # — not every item that happens to share the amount. Storing them all
-        # is how a -950,000 AWAKAN ruling ended up labelling NGF ABUJA.
-        #
-        # The model's own words are the filter: keep the labels whose
-        # distinctive words appear in what it wrote. If none match (it described
-        # the item in other terms), fall back to the single primary label rather
-        # than claiming the whole amount group.
-        all_labels = list(known[key].get("labels") or [])
-        said = re.findall(r"[A-Za-z]{4,}", f"{what_it_is} {label}".upper())
-        owned = [lb for lb in all_labels
-                 if any(w in lb.upper() for w in said)] or all_labels[:1]
-        self.explanations[key] = {
-            "period": (pers[0] if pers else period),
-            "amount": amount,
-            "label": owned[0] if owned else "",
-            "labels": owned,
-            "covers": len(owned),
+        meta = known[uid]
+        self.explanations[uid] = {
+            "item_id": uid,
+            "period": meta["period"], "amount": meta["amount"],
+            "label": meta["label"], "side": meta["side"],
             "status": st, "category": (category or "").strip() or "other",
             "what_it_is": what_it_is, "evidence": evidence, "action": action,
         }
-        covered = sum(known[k].get("n", 1) for k in self.explanations if k in known)
-        return {"accepted": True, "items_covered_total": covered,
-                "still_open": max(0, known.get("_count", 0) - covered)}
+        return {"accepted": True, "ruled": uid, "label": meta["label"],
+                "explained_so_far": len(self.explanations),
+                "still_open": max(0, len(known) - len(self.explanations))}
 
     # Tools whose output can legitimately ESTABLISH what an item is. The gate
     # below turns evidence from an asserted string into a checked one: naming a
     # tool that never ran is rejected at the door, and the rejection is what
     # forces the model to actually go and call it.
-    _EVIDENCE_TOOLS = ("survey", "search_bank", "search_cashbook", "research_term",
+    _EVIDENCE_TOOLS = ("search_bank", "search_cashbook", "research_term",
                        "variance", "residual_groups", "offsetting_candidates",
                        "batch_tieout", "anomalies", "verify_parsing",
-                       "preview_sheet", "supporting_schedules",
-                       "reconciliation_statement", "ingest_summary")  # old names kept: cited evidence from them stays valid
+                       "preview_sheet", "survey", "reconciliation_statement")
 
     def _evidence_gate(self, evidence: str):
         """None when the evidence passes; a rejection dict when it does not."""
@@ -1038,36 +994,26 @@ class _Office:
         return None
 
     def _residual_index(self) -> dict:
-        """Every residual item, keyed by its exact amount — the whitelist an
-        explanation must land on.
+        """Every unexplained item, keyed by its own id.
 
-        Amounts REPEAT — the same bank charge lands dozens of times at exactly
-        the same figure — so each entry AGGREGATES every item at that amount
-        (n, periods, labels). Keyed one-per-amount and last-one-wins, the index
-        under-counted the residual and the coverage numbers lied. A ruling on
-        an amount deliberately covers all its duplicates: identical charges
-        have one cause, and the item count is carried so coverage stays honest.
+        Previously keyed by AMOUNT, which collapsed unrelated items: eight
+        different lines at 50.00 shared one key, so a ruling on any of them
+        either claimed all eight or had to guess. Both happened — a ruling for
+        AWAKAN landed on NGF ABUJA, and a pattern for BOLANLE swept in a second
+        person. An id per item removes the ambiguity entirely.
         """
         if self._residual_idx is None:
             year = self._get_year()
             out: dict = {}
-            sample = []
-            total = 0
             for m in year.months:
                 for i in m.unexplained:
-                    total += 1
-                    key = _norm_fig(str(i.contribution))
-                    e = out.setdefault(key, {"n": 0, "periods": [], "labels": []})
-                    e["n"] += 1
-                    per = i.period or m.period
-                    if per and per not in e["periods"]:
-                        e["periods"].append(per)
-                    if i.label and i.label not in e["labels"]:
-                        e["labels"].append(i.label)
-                    if len(sample) < 5:
-                        sample.append(str(i.contribution))
-            out["_count"] = total
-            out["_sample"] = sample
+                    out[i.uid] = {
+                        "period": i.period or m.period,
+                        "label": i.label,
+                        "amount": str(i.contribution),
+                        "side": i.side,
+                        "date": str(i.date or ""),
+                    }
             self._residual_idx = out
         return self._residual_idx
 
@@ -1102,101 +1048,94 @@ class _Office:
                            "movements — check offsetting_candidates before "
                            "calling anything missing.")}
 
-    def t_explain_group(self, contains: str, status: str, what_it_is: str,
-                        action: str, direction: str = "any",
-                        max_abs: str = "", category: str = "",
-                        evidence: str = ""):
-        """One ruling across every residual item matching a narration pattern.
+    def t_explain_group(self, contains: str = "", status: str = "",
+                        what_it_is: str = "", action: str = "",
+                        direction: str = "any", category: str = "",
+                        evidence: str = "", max_abs: str = "",
+                        item_ids: Optional[list] = None):
+        """Rule on a CLASS of residual items in one call.
 
-        The selection is computed HERE, against the real residual — the model
-        names a pattern, the code decides what matches. It cannot quietly widen
-        or narrow the group, and it is told exactly what its ruling covered.
+        Two ways to name the class:
+          * `item_ids` — an explicit list. Unambiguous; prefer it.
+          * `contains` — a word in the narration. Convenient for a large class,
+            but a pattern can catch more than you mean: "BOLANLE" matched both
+            BOLANLE K AKANDE and ALATISHE KHADIJAT BOLANLE, two different
+            people. The reply lists every item this ruling claimed with its id
+            and label — read it, and re-rule any stray individually. The last
+            ruling on an item wins.
         """
-        from decimal import Decimal, InvalidOperation
+        known = self._residual_index()
         st = (status or "").strip().upper()
         if st not in ("EXPLAINED", "UNEXPLAINED"):
-            return {"accepted": False, "error": "status must be EXPLAINED or UNEXPLAINED"}
+            return {"accepted": False,
+                    "error": "status must be EXPLAINED or UNEXPLAINED"}
         if st == "EXPLAINED":
             bad = self._evidence_gate(evidence)
             if bad:
                 return bad
-        needle = (contains or "").strip().lower()
-        if len(needle) < 3:
-            return {"accepted": False,
-                    "error": "`contains` must be at least 3 characters — a "
-                             "shorter pattern sweeps up unrelated items"}
+
         cap = None
-        if str(max_abs or "").strip():
+        if str(max_abs).strip():
             try:
                 cap = abs(Decimal(str(max_abs).replace(",", "")))
             except InvalidOperation:
-                return {"accepted": False, "error": f"max_abs {max_abs!r} is not a number"}
+                return {"accepted": False,
+                        "error": f"max_abs {max_abs!r} is not a number"}
 
-        # Word-boundary match, not raw substring. `needle in label` let
-        # contains="IRS" match "chaIRS" and swept REPAIR OF CHAIRS into an
-        # IRS-receipts ruling. A token boundary (non-alphanumeric on each side)
-        # matches "IRS", "IRS-3", "REV: IRS" but never the tail of "chairs".
-        boundary = re.compile(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])")
-        matched_labels: set[str] = set()
-        known = self._residual_index()
-        hit, total, skipped, covered_n = [], Decimal("0"), 0, 0
-        for key, meta in known.items():
-            if key.startswith("_"):
-                continue
-            labels = meta.get("labels") or []
-            lab_hits = [lb for lb in labels if lb and boundary.search(lb.lower())]
-            if not lab_hits:
-                continue
-            amt = Decimal(key)
-            if direction == "in" and amt <= 0:
-                continue
-            if direction == "out" and amt >= 0:
-                continue
-            if cap is not None and abs(amt) > cap:
-                skipped += meta.get("n", 1)   # matched the words but too big
-                continue
-            hit.append((key, meta, amt, lab_hits))
-            matched_labels.update(lab_hits)
-            n = len(lab_hits)                  # only the labels that matched
-            covered_n += n
-            total += amt * len(lab_hits)
-        if not hit:
+        picked: list = []
+        if item_ids:
+            unknown = [i for i in item_ids if i not in known]
+            if unknown:
+                return {"accepted": False,
+                        "error": f"not open residual items: {unknown[:5]}"}
+            picked = list(item_ids)
+        else:
+            needle = (contains or "").strip().lower()
+            if len(needle) < 3:
+                return {"accepted": False,
+                        "error": "`contains` needs 3+ characters, or pass item_ids"}
+            # Word boundary, not raw substring: `needle in label` let "IRS"
+            # match "chaIRS" and sweep a repair payment into a receipts ruling.
+            boundary = re.compile(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])")
+            for uid, meta in known.items():
+                if not boundary.search((meta["label"] or "").lower()):
+                    continue
+                amt = Decimal(meta["amount"])
+                if direction == "in" and amt <= 0:
+                    continue
+                if direction == "out" and amt >= 0:
+                    continue
+                if cap is not None and abs(amt) > cap:
+                    continue
+                picked.append(uid)
+
+        if not picked:
             return {"accepted": False,
-                    "error": f"no residual item matches {contains!r}"
-                             + (f" (but {skipped} matched the words and were "
-                                f"over max_abs — rule on those individually)"
-                                if skipped else "")}
-        for key, meta, amt, lab_hits in hit:
-            self.explanations[key] = {
-                "period": (meta.get("periods") or [""])[0], "amount": key,
-                "label": lab_hits[0],
-                # ONLY the labels this pattern actually matched at this amount.
-                # Application checks the item's label against these, so a ruling
-                # never lands on an unrelated item that merely shares the amount
-                # (the AWAKAN -950,000 ruling must not hit NGF ABUJA -950,000).
-                "labels": lab_hits,
-                "covers": len(lab_hits), "status": st,
-                "category": (category or "").strip() or "other",
+                    "error": f"no open residual item matches {contains!r}"}
+
+        total = quantize(sum((Decimal(known[u]["amount"]) for u in picked),
+                             Decimal("0")))
+        for uid in picked:
+            meta = known[uid]
+            self.explanations[uid] = {
+                "item_id": uid,
+                "period": meta["period"], "amount": meta["amount"],
+                "label": meta["label"], "side": meta["side"],
+                "status": st, "category": (category or "").strip() or "other",
                 "what_it_is": what_it_is, "evidence": evidence, "action": action,
             }
-        return {"accepted": True, "items_covered": covered_n,
+        return {"accepted": True,
+                "items_covered": len(picked),
                 "group_total": str(total),
-                "over_cap_not_covered": skipped,
-                # hit rows are 4-tuples (key, meta, amt, matched_labels).
-                # Unpacking three here raised "too many values to unpack" on
-                # EVERY group ruling, so the whole class-ruling path failed and
-                # the investigator fell back to explaining items one at a time.
-                # The sample shows the labels this pattern actually matched.
-                "sample": [{"periods": m.get("periods"), "amount": k,
-                            "n": len(labs),
-                            "label": (labs[0] if labs else "")[:60]}
-                           for k, m, _amt, labs in hit[:5]],
-                "note": ("This ruling now covers every item listed. If the "
-                         "sample shows anything that does NOT belong, re-rule "
-                         "with a tighter pattern — the last ruling on an item "
-                         "wins."),
-                "still_open": max(0, known.get("_count", 0) - sum(
-                    known[k].get("n", 1) for k in self.explanations if k in known))}
+                # Every item claimed, named. A pattern that caught the wrong
+                # person is visible here instead of buried in the report.
+                "covered": [{"item_id": u, "label": known[u]["label"],
+                             "amount": known[u]["amount"],
+                             "period": known[u]["period"]} for u in picked[:40]],
+                "check": ("Read the covered list. If an item does not belong to "
+                          "this class, rule it again individually — the last "
+                          "ruling on an item wins."),
+                "still_open": max(0, len(known) - len(self.explanations))}
 
     def t_record_finding(self, severity: str, title: str, detail: str,
                          figures: list):

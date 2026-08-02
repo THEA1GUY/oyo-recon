@@ -213,6 +213,12 @@ class Item:
     confidence: str = ""           # high | medium | low | ""  (blank = unexplained)
     date: Optional[object] = None  # the line's date, for the timing window
     period: str = ""               # the month this item was raised in
+    # Stable identity, assigned once the year is final (see explain_year).
+    # Rulings attach to THIS, never to the amount: several unrelated items share
+    # an amount (eight different lines at 50.00), so an amount-keyed ruling had
+    # to either claim all of them or guess which one was meant. Neither is
+    # right. An id is unambiguous.
+    uid: str = ""
 
 
 @dataclass
@@ -474,7 +480,11 @@ def residual_items(year: "YearVariance", limit: int = 40) -> list[dict]:
     """
     un = [i for m in year.months for i in m.unexplained]
     un.sort(key=lambda i: -abs(i.contribution))
-    return [{"period": i.period, "amount": i.contribution, "line": i.label}
+    # The id is what a ruling attaches to, so it must travel with the item
+    # everywhere it is shown. Without it the investigator can only refer to an
+    # amount, and unrelated items share amounts.
+    return [{"item_id": i.uid, "period": i.period,
+             "amount": i.contribution, "line": i.label}
             for i in un[:limit]]
 
 
@@ -523,9 +533,12 @@ def residual_groups(year: "YearVariance", min_size: int = 3,
             "total": quantize(sum((i.contribution for i in items), _ZERO)),
             "gross": quantize(sum((abs(i.contribution) for i in items), _ZERO)),
             "periods": sorted({i.period for i in items if i.period}),
-            "sample": [{"period": i.period, "amount": i.contribution,
-                        "label": i.label[:70]} for i in
-                       sorted(items, key=lambda x: -abs(x.contribution))[:4]],
+            "sample": [{"item_id": i.uid, "period": i.period,
+                        "amount": i.contribution, "label": i.label[:70]}
+                       for i in sorted(items, key=lambda x: -abs(x.contribution))[:4]],
+            # Every id in the cluster, so a class can be ruled by explicit ids
+            # instead of a pattern that might catch a stranger.
+            "item_ids": [i.uid for i in items][:60],
         })
     out.sort(key=lambda g: -g["gross"])
     ungrouped = [i for i, t in toks
@@ -755,5 +768,13 @@ def explain_year(bank_lines, cb_rows, adhoc_tables, periods: list,
         # whatever is STILL unexplained this month is carried forward
         open_pool += [i for i in res.items if not i.reason]
         year.months.append(res)
+
+    # Identity is assigned HERE — after cancellation, reversals and the timing
+    # carry-forward have all had their say — so an id always refers to the item
+    # as it finally appears. Assigning earlier would leave ids on items later
+    # passes merged away.
+    for m in year.months:
+        for n, it in enumerate(m.items):
+            it.uid = f"{m.period}#{n:04d}"
 
     return year
