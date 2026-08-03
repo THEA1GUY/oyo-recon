@@ -110,11 +110,7 @@ def make_plan(with_ai: bool = True, feedback: str | None = None,
     """
     bundle = _ingest_cached()
     if period_from or period_to:
-        # The window helper mutates in place, so the plan works on its own COPY.
-        # Trimming the shared cached bundle would silently shrink the data every
-        # later step sees — the reconcile included.
-        import copy
-        bundle = copy.deepcopy(bundle)
+        bundle = _window_safe_bundle(bundle)
         _apply_period_window(bundle, period_from, period_to)
     plan = build_plan(bundle, with_ai=with_ai, feedback=feedback, history=history)
     conn = storage.connect()
@@ -217,6 +213,20 @@ def available_periods() -> dict:
     except Exception:  # noqa: BLE001 — failing to cache must not fail the call
         pass
     return result
+
+
+def _window_safe_bundle(bundle):
+    """A private copy to trim.
+
+    `_apply_period_window` mutates in place, and `_ingest_cached` hands back a
+    SHARED object — so a three-month run permanently trimmed the cache and the
+    next run, even a full-year one, silently reconciled 629 bank lines instead
+    of 2,608 with no error anywhere. Callers had to remember to copy; one did
+    and one did not. Copying is now the caller's single line and the rule is
+    stated once, here.
+    """
+    import copy
+    return copy.deepcopy(bundle)
 
 
 def _apply_period_window(bundle, period_from: str | None,
@@ -726,7 +736,10 @@ def run_reconcile(period_from: str | None = None,
                 "error": "No approved plan. Build a plan, review it, then approve "
                          "it before reconciling."}
 
+    # Copy before trimming: the cache is shared and the window mutates.
     bundle = _ingest_cached()
+    if period_from or period_to:
+        bundle = _window_safe_bundle(bundle)
     window = _apply_period_window(bundle, period_from, period_to)
     rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
 
@@ -962,13 +975,23 @@ def run_reconcile(period_from: str | None = None,
         #
         # A month is RECONCILED only when both hold. The old code answered (a)
         # and printed the answer as if it were (b).
+        # listed vs the items is NOT a proof of the books. b_close and c_close
+        # are computed a few lines up from the same openings, and `listed` is
+        # the same items the variance is defined as — so this is zero by
+        # algebra, exactly like the adjusted balances. It is kept only for what
+        # it CAN still catch: the rendered list drifting from the item list, as
+        # when a display cap silently dropped items past the fortieth. That is a
+        # rendering fault, not an arithmetic one, and it is named as such.
         listed = quantize(sum((Decimal(r["amount"]) for r in recon_items), Decimal("0")))
-        proof_gap = quantize(
+        render_gap = quantize(
             (quantize(bank_open - cb_open) + listed) - quantize(b_close - c_close))
+        proof_gap = render_gap
         unexplained_value = quantize(sum((i.contribution for i in unexplained), Decimal("0")))
         unexplained_gross = quantize(sum((abs(i.contribution) for i in unexplained), Decimal("0")))
         explained_gross = quantize(sum((abs(i.contribution) for i in explained), Decimal("0")))
-        adds_up = proof_gap == Decimal("0")
+        # The status rides on the plug — the one signal that can genuinely go
+        # wrong — plus the rendering check. It must never ride on an identity.
+        adds_up = (slack == Decimal("0")) and (render_gap == Decimal("0"))
         ties = adds_up and not unexplained
 
         # Progress, not a verdict. "Nothing unexplained" is the right bar to

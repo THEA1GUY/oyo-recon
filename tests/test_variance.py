@@ -270,3 +270,34 @@ def test_deposit_in_transit_is_not_filed_as_an_outstanding_payment():
                             if i.side == "CASHBOOK" and i.contribution > 0), Decimal("0")))
     assert out_dep == Decimal("5000.00")
     assert out_pay == Decimal("2000.00")
+
+
+def test_windowing_never_mutates_the_shared_ingest_cache():
+    """A three-month run must not shrink the data the NEXT run sees.
+
+    `_apply_period_window` trims in place and `_ingest_cached` returns a shared
+    object, so a windowed run permanently poisoned the cache: the next run —
+    even a full-year one — reconciled the window's lines instead of the whole
+    statement, silently and with no error anywhere. The copy is what stops it.
+    """
+    from types import SimpleNamespace
+    from datetime import date
+    from decimal import Decimal
+    from oyorecon.service import _apply_period_window, _window_safe_bundle
+
+    def bundle():
+        lines = [SimpleNamespace(date=date(2025, m, 1), amount=Decimal("100.00"),
+                                 narration="x")
+                 for m in range(1, 13)]
+        return SimpleNamespace(statement_lines=lines, cashbook=None,
+                               adhoc_tables=[], statement_header={})
+
+    shared = bundle()
+    assert len(shared.statement_lines) == 12
+
+    working = _window_safe_bundle(shared)
+    _apply_period_window(working, "2025-01", "2025-03")
+
+    assert len(working.statement_lines) == 3      # the run sees its window
+    assert len(shared.statement_lines) == 12      # the cache is untouched
+    assert working is not shared
