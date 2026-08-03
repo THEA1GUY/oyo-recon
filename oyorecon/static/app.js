@@ -321,17 +321,25 @@ function renderDash(r) {
         </div>
         <div class="month-adj">
           <h4>Adjustments</h4>
+          <p class="hint">Items the books have but the bank has not cleared adjust
+            the <b>bank</b>; items the bank has but the books never recorded
+            adjust the <b>cashbook</b>. Applied, the two must meet.</p>
           <table class="ledger">
-            <tr><td>Add: Outstanding deposits</td><td class="amt">${naira(m.outstanding_deposits)}</td></tr>
-            <tr><td>Less: Outstanding payments</td><td class="amt neg">(${naira(m.outstanding_payments)})</td></tr>
-            <tr><td>Add: Unrecorded bank credits</td><td class="amt">${naira(m.unrecorded_bank_credits)}</td></tr>
-            <tr><td>Less: Unrecorded bank debits</td><td class="amt neg">(${naira(m.unrecorded_bank_debits)})</td></tr>
+            <tr><td>To the bank — recorded in books, not yet cleared</td>
+                <td class="amt">${naira(m.adjustment_to_bank)}</td></tr>
+            <tr><td>To the cashbook — on the bank, not in the books</td>
+                <td class="amt">${naira(m.adjustment_to_books)}</td></tr>
+            <tr><td>Difference brought forward from the prior period</td>
+                <td class="amt">${naira(m.opening_difference_brought_forward)}</td></tr>
           </table>
           <div class="adj-result">
             <div><b>Adjusted Bank Balance:</b> <span class="amt">${naira(m.adjusted_bank_balance)}</span></div>
             <div><b>Adjusted Cashbook Balance:</b> <span class="amt">${naira(m.adjusted_cashbook_balance)}</span></div>
-            <div class="variance-line ${varianceCls}">
-              <b>UNRECONCILED VARIANCE:</b> <span>${naira(m.variance)}</span>
+            <div class="variance-line ${m.adjusted_proves === false ? "bad" : "ok"}">
+              <b>${m.adjusted_proves === false
+                    ? "DOES NOT PROVE — out by"
+                    : "PROVED — both sides meet, difference"}:</b>
+              <span>${naira(m.adjusted_gap)}</span>
             </div>
           </div>
         </div>

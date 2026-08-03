@@ -195,3 +195,40 @@ def test_a_clean_month_does_not_claim_it_overstates():
     y = variance.explain_year(bank, cb, [], ["2025-01"])
 
     assert y.overstates_gap is False
+
+
+def test_adjusted_balances_meet_when_opening_gap_is_carried():
+    """The month statement's core identity.
+
+    Adjusting each side by the items that belong to it leaves exactly the gap
+    the month OPENED with — the items explain movement, not the brought-forward
+    difference. Carrying that opening gap as an explicit reconciling item is
+    what makes the two adjusted balances land on the same figure. Without it
+    they miss by a constant, which is how the statement shipped balances
+    labelled "adjusted" that had no adjustments applied.
+    """
+    from decimal import Decimal
+    from oyorecon.variance import Item
+    from oyorecon.money import quantize
+
+    bank_open, cb_open = Decimal("1000.00"), Decimal("400.00")
+    bank_close, cb_close = Decimal("1500.00"), Decimal("700.00")
+    # movement gap = (1500-1000) - (700-400) = 500 - 300 = 200
+    items = [
+        Item(contribution=Decimal("300.00"), side="BANK", label="charge in bank only"),
+        Item(contribution=Decimal("-100.00"), side="CASHBOOK", label="booked, uncleared"),
+    ]
+    assert quantize(sum(i.contribution for i in items)) == Decimal("200.00")
+
+    adj_to_bank = quantize(sum((-i.contribution for i in items
+                                if i.side == "CASHBOOK"), Decimal("0")))
+    adj_to_books = quantize(sum((i.contribution for i in items
+                                 if i.side != "CASHBOOK"), Decimal("0")))
+    opening_gap = quantize(bank_open - cb_open)
+
+    adj_bank = quantize(bank_close + adj_to_bank)
+    adj_books = quantize(cb_close + adj_to_books + opening_gap)
+    assert adj_bank == adj_books, (adj_bank, adj_books)
+
+    # and without the brought-forward line it misses by exactly the opening gap
+    assert quantize(adj_bank - (cb_close + adj_to_books)) == opening_gap

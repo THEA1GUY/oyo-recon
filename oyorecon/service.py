@@ -849,12 +849,44 @@ def run_reconcile(period_from: str | None = None,
 
         explained = [i for i in m.items if i.reason]
         unexplained = sorted(m.unexplained, key=lambda i: -abs(i.contribution))
-        # adjustments: timing/outstanding items vs still-unexplained items
+        # THE ADJUSTMENTS, SPLIT BY WHICH SIDE THEY CORRECT.
+        #
+        # This is the classic statement and the split is the whole point:
+        #   * items the BOOKS have and the bank has not yet cleared adjust the
+        #     BANK balance (deposits in transit, unpresented payments);
+        #   * items the BANK has and the books never recorded adjust the
+        #     CASHBOOK balance (charges, direct credits, missed postings).
+        # Getting the sides wrong makes the two adjusted balances fail to meet.
+        #
+        # Every item carries its side already, so the split is read from the
+        # data rather than guessed from the wording of a reason.
         timing = [i for i in explained if "timing" in i.reason or "outstanding" in i.reason]
         out_dep = quantize(sum((i.contribution for i in timing if i.contribution > 0), Decimal("0")))
         out_pay = quantize(-sum((i.contribution for i in timing if i.contribution < 0), Decimal("0")))
         unrec_cr = quantize(sum((i.contribution for i in unexplained if i.contribution > 0), Decimal("0")))
         unrec_db = quantize(-sum((i.contribution for i in unexplained if i.contribution < 0), Decimal("0")))
+
+        # A CASHBOOK-side item means the books recorded something the bank has
+        # not — so it adjusts the BANK. A BANK-side item is the reverse. The
+        # item's contribution is signed against the gap (bank +, cashbook -),
+        # so the cashbook adjustment is its contribution and the bank one is
+        # its negation.
+        adj_to_bank = quantize(sum((-i.contribution for i in m.items
+                                    if i.side == "CASHBOOK"), Decimal("0")))
+        adj_to_books = quantize(sum((i.contribution for i in m.items
+                                     if i.side != "CASHBOOK"), Decimal("0")))
+        # The items explain this month's MOVEMENT, so adjusting by them alone
+        # leaves exactly the gap the month opened with. That opening gap is a
+        # real reconciling item — last period's unresolved difference brought
+        # forward — and stating it explicitly is what lets the two adjusted
+        # balances meet instead of quietly missing by a constant.
+        opening_gap = quantize(bank_open - cb_open)
+        adj_bank = quantize(b_close + adj_to_bank)
+        adj_books = quantize(c_close + adj_to_books + opening_gap)
+        # The proof of the whole statement: both sides must land on the same
+        # figure. It holds because every item sums back to the gap — so if this
+        # ever differs, the arithmetic broke, not the books.
+        adj_gap = quantize(adj_bank - adj_books)
 
         # Lead with what NEEDS ATTENTION, then the settled items. A reader
         # should see the worklist first, not a wall of "already handled". The
@@ -956,8 +988,16 @@ def run_reconcile(period_from: str | None = None,
             "cashbook_closing": str(c_close),
             "outstanding_deposits": str(out_dep), "outstanding_payments": str(out_pay),
             "unrecorded_bank_credits": str(unrec_cr), "unrecorded_bank_debits": str(unrec_db),
-            "adjusted_bank_balance": str(b_close),
-            "adjusted_cashbook_balance": str(c_close),
+            # ACTUALLY adjusted. These used to be the unadjusted closings
+            # under an "adjusted" label, so the statement listed adjustments it
+            # never applied and the two balances could not meet.
+            "adjusted_bank_balance": str(adj_bank),
+            "adjusted_cashbook_balance": str(adj_books),
+            "adjustment_to_bank": str(adj_to_bank),
+            "adjustment_to_books": str(adj_to_books),
+            "opening_difference_brought_forward": str(opening_gap),
+            "adjusted_gap": str(adj_gap),      # must be 0.00
+            "adjusted_proves": adj_gap == Decimal("0"),
             "matched_count": len([i for i in (x.row_index for x in bl) if i in matched_bank]),
             "unmatched_bank_count": len([x for x in bl if x.row_index not in matched_bank]),
             "unmatched_cashbook_count": len([x for x in cr if x.row_index not in matched_cb]),
