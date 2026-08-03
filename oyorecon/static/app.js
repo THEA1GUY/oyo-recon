@@ -335,11 +335,22 @@ function renderDash(r) {
           <div class="adj-result">
             <div><b>Adjusted Bank Balance:</b> <span class="amt">${naira(m.adjusted_bank_balance)}</span></div>
             <div><b>Adjusted Cashbook Balance:</b> <span class="amt">${naira(m.adjusted_cashbook_balance)}</span></div>
-            <div class="variance-line ${m.adjusted_proves === false ? "bad" : "ok"}">
-              <b>${m.adjusted_proves === false
-                    ? "DOES NOT PROVE — out by"
-                    : "PROVED — both sides meet, difference"}:</b>
-              <span>${naira(m.adjusted_gap)}</span>
+            <div class="variance-line mut">
+              <b>Both sides meet:</b> <span>${naira(m.adjusted_gap)}</span>
+              <div class="hint">This equality is how the statement is
+                constructed, not evidence the books are right — the items are
+                built to sum to the difference, so it can never fail. The check
+                that can fail is below.</div>
+            </div>
+            <div class="variance-line ${m.arithmetic_sound === false ? "bad" : "ok"}">
+              <b>${m.arithmetic_sound === false
+                    ? "ARITHMETIC FAULT — unaccounted plug of"
+                    : "Nothing unaccounted for"}:</b>
+              <span>${naira(m.unaccounted_plug || 0)}</span>
+              ${m.arithmetic_sound === false ? `<div class="hint">The engine
+                could not decompose the difference and inserted a balancing
+                figure. This is a fault in this system, not a finding about the
+                books — do not sign until it is fixed.</div>` : ""}
             </div>
           </div>
         </div>

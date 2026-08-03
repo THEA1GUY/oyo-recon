@@ -860,11 +860,21 @@ def run_reconcile(period_from: str | None = None,
         #
         # Every item carries its side already, so the split is read from the
         # data rather than guessed from the wording of a reason.
-        timing = [i for i in explained if "timing" in i.reason or "outstanding" in i.reason]
-        out_dep = quantize(sum((i.contribution for i in timing if i.contribution > 0), Decimal("0")))
-        out_pay = quantize(-sum((i.contribution for i in timing if i.contribution < 0), Decimal("0")))
-        unrec_cr = quantize(sum((i.contribution for i in unexplained if i.contribution > 0), Decimal("0")))
-        unrec_db = quantize(-sum((i.contribution for i in unexplained if i.contribution < 0), Decimal("0")))
+        # Bucketed by SIDE and direction, never by sign alone. A cashbook item
+        # carries -amount (variance = bank_net - cashbook_net), so a genuine
+        # deposit in transit — money IN, in the books, not yet on the bank —
+        # has a NEGATIVE contribution and a sign-only split filed it under
+        # "outstanding payments": the exact opposite of what it is.
+        _cb = [i for i in m.items if i.side == "CASHBOOK"]
+        _bk = [i for i in m.items if i.side == "BANK"]
+        out_dep = quantize(sum((-i.contribution for i in _cb
+                                if i.contribution < 0), Decimal("0")))
+        out_pay = quantize(sum((i.contribution for i in _cb
+                                if i.contribution > 0), Decimal("0")))
+        unrec_cr = quantize(sum((i.contribution for i in _bk
+                                 if i.contribution > 0), Decimal("0")))
+        unrec_db = quantize(sum((-i.contribution for i in _bk
+                                 if i.contribution < 0), Decimal("0")))
 
         # A CASHBOOK-side item means the books recorded something the bank has
         # not — so it adjusts the BANK. A BANK-side item is the reverse. The
@@ -883,10 +893,21 @@ def run_reconcile(period_from: str | None = None,
         opening_gap = quantize(bank_open - cb_open)
         adj_bank = quantize(b_close + adj_to_bank)
         adj_books = quantize(c_close + adj_to_books + opening_gap)
-        # The proof of the whole statement: both sides must land on the same
-        # figure. It holds because every item sums back to the gap — so if this
-        # ever differs, the arithmetic broke, not the books.
+        # This difference is ZERO BY ALGEBRA, for any input whatsoever — the
+        # items are constructed to sum to the variance, so the two adjusted
+        # balances cannot fail to meet. Feed the engine pure garbage and it
+        # still "proves". Presenting it as a proof was exactly the kind of
+        # check-that-checks-nothing this system exists to avoid, so it is
+        # reported as what it is: a presentation identity.
         adj_gap = quantize(adj_bank - adj_books)
+
+        # THE REAL SIGNAL. When the decomposition does not reach the variance
+        # the engine appends an "unaccounted residual" item and then sets
+        # consistent = True — the sum ties again, but only because a plug was
+        # inserted. That plug is the genuine arithmetic failure, and it is
+        # otherwise invisible: it folds silently into the adjustments above.
+        slack = quantize(sum((i.contribution for i in m.items
+                              if i.label == "unaccounted residual"), Decimal("0")))
 
         # Lead with what NEEDS ATTENTION, then the settled items. A reader
         # should see the worklist first, not a wall of "already handled". The
@@ -996,8 +1017,12 @@ def run_reconcile(period_from: str | None = None,
             "adjustment_to_bank": str(adj_to_bank),
             "adjustment_to_books": str(adj_to_books),
             "opening_difference_brought_forward": str(opening_gap),
-            "adjusted_gap": str(adj_gap),      # must be 0.00
-            "adjusted_proves": adj_gap == Decimal("0"),
+            "adjusted_gap": str(adj_gap),          # identity: always 0.00
+            # The honest pair: the balances meeting is presentation, the plug
+            # is the thing that can actually go wrong.
+            "adjusted_is_identity": True,
+            "unaccounted_plug": str(slack),
+            "arithmetic_sound": slack == Decimal("0"),
             "matched_count": len([i for i in (x.row_index for x in bl) if i in matched_bank]),
             "unmatched_bank_count": len([x for x in bl if x.row_index not in matched_bank]),
             "unmatched_cashbook_count": len([x for x in cr if x.row_index not in matched_cb]),

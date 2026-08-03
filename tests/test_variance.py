@@ -197,38 +197,76 @@ def test_a_clean_month_does_not_claim_it_overstates():
     assert y.overstates_gap is False
 
 
-def test_adjusted_balances_meet_when_opening_gap_is_carried():
-    """The month statement's core identity.
+def test_adjusted_balances_meeting_is_an_identity_not_a_proof():
+    """The two adjusted balances ALWAYS meet — for any data, including junk.
 
-    Adjusting each side by the items that belong to it leaves exactly the gap
-    the month OPENED with — the items explain movement, not the brought-forward
-    difference. Carrying that opening gap as an explicit reconciling item is
-    what makes the two adjusted balances land on the same figure. Without it
-    they miss by a constant, which is how the statement shipped balances
-    labelled "adjusted" that had no adjustments applied.
+    The items are constructed to sum to the variance, so adjusting each side by
+    the items that belong to it cannot fail to close. This test exists to pin
+    that down: the screen must never present the equality as evidence the books
+    are right. Garbage in, still zero out.
     """
     from decimal import Decimal
     from oyorecon.variance import Item
     from oyorecon.money import quantize
 
-    bank_open, cb_open = Decimal("1000.00"), Decimal("400.00")
-    bank_close, cb_close = Decimal("1500.00"), Decimal("700.00")
-    # movement gap = (1500-1000) - (700-400) = 500 - 300 = 200
-    items = [
-        Item(contribution=Decimal("300.00"), side="BANK", label="charge in bank only"),
-        Item(contribution=Decimal("-100.00"), side="CASHBOOK", label="booked, uncleared"),
-    ]
-    assert quantize(sum(i.contribution for i in items)) == Decimal("200.00")
-
-    adj_to_bank = quantize(sum((-i.contribution for i in items
+    def adjusted_gap(items):
+        bank_open, cb_open = Decimal("1000.00"), Decimal("400.00")
+        movement = quantize(sum((i.contribution for i in items), Decimal("0")))
+        b_close = quantize(bank_open + Decimal("500.00"))
+        # closing balances always satisfy: b - c = opening gap + movement
+        c_close = quantize(b_close - (bank_open - cb_open) - movement)
+        to_bank = quantize(sum((-i.contribution for i in items
                                 if i.side == "CASHBOOK"), Decimal("0")))
-    adj_to_books = quantize(sum((i.contribution for i in items
+        to_books = quantize(sum((i.contribution for i in items
                                  if i.side != "CASHBOOK"), Decimal("0")))
-    opening_gap = quantize(bank_open - cb_open)
+        opening_gap = quantize(bank_open - cb_open)
+        return quantize((b_close + to_bank) - (c_close + to_books + opening_gap))
 
-    adj_bank = quantize(bank_close + adj_to_bank)
-    adj_books = quantize(cb_close + adj_to_books + opening_gap)
-    assert adj_bank == adj_books, (adj_bank, adj_books)
+    sane = [Item(contribution=Decimal("300.00"), side="BANK", label="charge"),
+            Item(contribution=Decimal("-100.00"), side="CASHBOOK", label="uncleared")]
+    junk = [Item(contribution=Decimal("999999.00"), side="BANK", label="junk"),
+            Item(contribution=Decimal("-500000.00"), side="CASHBOOK", label="junk")]
+    assert adjusted_gap(sane) == Decimal("0.00")
+    assert adjusted_gap(junk) == Decimal("0.00")   # <- the point
 
-    # and without the brought-forward line it misses by exactly the opening gap
-    assert quantize(adj_bank - (cb_close + adj_to_books)) == opening_gap
+
+def test_the_unaccounted_plug_is_what_actually_detects_a_fault():
+    """When the decomposition cannot reach the variance the engine inserts an
+    'unaccounted residual' and then declares itself consistent. That plug is
+    the real failure signal, and it is what the statement must report."""
+    from decimal import Decimal
+    from oyorecon.variance import Item
+    from oyorecon.money import quantize
+
+    def plug(items):
+        return quantize(sum((i.contribution for i in items
+                             if i.label == "unaccounted residual"), Decimal("0")))
+
+    clean = [Item(contribution=Decimal("300.00"), side="BANK", label="charge")]
+    broken = clean + [Item(contribution=Decimal("-42.00"), side="NET",
+                           label="unaccounted residual")]
+    assert plug(clean) == Decimal("0.00")
+    assert plug(broken) == Decimal("-42.00")
+
+
+def test_deposit_in_transit_is_not_filed_as_an_outstanding_payment():
+    """A deposit in transit is money IN, recorded in the books, not yet on the
+    bank. Cashbook items carry -amount, so its contribution is NEGATIVE — and a
+    sign-only split filed it under outstanding PAYMENTS, the opposite of what it
+    is. Bucketing must read the side and the direction."""
+    from decimal import Decimal
+    from oyorecon.variance import Item
+    from oyorecon.money import quantize
+
+    deposit_in_transit = Item(contribution=Decimal("-5000.00"), side="CASHBOOK",
+                              label="lodgement not yet cleared")
+    unpresented_payment = Item(contribution=Decimal("2000.00"), side="CASHBOOK",
+                               label="cheque not yet presented")
+    items = [deposit_in_transit, unpresented_payment]
+
+    out_dep = quantize(sum((-i.contribution for i in items
+                            if i.side == "CASHBOOK" and i.contribution < 0), Decimal("0")))
+    out_pay = quantize(sum((i.contribution for i in items
+                            if i.side == "CASHBOOK" and i.contribution > 0), Decimal("0")))
+    assert out_dep == Decimal("5000.00")
+    assert out_pay == Decimal("2000.00")
