@@ -682,20 +682,24 @@ def api_ruling(payload: dict = Body(...)) -> dict:
     is a judgement about the books, so a note saying why is required.
     """
     from . import storage as _st
-    amount = str(payload.get("amount", "")).replace(",", "").strip()
+    # item_id is the stable identity ("2025-03#0042"); `amount` is accepted only
+    # from an OLDER client build that has not reloaded, so its ruling still
+    # saves rather than 400ing — but it goes to storage as an item_id-shaped
+    # value all the same, since nothing new is ever written keyed by amount.
+    item_id = str(payload.get("item_id") or payload.get("amount", "")).strip()
     period = str(payload.get("period", "")).strip()
     decision = str(payload.get("decision", "")).strip().lower()
     note = str(payload.get("note", "")).strip()
-    if not amount:
-        return {"ok": False, "error": "Which ruling? `amount` is required."}
+    if not item_id:
+        return {"ok": False, "error": "Which ruling? `item_id` is required."}
     if decision not in ("accept", "reject"):
         return {"ok": False, "error": "decision must be 'accept' or 'reject'"}
     if decision == "reject" and not note:
         return {"ok": False,
                 "error": "Rejecting sends the item back to the worklist — "
                          "say why, so the next reader knows what was wrong."}
-    _st.save_ruling_decision(_st.connect(), amount, period, decision, note=note)
-    return {"ok": True, "amount": amount, "decision": decision}
+    _st.save_ruling_decision(_st.connect(), item_id, period, decision, note=note)
+    return {"ok": True, "item_id": item_id, "decision": decision}
 
 
 @app.get("/api/rulings")

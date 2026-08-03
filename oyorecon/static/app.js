@@ -1529,12 +1529,16 @@ function actionPlanHTML(monthly, review) {
           it.review.note ? " — " + esc(it.review.note) : ""}">
         ${rej ? "rejected" : "accepted"}</span>`;
     }
+    // item_id names exactly one item; the amount is carried too only as a
+    // fallback for a run produced before item ids existed.
     return `<span class="decide">
       <button class="btn sm ok-btn" data-rule="accept"
-        data-amount="${esc(it.amount)}" data-period="${esc(it.period)}"
+        data-item-id="${esc(it.item_id || "")}" data-amount="${esc(it.amount)}"
+        data-period="${esc(it.period)}"
         title="The explanation stands — put your name on it">Accept</button>
       <button class="btn ghost sm" data-rule="reject"
-        data-amount="${esc(it.amount)}" data-period="${esc(it.period)}"
+        data-item-id="${esc(it.item_id || "")}" data-amount="${esc(it.amount)}"
+        data-period="${esc(it.period)}"
         title="Wrong or not established — back to the worklist, with your reason">Reject</button>
     </span>`;
   };
@@ -1593,7 +1597,8 @@ document.addEventListener("click", async (e) => {
   try {
     const out = await (await fetch("/api/ruling", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: b.dataset.amount, period: b.dataset.period,
+      body: JSON.stringify({ item_id: b.dataset.itemId || undefined,
+                             amount: b.dataset.amount, period: b.dataset.period,
                              decision, note }),
     })).json();
     if (!out.ok) { toast(out.error || "Could not record the verdict.", "bad"); b.disabled = false; return; }

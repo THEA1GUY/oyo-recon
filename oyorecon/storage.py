@@ -134,12 +134,19 @@ CREATE TABLE IF NOT EXISTS window_decision (
 
 CREATE TABLE IF NOT EXISTS ruling_decision (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    amount_key TEXT NOT NULL,             -- the ruling's exact amount (its id)
+    -- item_id is the item's stable uid ("2025-03#0042"). amount_key is kept,
+    -- nullable, ONLY so a decision recorded before this migration still reads
+    -- back — several unrelated items can share an amount, so a NEW decision is
+    -- never written keyed by amount; item_id is required for every insert from
+    -- here on.
+    item_id    TEXT,
+    amount_key TEXT,
     period     TEXT NOT NULL DEFAULT '',
     decision   TEXT NOT NULL,             -- accept | reject
     note       TEXT NOT NULL DEFAULT '',  -- reviewer's reason, if any
     decided_by TEXT NOT NULL DEFAULT 'reviewer',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(item_id, period),
     UNIQUE(amount_key, period)
 );
 
@@ -153,13 +160,74 @@ def _money(d: Optional[Decimal]) -> Optional[str]:
     return None if d is None else str(d)
 
 
+def _migrate_ruling_decision_item_id(conn) -> None:
+    """ruling_decision predates item_id: bring an existing database's table up
+    to the current schema.
+
+    `ALTER TABLE ADD COLUMN` cannot add a UNIQUE constraint — so a plain
+    add-the-column migration leaves item_id with no unique index, and
+    `save_ruling_decision`'s `ON CONFLICT(item_id, period)` then has nothing to
+    target and raises on the very first accept/reject against a database that
+    predates this change (production's own oyorecon.db, in particular). SQLite
+    cannot add a table-level UNIQUE after the fact either, so the column that
+    is missing it is rebuilt: copy out, drop, let CREATE TABLE (already run
+    above) recreate it with both constraints, copy back in.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ruling_decision)")}
+    has_unique_index = any(
+        "item_id" in (r["sql"] or "") for r in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' "
+            "AND tbl_name='ruling_decision'"))
+    # A column with no unique index is not a migrated table — it is exactly
+    # what a bare ALTER TABLE ADD COLUMN leaves behind, which is itself a fault
+    # this migration can produce if it is ever run a second way. Checking the
+    # column alone would treat that half-done state as finished and never
+    # rebuild it.
+    if "item_id" in cols and has_unique_index:
+        return
+    has_item_id_col = "item_id" in cols
+    rows = conn.execute(
+        ("SELECT item_id, amount_key, period, decision, note, decided_by, "
+         "created_at FROM ruling_decision") if has_item_id_col else
+        ("SELECT NULL AS item_id, amount_key, period, decision, note, "
+         "decided_by, created_at FROM ruling_decision")).fetchall()
+    conn.execute("DROP TABLE ruling_decision")
+    conn.execute("""
+        CREATE TABLE ruling_decision (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id    TEXT,
+            amount_key TEXT,
+            period     TEXT NOT NULL DEFAULT '',
+            decision   TEXT NOT NULL,
+            note       TEXT NOT NULL DEFAULT '',
+            decided_by TEXT NOT NULL DEFAULT 'reviewer',
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(item_id, period),
+            UNIQUE(amount_key, period)
+        )""")
+    conn.executemany(
+        "INSERT INTO ruling_decision "
+        "(item_id, amount_key, period, decision, note, decided_by, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        [(r["item_id"], r["amount_key"], r["period"], r["decision"], r["note"],
+          r["decided_by"], r["created_at"]) for r in rows])
+    conn.commit()
+
+
 def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     """Open (and initialize) the database."""
     path = db_path or settings.db_path
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # WAL lets the background reconcile writer and a foreground read (the
+    # dashboard polling status) proceed together instead of blocking each
+    # other; busy_timeout makes a genuine collision wait and retry instead of
+    # raising "database is locked" the instant two writes overlap.
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.executescript(SCHEMA)
+    _migrate_ruling_decision_item_id(conn)
     return conn
 
 
@@ -329,7 +397,7 @@ def save_window_decision(conn, side: str, period: str, decision: str,
     conn.commit()
 
 
-def save_ruling_decision(conn, amount_key: str, period: str, decision: str,
+def save_ruling_decision(conn, item_id: str, period: str, decision: str,
                          note: str = "", decided_by: str = "reviewer") -> None:
     """A human's verdict on ONE of the investigator's rulings.
 
@@ -338,28 +406,45 @@ def save_ruling_decision(conn, amount_key: str, period: str, decision: str,
     item back to UNEXPLAINED with the reviewer's note attached. Re-deciding
     replaces — the ruling in force is always the latest, and the trail keeps
     who and when for the auditor who asks "who accepted this?".
+
+    Keyed by item_id, never amount: an amount is shared by several unrelated
+    items (thirty identical bank charges, eight different lines at 3.75), so a
+    decision keyed on it landed on whichever items happened to share the
+    figure. `amount_key` stays in the row only so an OLD decision, saved before
+    this migration, still reads back; nothing new is ever written under it.
     """
     if decision not in ("accept", "reject"):
         raise ValueError(f"decision must be 'accept' or 'reject', got {decision!r}")
     conn.execute(
-        "INSERT INTO ruling_decision (amount_key, period, decision, note, decided_by) "
+        "INSERT INTO ruling_decision (item_id, period, decision, note, decided_by) "
         "VALUES (?,?,?,?,?) "
-        "ON CONFLICT(amount_key, period) DO UPDATE SET "
+        "ON CONFLICT(item_id, period) DO UPDATE SET "
         "  decision=excluded.decision, note=excluded.note, "
         "  decided_by=excluded.decided_by, created_at=datetime('now')",
-        (amount_key, period, decision, note, decided_by))
+        (item_id, period, decision, note, decided_by))
     conn.commit()
 
 
 def ruling_decisions(conn) -> dict:
-    """Every reviewer verdict in force, keyed amount_key -> {...}."""
+    """Every reviewer verdict in force, keyed by item_id -> {...}.
+
+    A handful of pre-migration rows may carry only `amount_key` (no item_id) —
+    those are returned keyed by that amount, exactly as before, so a decision
+    made before this migration is not silently dropped. Every row written from
+    here on has an item_id and is keyed by it.
+    """
     rows = conn.execute(
-        "SELECT amount_key, period, decision, note, decided_by, created_at "
+        "SELECT item_id, amount_key, period, decision, note, decided_by, created_at "
         "FROM ruling_decision").fetchall()
-    return {r["amount_key"]: {"period": r["period"], "decision": r["decision"],
-                              "note": r["note"], "decided_by": r["decided_by"],
-                              "at": r["created_at"]}
-            for r in rows}
+    out = {}
+    for r in rows:
+        key = r["item_id"] or r["amount_key"]
+        if not key:
+            continue
+        out[key] = {"period": r["period"], "decision": r["decision"],
+                    "note": r["note"], "decided_by": r["decided_by"],
+                    "at": r["created_at"]}
+    return out
 
 
 def window_decisions(conn) -> dict:

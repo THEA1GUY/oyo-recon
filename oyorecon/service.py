@@ -622,8 +622,15 @@ def apply_ruling_decisions(result: dict) -> dict:
         for it in m.get("reconciling_items", []):
             if not it.get("status"):
                 continue                      # engine item; nothing to arbitrate
-            key = str(it.get("amount", "")).replace(",", "")
-            d = decisions.get(key)
+            # item_id first — the id names exactly one item, so there is
+            # nothing to disambiguate. The amount fallback exists only for a
+            # decision saved before this migration, which predates item_id and
+            # has no other way to be found; a fresh reviewer verdict is always
+            # saved under item_id and never needs it.
+            d = decisions.get(it.get("item_id") or "")
+            if d is None:
+                key = str(it.get("amount", "")).replace(",", "")
+                d = decisions.get(key)
             if not d:
                 continue
             it["review"] = {"decision": d["decision"], "by": d["decided_by"],
