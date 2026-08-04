@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -682,16 +683,28 @@ def api_ruling(payload: dict = Body(...)) -> dict:
     is a judgement about the books, so a note saying why is required.
     """
     from . import storage as _st
-    # item_id is the stable identity ("2025-03#0042"); `amount` is accepted only
-    # from an OLDER client build that has not reloaded, so its ruling still
-    # saves rather than 400ing — but it goes to storage as an item_id-shaped
-    # value all the same, since nothing new is ever written keyed by amount.
-    item_id = str(payload.get("item_id") or payload.get("amount", "")).strip()
+    # item_id is the stable identity the engine assigns ("2025-03#0042" —
+    # period, '#', a 4-digit index). The earlier version of this fell back to
+    # `amount` and stored it AS an item_id with no check — so "-100.00" landed
+    # straight in the item_id column, wearing the shape of an id while meaning
+    # nothing. It could never match a real item and every future test run
+    # left another one behind (confirmed live in production's own database).
+    # An old client sending a bare amount is refused with a clear reason
+    # instead of being quietly miskeyed.
+    item_id = str(payload.get("item_id", "")).strip()
     period = str(payload.get("period", "")).strip()
     decision = str(payload.get("decision", "")).strip().lower()
     note = str(payload.get("note", "")).strip()
     if not item_id:
-        return {"ok": False, "error": "Which ruling? `item_id` is required."}
+        return {"ok": False,
+                "error": "Which ruling? `item_id` is required — this build "
+                         "sends it automatically; reload the page if you see "
+                         "this from an older tab."}
+    if not re.fullmatch(r"\d{4}-\d{2}#\d{4}", item_id):
+        return {"ok": False,
+                "error": f"{item_id!r} is not a valid item id "
+                         "(expected YYYY-MM#NNNN, e.g. 2025-03#0042) — "
+                         "reload the page and try again."}
     if decision not in ("accept", "reject"):
         return {"ok": False, "error": "decision must be 'accept' or 'reject'"}
     if decision == "reject" and not note:

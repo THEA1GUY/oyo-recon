@@ -9,7 +9,7 @@ import json
 
 from fastapi.testclient import TestClient
 
-from oyorecon import service, web
+from oyorecon import service, storage, web
 
 
 def _client():
@@ -19,6 +19,15 @@ def _client():
 def _tmp_output(monkeypatch, tmp_path):
     monkeypatch.setattr(web, "settings",
                         dataclasses.replace(web.settings, output_dir=tmp_path))
+    # storage.py holds its OWN reference to the settings singleton
+    # (`from .config import settings`), so patching web.settings never
+    # touched it — every test using this fixture was writing real
+    # ruling_decision / run / plan rows into production's oyorecon.db.
+    # Confirmed live: a test's payload ("-100.00", period 2025-03) turned up
+    # in the real database, timestamped to the exact second the suite ran.
+    monkeypatch.setattr(storage, "settings",
+                        dataclasses.replace(storage.settings,
+                                            db_path=tmp_path / "test.db"))
 
 
 def _patch_state(monkeypatch, plan=None):
@@ -362,17 +371,36 @@ def test_config_reports_effective_settings(monkeypatch):
 def test_ruling_accept_and_reject_contract(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
+    item_id = "2025-03#0007"
     # reject requires a reason
-    r = c.post("/api/ruling", json={"amount": "-100.00", "period": "2025-03",
+    r = c.post("/api/ruling", json={"item_id": item_id, "period": "2025-03",
                                     "decision": "reject"}).json()
     assert r["ok"] is False and "why" in r["error"].lower()
     # accept needs no note
-    r = c.post("/api/ruling", json={"amount": "-100.00", "period": "2025-03",
+    r = c.post("/api/ruling", json={"item_id": item_id, "period": "2025-03",
                                     "decision": "accept"}).json()
     assert r["ok"] is True and r["decision"] == "accept"
     # bad decision refused
-    r = c.post("/api/ruling", json={"amount": "-100.00", "decision": "maybe"}).json()
+    r = c.post("/api/ruling", json={"item_id": item_id, "decision": "maybe"}).json()
     assert r["ok"] is False
+
+
+def test_ruling_refuses_a_bare_amount_as_item_id(monkeypatch, tmp_path):
+    """A stale client (or a bug) sending the amount where an item_id belongs
+    used to be silently stored AS the item_id — "-100.00" landing in a column
+    meant to hold "2025-03#0042", matching nothing and never being cleaned up.
+    Confirmed live in production's own database before this fix. It must be
+    refused, not miskeyed."""
+    _tmp_output(monkeypatch, tmp_path)
+    c = _client()
+    r = c.post("/api/ruling", json={"item_id": "-100.00", "period": "2025-03",
+                                    "decision": "accept"}).json()
+    assert r["ok"] is False
+    assert "valid item id" in r["error"].lower()
+
+    r = c.post("/api/ruling", json={"amount": "-100.00", "period": "2025-03",
+                                    "decision": "accept"}).json()
+    assert r["ok"] is False   # `amount` alone is no longer accepted at all
 
 
 def test_spa_client_routes_serve_the_shell():
