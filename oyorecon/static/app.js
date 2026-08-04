@@ -276,6 +276,7 @@ function renderDash(r) {
         <td class="amt">${naira(vi.amount)}</td>
         <td>${esc(vi.root_cause)}</td>
         <td><span class="act ${needs}">${esc(act)}</span></td>
+        <td>${recTag(vi.recommendation)}</td>
       </tr>`;
     }).join("");
 
@@ -358,7 +359,7 @@ function renderDash(r) {
         <div class="month-breakdown">
           <h4>Itemised Breakdown (Why)</h4>
           <table class="grid">
-            <tr><th>Grp</th><th>Description</th><th style="text-align:right">Amount</th><th>Root Cause</th><th>Action Required</th></tr>
+            <tr><th>Grp</th><th>Description</th><th style="text-align:right">Amount</th><th>Root Cause</th><th>Action Required</th><th>Rec.</th></tr>
             ${varianceRows}
           </table>
         </div>` : ""}
@@ -1599,7 +1600,7 @@ function actionPlanHTML(monthly, review) {
               esc(it.description || "(no narration)")}</button></td>
           <td class="why">${esc(it.root_cause || "")}${
             it.evidence ? `<div class="ev">${esc(it.evidence)}</div>` : ""}</td>
-          <td class="do">${esc(it.action || "")}</td>
+          <td class="do">${esc(it.action || "")} ${recTag(it.recommendation)}</td>
           <td><span class="tag ${it.status === "UNEXPLAINED" ? "warn" : "ok"}">${
             esc(it.status === "UNEXPLAINED" ? "unexplained" : "explained")}</span></td>
           <td>${decideCell(it)}</td>
@@ -1679,6 +1680,21 @@ function coverageHTML(monthly) {
   </div>`;
 }
 
+function recTag(rec) {
+  // The structured recommendation every ruling carries. Rendered as a small
+  // tag so the worklist reads as actions ("187 to post, 9 timing, 3 client
+  // records") instead of prose to re-read. The value is fixed by the
+  // accountant's enum; unknown values degrade to a plain tag.
+  const meta = {
+    post_to_cashbook: ["ok", "post"],
+    timing: ["mut", "timing"],
+    research: ["warn", "research"],
+    needs_client_records: ["warn", "client recs"],
+    exception: ["bad", "exception"],
+  }[rec] || ["mut", rec || "—"];
+  return `<span class="tag ${meta[0]}" title="recommendation">${meta[1]}</span>`;
+}
+
 function groupHTML(cat, list) {
   const [title, dir] = CATEGORY_LABEL[cat] || [cat, ""];
   const total = sumOf(list);
@@ -1694,7 +1710,7 @@ function groupHTML(cat, list) {
           // What ESTABLISHED the cause, not just what the cause is. A reader
           // who cannot see the basis has to take the explanation on trust.
           i.evidence ? `<div class="ev">${esc(i.evidence)}</div>` : ""}</td>
-        <td class="do">${esc(i.action || "")}${
+        <td class="do">${esc(i.action || "")} ${recTag(i.recommendation)}${
           i.status === "UNEXPLAINED"
             ? ` <span class="tag warn">unexplained</span>` : ""}</td>
       </tr>`).join("");
