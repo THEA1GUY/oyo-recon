@@ -1126,7 +1126,8 @@ def run_reconcile(period_from: str | None = None,
         "run_id": run_id,
         "investigation": {k: inv[k] for k in
                           ("verdict", "summary", "findings", "attached",
-                           "usage", "turns", "unverified", "coverage")
+                           "usage", "turns", "unverified", "coverage",
+                           "complete", "incomplete_reason")
                           if k in inv},
         "window": {"from": window[0], "to": window[1]} if window else None,
         # What the chosen window EXCLUDED, stated plainly. Money before the

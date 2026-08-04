@@ -1434,7 +1434,19 @@ def run_accountant(chat_fn: Optional[Callable] = None,
         try:
             msg = chat(messages, _TOOLS)
         except Exception as e:  # noqa: BLE001 — network/model failure ends honestly
-            report.error = f"{type(e).__name__}: {e}"
+            ename = type(e).__name__
+            if ename in ("APITimeoutError", "APIConnectionError"):
+                # The caller must be able to tell a dead network from bad
+                # books: a timeout is a RETRY signal, not a finding. Name the
+                # failure, say the run stopped early, and say what was kept.
+                report.error = (
+                    f"the OpenAI connection failed ({ename}) after the retry "
+                    f"budget at turn {turn} — the network or the API is at "
+                    f"fault, not the records. Re-run the reconciliation to "
+                    f"continue; {len(office.explanations)} ruling(s) already "
+                    f"made were kept.")
+            else:
+                report.error = f"{ename}: {e}"
             break
         u = msg.get("usage") or {}
         if u:

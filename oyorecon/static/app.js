@@ -490,6 +490,7 @@ function renderDash(r) {
     ${tabsHTML(r)}
 
     <div class="tabpane" data-pane="dashboard">
+    <div id="dash-status"></div>
     ${problemNotice}
     ${windowNotice}
     ${residualCaveat}
@@ -588,6 +589,8 @@ function renderDash(r) {
     </div>
     </div><!-- /forensics -->
   </div>`;
+
+  reconcileStatusBanner();
 
   countUp($("#heroGap"), gapNum, naira);
 
@@ -1442,6 +1445,27 @@ function forensicsHTML(r) {
    must survive to the screen — an ungrounded finding that looks identical to a
    proven one is worse than no finding at all, because someone signs this.
    ======================================================================== */
+function reconcileStatusBanner() {
+  // The run's outcome ticket: a refused/failed reconcile is NOT cached (only
+  // good runs are), so without this the dashboard silently keeps showing the
+  // last good run and nobody knows a timeout killed the new one. Poll the
+  // in-memory ticket once per render and surface it.
+  fetch("/api/reconcile/status").then((r) => r.json()).then((st) => {
+    const el = $("#dash-status");
+    if (!el || !st || !st.state) return;
+    if (st.state === "running") {
+      const mins = st.elapsed_seconds ? Math.round(st.elapsed_seconds / 60) : 0;
+      el.innerHTML = `<div class="notice fade"><b>Reconciliation running…</b>
+        ${mins ? mins + " min elapsed" : ""} — the AI investigation can take
+        20–40 min. This tab can close; the run continues on the server.</div>`;
+    } else if (st.state === "refused" || st.state === "failed") {
+      el.innerHTML = `<div class="notice bad fade"><b>Last reconciliation ${
+        st.state === "refused" ? "was refused" : "failed"}.</b>
+        ${esc(st.error || "")} — re-run it.</div>`;
+    }
+  }).catch(() => { /* the ticket is optional UI; never break the dashboard */ });
+}
+
 function investigationHTML(inv) {
   if (!inv) return "";
   const findings = inv.findings || [];
@@ -1484,6 +1508,17 @@ function investigationHTML(inv) {
       ${inv.attached != null
         ? `<b>${inv.attached}</b> item${inv.attached === 1 ? "" : "s"} received an explanation.`
         : ""}</p>
+
+    ${inv.complete === false ? `
+      <div class="notice bad fade"><b>Investigation stopped early.</b>
+      ${esc(inv.incomplete_reason || "It ended before every item was ruled.")}
+      The statement below is <b>partial</b> — re-run the reconciliation to
+      continue.</div>` : ""}
+    ${inv.coverage && inv.coverage.residual_items != null ? `
+      <p class="hint"><b>Coverage:</b> ${inv.coverage.ruled_items} of
+        ${inv.coverage.residual_items} residual items ruled
+        (${inv.coverage.pct_of_gross_ruled}% of gross)
+        ${inv.coverage.open_items ? `· ${inv.coverage.open_items} still open` : ""}.</p>` : ""}
 
     ${shaky.length ? `<p class="notice bad"><b>${shaky.length} finding${
       shaky.length === 1 ? " quotes a figure" : "s quote figures"} no tool
