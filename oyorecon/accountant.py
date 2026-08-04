@@ -37,6 +37,13 @@ _TOOL_OUTPUT_CAP = 6000          # chars per tool result fed back to the model
 _LARGE_OUTPUT_CAP = 24000
 _LARGE_TOOLS = frozenset({"survey", "variance", "reconciliation_statement",
                           "batch_tieout", "residual_groups", "anomalies"})
+# The structured recommendation every ruling carries -- the Action column of
+# the statement is built from this, so it must be one of a fixed set, not free
+# prose. `needs_client_records` is the honest end state for an item the
+# documents cannot explain: ruled, but the client must supply records before
+# it can be settled.
+_RECOMMENDATIONS = ("post_to_cashbook", "timing", "research",
+                    "needs_client_records", "exception")
 # Tools never stubbed on repeat: they carry state (a ruling recorded, a
 # question asked, a plan proposed) rather than just returning a reading.
 _NO_STUB = frozenset({"explain_item", "explain_group", "record_finding",
@@ -306,7 +313,17 @@ _TOOLS = [
                                           "not seen the records"},
             "evidence": {"type": "string",
                          "description": "which tool result established this"},
-            "action": {"type": "string", "description": "what a person should do"}},
+            "action": {"type": "string", "description": "what a person should do"},
+            "recommendation": {"type": "string",
+                               "enum": ["post_to_cashbook", "timing",
+                                        "research", "needs_client_records",
+                                        "exception"],
+                               "description": "what a person should DO: "
+                                              "post_to_cashbook, timing "
+                                              "(monitor clearing), research, "
+                                              "needs_client_records (cannot be "
+                                              "established from the documents), "
+                                              "or exception"}},
             "required": ["item_id", "status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
         "name": "explain_group",
@@ -336,7 +353,17 @@ _TOOLS = [
             "what_it_is": {"type": "string", "description": "plain English"},
             "evidence": {"type": "string",
                          "description": "which tool result established this"},
-            "action": {"type": "string", "description": "what a person should do"}},
+            "action": {"type": "string", "description": "what a person should do"},
+            "recommendation": {"type": "string",
+                               "enum": ["post_to_cashbook", "timing",
+                                        "research", "needs_client_records",
+                                        "exception"],
+                               "description": "what a person should DO: "
+                                              "post_to_cashbook, timing "
+                                              "(monitor clearing), research, "
+                                              "needs_client_records (cannot be "
+                                              "established from the documents), "
+                                              "or exception"}},
             "required": ["status", "what_it_is", "action"]}}},
     {"type": "function", "function": {
         "name": "record_finding",
@@ -399,6 +426,8 @@ class AccountantReport:
     # token accounting, for real per-run cost (prompt/completion/reasoning)
     usage: dict = field(default_factory=lambda: {"prompt": 0, "completion": 0,
                                                  "reasoning": 0, "calls": 0})
+    # ruled-vs-open residual worklist, filled by the finish tool
+    coverage: dict = field(default_factory=dict)
 
 
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
@@ -426,9 +455,19 @@ class _Office:
     cached across calls. Every figure a tool emits is registered so findings
     can be ground-checked against what the code actually said."""
 
-    def __init__(self, ask_fn: Optional[Callable[[str], str]] = None):
+    def __init__(self, ask_fn: Optional[Callable[[str], str]] = None,
+                 period_from: Optional[str] = None,
+                 period_to: Optional[str] = None):
         self._bundle = None
         self._rows = None
+        # The reconciliation window this engagement is scoped to. When a run
+        # covers Jan-Mar, the investigator must see Jan-Mar only -- ruling on
+        # April-December items inside a 3-month statement was exactly the scope
+        # leak seen live (2608 lines quoted on a 629-line run, postings
+        # recommended for out-of-window months).
+        self.window = ((period_from, period_to)
+                       if (period_from or period_to) else None)
+        self.coverage = None
         self._emitted: set[str] = set()
         self.findings: list[Finding] = []
         self.ask_fn = ask_fn               # how to reach the human; None = absent
@@ -467,7 +506,15 @@ class _Office:
             # 3-4 minute re-parse on its first tool call. The fingerprint means
             # a changed dataset still re-parses on its own.
             from .service import _ingest_cached
-            self._bundle = _ingest_cached()
+            b = _ingest_cached()
+            if self.window:
+                # The window applies to a COPY: `_apply_period_window` trims in
+                # place, and mutating the shared cache would poison every later
+                # run in the process (the exact bug `_window_safe_bundle` fixes).
+                from .service import _apply_period_window, _window_safe_bundle
+                b = _window_safe_bundle(b)
+                _apply_period_window(b, self.window[0], self.window[1])
+            self._bundle = b
         return self._bundle
 
     def _get_rows(self):
@@ -928,7 +975,8 @@ class _Office:
 
     def t_explain_item(self, item_id: str, status: str,
                        what_it_is: str, action: str,
-                       category: str = "", evidence: str = ""):
+                       category: str = "", evidence: str = "",
+                       recommendation: str = ""):
         """Rule on ONE residual item, named by its id.
 
         The id comes from `variance` / `residual_groups`. Taking an amount
@@ -947,6 +995,11 @@ class _Office:
         if st not in ("EXPLAINED", "UNEXPLAINED"):
             return {"accepted": False,
                     "error": "status must be EXPLAINED or UNEXPLAINED"}
+        bad_rec = self._validate_recommendation(recommendation)
+        if bad_rec:
+            return {"accepted": False, "error": bad_rec}
+        rec = ((recommendation or "").strip().lower()
+               or self._default_recommendation(category, st))
         # An explanation with no evidence is a guess wearing a conclusion's
         # clothes — the one thing this whole system exists to prevent.
         if st == "EXPLAINED":
@@ -960,6 +1013,7 @@ class _Office:
             "label": meta["label"], "side": meta["side"],
             "status": st, "category": (category or "").strip() or "other",
             "what_it_is": what_it_is, "evidence": evidence, "action": action,
+            "recommendation": rec,
         }
         return {"accepted": True, "ruled": uid, "label": meta["label"],
                 "explained_so_far": len(self.explanations),
@@ -973,6 +1027,31 @@ class _Office:
                        "variance", "residual_groups", "offsetting_candidates",
                        "batch_tieout", "anomalies", "verify_parsing",
                        "preview_sheet", "survey", "reconciliation_statement")
+
+    def _default_recommendation(self, category: str, status: str) -> str:
+        # The recommendation implied by a ruling's status and category, used
+        # when the model does not pass one explicitly. The model can always
+        # override with the `recommendation` parameter.
+        if status == "UNEXPLAINED":
+            return "research"
+        cat = (category or "").lower()
+        if any(k in cat for k in ("unrecorded_credit", "unrecorded_payment",
+                                  "bank_charge", "error")):
+            return "post_to_cashbook"
+        if any(k in cat for k in ("timing", "in_books_not_on_bank",
+                                  "outstanding", "pass_through")):
+            return "timing"
+        if cat in ("reversal", "settled"):
+            return "exception"
+        return "research"
+
+    def _validate_recommendation(self, recommendation: str) -> Optional[str]:
+        # None when valid (or empty); an error string when not.
+        rec = (recommendation or "").strip().lower()
+        if rec and rec not in _RECOMMENDATIONS:
+            return ("recommendation must be one of "
+                    + ", ".join(_RECOMMENDATIONS))
+        return None
 
     def _evidence_gate(self, evidence: str):
         """None when the evidence passes; a rejection dict when it does not."""
@@ -1052,7 +1131,8 @@ class _Office:
                         what_it_is: str = "", action: str = "",
                         direction: str = "any", category: str = "",
                         evidence: str = "", max_abs: str = "",
-                        item_ids: Optional[list] = None):
+                        item_ids: Optional[list] = None,
+                        recommendation: str = ""):
         """Rule on a CLASS of residual items in one call.
 
         Two ways to name the class:
@@ -1069,6 +1149,11 @@ class _Office:
         if st not in ("EXPLAINED", "UNEXPLAINED"):
             return {"accepted": False,
                     "error": "status must be EXPLAINED or UNEXPLAINED"}
+        bad_rec = self._validate_recommendation(recommendation)
+        if bad_rec:
+            return {"accepted": False, "error": bad_rec}
+        rec = ((recommendation or "").strip().lower()
+               or self._default_recommendation(category, st))
         if st == "EXPLAINED":
             bad = self._evidence_gate(evidence)
             if bad:
@@ -1123,6 +1208,7 @@ class _Office:
                 "label": meta["label"], "side": meta["side"],
                 "status": st, "category": (category or "").strip() or "other",
                 "what_it_is": what_it_is, "evidence": evidence, "action": action,
+                "recommendation": rec,
             }
         return {"accepted": True,
                 "items_covered": len(picked),
@@ -1164,7 +1250,38 @@ class _Office:
         return {"recorded": True, "grounded": True}
 
     def t_finish(self, verdict: str, summary: str):
-        return {"finished": True, "verdict": verdict}
+        # Coverage is the honest completion signal: how much of the residual
+        # worklist is ruled, by count AND by gross. The model sees it in the
+        # reply so it knows what is still open; the report carries it so the
+        # human sees exactly how much of the gap got an explanation.
+        known = self._residual_index()
+        ruled = [u for u in known if u in self.explanations]
+        open_ids = [u for u in known if u not in self.explanations]
+
+        def _gross(ids) -> Decimal:
+            return quantize(sum((abs(Decimal(known[u]["amount"]))
+                                 for u in ids), Decimal("0")))
+        tot_g = _gross(list(known))
+        ruled_g = _gross(ruled)
+        open_g = _gross(open_ids)
+        pct = (round(100.0 * float(ruled_g / tot_g), 1) if tot_g else 100.0)
+        self.coverage = {
+            "residual_items": len(known), "ruled_items": len(ruled),
+            "open_items": len(open_ids),
+            "ruled_gross": str(ruled_g), "open_gross": str(open_g),
+            "pct_of_gross_ruled": pct,
+        }
+        out: dict = {"finished": True, "verdict": verdict,
+                     "coverage": self.coverage}
+        if open_ids and pct < 100.0:
+            out["warning"] = (
+                f"{len(open_ids)} residual item(s) worth {open_g} remain "
+                "unruled. If they genuinely cannot be established from the "
+                "documents, rule them EXPLAINED with "
+                "recommendation='needs_client_records' and say exactly what "
+                "the client must provide - a blank worklist is not an honest "
+                "outcome. Call finish again once every item is ruled.")
+        return out
 
 
 def _real_chat(messages: list, tools: list) -> dict:
@@ -1229,7 +1346,9 @@ def _real_chat(messages: list, tools: list) -> dict:
 def run_accountant(chat_fn: Optional[Callable] = None,
                    max_turns: int = MAX_TURNS,
                    ask_fn: Optional[Callable[[str], str]] = None,
-                   question: Optional[str] = None) -> AccountantReport:
+                   question: Optional[str] = None,
+                   period_from: Optional[str] = None,
+                   period_to: Optional[str] = None) -> AccountantReport:
     """Run one full engagement, or answer one `question` about the records.
     `chat_fn(messages, tools) -> {"content", "tool_calls"}` is injectable for
     tests; defaults to OpenAI. `ask_fn(question) -> answer` is how the AI
@@ -1241,9 +1360,16 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                        "(the deterministic `reconcile` works without one)"
         return report
     chat = chat_fn or _real_chat
-    office = _Office(ask_fn=ask_fn)
+    office = _Office(ask_fn=ask_fn, period_from=period_from,
+                     period_to=period_to)
+    window_note = ""
+    if period_from or period_to:
+        window_note = (f"YOU ARE RECONCILING THE WINDOW {period_from} to "
+                       f"{period_to} ONLY. Records outside it are excluded "
+                       "from the data you see - never rule on, post, or report "
+                       "items from other months.\n\n")
     if question:
-        task = (f"The human asks: {question.strip()}\n"
+        task = (window_note + f"The human asks: {question.strip()}\n"
                 "Investigate with your tools until you can answer with proven "
                 "figures — do not guess, and do not give up while a tool or "
                 "ask_human could still tell you more. No propose_plan needed "
@@ -1265,7 +1391,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             "Carry out the reconciliation engagement on the records in "
             "the data folder now. Propose your plan first; investigate "
             "before concluding; record findings; then finish.\n\n")
-        task = (opening +
+        task = (window_note + opening +
                 "The reconciliation statement is built from your explanations, "
                 "so it is not done until EVERY residual item is classified into "
                 "one of the five reconciling categories. Each item is tagged "
@@ -1282,7 +1408,15 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                 "nothing is left unclassified. Use `offsetting_candidates` for "
                 "in-and-out pairs; report the net. Reserve UNEXPLAINED for items "
                 "that genuinely will not classify — not for items you simply "
-                "lack a contract for.")
+                "lack a contract for.\n"
+                "Every ruling must carry a recommendation: post_to_cashbook | "
+                "timing | research | needs_client_records | exception. If an "
+                "item genuinely cannot be established from the documents, rule "
+                "it EXPLAINED with recommendation='needs_client_records' and "
+                "say in what_it_is exactly what the client must provide — "
+                "never leave the worklist blank. Before finish, call "
+                "`variance` or `residual_groups` to see how many items are "
+                "still open, and finish only when every item is ruled.")
     messages = [
         # DOMAIN goes last, and deliberately after the ground rules: it is the
         # only part of the prompt that describes what differences usually ARE,
@@ -1350,6 +1484,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     report.plan = office.plan
     report.plan_response = office.plan_response
     report.questions = office.questions
+    report.coverage = office.coverage or {}
     # the final summary is held to the same standard as a finding
     report.unverified_summary_figures = sorted(
         {n for n in _material_figs(report.summary) if n not in office._emitted})

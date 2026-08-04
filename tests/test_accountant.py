@@ -272,3 +272,35 @@ def test_group_ruling_matches_word_boundary_not_substring():
     assert boundary("IRS", "REV: IRS 3-PACE CONC")
     assert not boundary("AWAKAN", "NGF ABUJA")
     assert boundary("ICMA", "ICMA PROFESSIONAL SE/FT IFO")
+
+
+# ---- recommendations: structured actions on every ruling --------------------
+
+def test_recommendation_derives_from_category_and_status():
+    office = _Office()
+    assert office._default_recommendation("unrecorded_credit", "EXPLAINED") \
+        == "post_to_cashbook"
+    assert office._default_recommendation("unrecorded_payment", "EXPLAINED") \
+        == "post_to_cashbook"
+    assert office._default_recommendation("bank_charge", "EXPLAINED") \
+        == "post_to_cashbook"
+    assert office._default_recommendation("in_books_not_on_bank", "EXPLAINED") \
+        == "timing"
+    assert office._default_recommendation("timing", "EXPLAINED") == "timing"
+    assert office._default_recommendation("reversal", "EXPLAINED") == "exception"
+    assert office._default_recommendation("", "UNEXPLAINED") == "research"
+    assert office._default_recommendation("other", "EXPLAINED") == "research"
+
+
+def test_invalid_recommendation_is_refused_and_valid_accepted():
+    office = _Office()
+    assert office._validate_recommendation("bogus_action") is not None
+    assert office._validate_recommendation("post_to_cashbook") is None
+    assert office._validate_recommendation("needs_client_records") is None
+    assert office._validate_recommendation("") is None
+
+
+def test_office_window_is_scoped_but_optional():
+    assert _Office(period_from="2025-01", period_to="2025-03").window \
+        == ("2025-01", "2025-03")
+    assert _Office().window is None

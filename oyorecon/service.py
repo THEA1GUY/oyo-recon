@@ -477,7 +477,7 @@ def _rate(total: int, matched: int) -> float:
     return round(100.0 * matched / total, 1) if total else 0.0
 
 
-def _investigate(monthly_output: list) -> dict:
+def _investigate(monthly_output: list, window=None) -> dict:
     """Run the investigator and attach its conclusions to the residual items.
 
     THE DIVISION OF LABOUR
@@ -497,7 +497,8 @@ def _investigate(monthly_output: list) -> dict:
     """
     from .accountant import run_accountant
 
-    rep = run_accountant()
+    rep = run_accountant(period_from=window[0] if window else None,
+                         period_to=window[1] if window else None)
 
     # A stopped investigation is not the same as an absent one. When the turn
     # budget runs out the report STILL carries every explanation established
@@ -537,18 +538,21 @@ def _investigate(monthly_output: list) -> dict:
             # The suggested action now comes from the investigation, not a
             # lookup table. An item it could not establish keeps saying so.
             it["action"] = e.get("action") or it["action"]
+            it["recommendation"] = e.get("recommendation", "")
             it["status"] = e.get("status", "UNEXPLAINED")
             notes.append(e)
         m["action_plan"] = [
             {"item": n.get("label") or n.get("what_it_is", ""),
              "amount": n.get("amount", ""), "action": n.get("action", ""),
-             "status": n.get("status", "")}
+             "status": n.get("status", ""),
+             "recommendation": n.get("recommendation", "")}
             for n in notes if n.get("action")]
         # Mirror onto the month-list view, which renders the same list.
         m["variance_items"] = [
             {"group": r.get("category", "other"), "description": r["description"],
              "amount": r["amount"], "root_cause": r["root_cause"],
-             "action_required": r["action"]}
+             "action_required": r["action"],
+             "recommendation": r.get("recommendation", "")}
             for r in m.get("reconciling_items", [])]
 
         recompute_month_metrics(m)
@@ -559,7 +563,8 @@ def _investigate(monthly_output: list) -> dict:
             "findings": [f.__dict__ for f in (rep.findings or [])],
             "explanations": rep.explanations, "attached": attached,
             "usage": rep.usage, "turns": rep.turns,
-            "unverified": rep.unverified_summary_figures}
+            "unverified": rep.unverified_summary_figures,
+            "coverage": rep.coverage or {}}
 
 
 def recompute_month_metrics(m: dict) -> None:
@@ -650,7 +655,8 @@ def apply_ruling_decisions(result: dict) -> dict:
         m["variance_items"] = [
             {"group": r.get("category", "other"), "description": r["description"],
              "amount": r["amount"], "root_cause": r["root_cause"],
-             "action_required": r["action"]}
+             "action_required": r["action"],
+             "recommendation": r.get("recommendation", "")}
             for r in m.get("reconciling_items", [])]
     result["review"] = {"decided": accepted + rejected,
                         "accepted": accepted, "rejected": rejected}
@@ -1103,7 +1109,7 @@ def run_reconcile(period_from: str | None = None,
     # whole run: a statement whose items have no causes and no actions is not a
     # reconciliation, and shipping one would be the same error as reporting an
     # empty item list as "the books tie" — a blank that renders as an answer.
-    inv = _investigate(monthly_output)
+    inv = _investigate(monthly_output, window)
     if not inv.get("ok"):
         return {"ok": False,
                 "error": ("The reconciliation was not produced: the "
@@ -1120,7 +1126,8 @@ def run_reconcile(period_from: str | None = None,
         "run_id": run_id,
         "investigation": {k: inv[k] for k in
                           ("verdict", "summary", "findings", "attached",
-                           "usage", "turns", "unverified") if k in inv},
+                           "usage", "turns", "unverified", "coverage")
+                          if k in inv},
         "window": {"from": window[0], "to": window[1]} if window else None,
         # What the chosen window EXCLUDED, stated plainly. Money before the
         # window still moved the opening balance, so it is disclosed rather

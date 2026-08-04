@@ -65,7 +65,17 @@ def ai_available() -> bool:
 
 def _client():
     from openai import OpenAI
-    return OpenAI(api_key=os.getenv(settings.ai.api_key_env))
+    # A hung network call must fail, not block forever. The SDK default is a
+    # 600-second read timeout: one dead connection sat there ~10 minutes, and
+    # the accountant's 5-attempt retry ladder multiplied it into ~50 minutes of
+    # zero-CPU "running" (seen live: run 63 never finished, CPU flat at 494s).
+    # connect/pool are short (a dead socket shows up in seconds); read gets
+    # room because reasoning models legitimately take a while to answer.
+    import httpx
+    return OpenAI(
+        api_key=os.getenv(settings.ai.api_key_env),
+        timeout=httpx.Timeout(connect=10.0, read=120.0, write=60.0, pool=10.0),
+    )
 
 
 def call_structured(system: str, user: str, model_cls, *,
