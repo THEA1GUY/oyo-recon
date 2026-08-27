@@ -37,9 +37,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Decode base64 SSH key
         run: |
-          echo "${{ secrets.DROPLET_SSH_KEY }}" | base64 -d > ~/.ssh/droplet_key
+          echo -n "${{ secrets.DROPLET_SSH_KEY }}" | tr -d ' \r\n' | base64 -d > ~/.ssh/droplet_key
           chmod 600 ~/.ssh/droplet_key
-          sha256sum ~/.ssh/droplet_key
+          test -s ~/.ssh/droplet_key && echo "Key decoded OK ($(wc -c < ~/.ssh/droplet_key) bytes)"
       - name: Deploy to Droplet
         uses: appleboy/ssh-action@v1.0.3
         with:
