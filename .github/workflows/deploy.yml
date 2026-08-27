@@ -18,14 +18,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-      - name: Generate synthetic dataset (known-answer fixture)
-        run: |
-          python -m oyorecon.synthetic_db
-          # move it so the engine tests run against the known-answer set
-          mv synthetic "$RUNNER_TEMP/synthetic" || true
-      - name: Run tests
-        env:
-          OYORECON_DATA_DIR: ${{ runner.temp }}/synthetic
+      - name: Run tests (hermetic; known-answer fixtures build themselves)
         run: |
           python -m pytest tests -q
 
