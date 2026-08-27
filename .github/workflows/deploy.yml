@@ -28,22 +28,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Decode hex SSH key
-        run: |
-          mkdir -p ~/.ssh
-          echo -n "${{ secrets.DROPLET_SSH_KEY }}" | tr -d ' \r\n' | xxd -r -p > ~/.ssh/droplet_key
-          chmod 600 ~/.ssh/droplet_key
-          test -s ~/.ssh/droplet_key && echo "Key decoded OK ($(wc -c < ~/.ssh/droplet_key) bytes)"
       - name: Deploy to Droplet
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.DROPLET_HOST }}
           username: root
-          key_path: ~/.ssh/droplet_key
+          envs: DROPLET_KEY_HEX
           script: |
             set -e
-            cd /opt/oyo-recon
-            sudo -u oyorecon git pull --ff-only
+            # the secret is the hex-encoded SSH private key; decode it to a
+            # temp file inside the action container and use it for the pull
+            echo -n "$DROPLET_KEY_HEX" | tr -d ' \r\n' | xxd -r -p > ~/.ssh/droplet_key
+            chmod 600 ~/.ssh/droplet_key
+            GIT_SSH_COMMAND="ssh -i /root/.ssh/oyo_repo_deploy -o IdentitiesOnly=yes" sudo -u oyorecon git pull --ff-only
             sudo -u oyorecon .venv/bin/pip install -q -r requirements.txt
             sudo systemctl restart oyorecon
             sleep 3
