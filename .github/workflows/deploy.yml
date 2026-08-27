@@ -1,0 +1,50 @@
+name: CI & Deploy
+
+on:
+  push:
+    branches: [main, variance-first-investigator]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -q reportlab
+      - name: Generate synthetic dataset (known-answer fixture)
+        run: |
+          python -m oyorecon.synthetic_db
+          # move it so the engine tests run against the known-answer set
+          mv synthetic "$RUNNER_TEMP/synthetic" || true
+      - name: Run tests
+        env:
+          OYORECON_DATA_DIR: ${{ runner.temp }}/synthetic
+        run: |
+          python -m pytest tests -q
+
+  deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/variance-first-investigator'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to Droplet
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DROPLET_HOST }}
+          username: root
+          key: ${{ secrets.DROPLET_SSH_KEY }}
+          script: |
+            set -e
+            cd /opt/oyo-recon
+            sudo -u oyorecon git pull --ff-only
+            sudo -u oyorecon .venv/bin/pip install -q -r requirements.txt
+            sudo systemctl restart oyorecon
+            sleep 3
+            sudo systemctl is-active oyorecon
