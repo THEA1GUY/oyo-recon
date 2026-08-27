@@ -5,6 +5,7 @@ on:
     branches: [main, variance-first-investigator]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   test:
@@ -17,7 +18,6 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install -q reportlab
       - name: Generate synthetic dataset (known-answer fixture)
         run: |
           python -m oyorecon.synthetic_db
