@@ -34,12 +34,18 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Decode base64 SSH key
+        run: |
+          echo "${{ secrets.DROPLET_SSH_KEY }}" | base64 -d > ~/.ssh/droplet_key
+          chmod 600 ~/.ssh/droplet_key
+          sha256sum ~/.ssh/droplet_key
       - name: Deploy to Droplet
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.DROPLET_HOST }}
           username: root
-          key: ${{ secrets.DROPLET_SSH_KEY }}
+          key_path: ~/.ssh/droplet_key
           script: |
             set -e
             cd /opt/oyo-recon
