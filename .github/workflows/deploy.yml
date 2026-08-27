@@ -40,7 +40,7 @@ jobs:
         with:
           host: ${{ secrets.DROPLET_HOST }}
           username: root
-          key_path: droplet_key
+          key_path: ${{ github.workspace }}/droplet_key
           script: |
             set -e
             cd /opt/oyo-recon
