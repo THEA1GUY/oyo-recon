@@ -41,7 +41,7 @@ class CashbookRow:
 
 @dataclass
 class Match:
-    method: str                       # EXACT | FUZZY | SEMANTIC
+    method: str                       # EXACT | FUZZY | SEMANTIC | GROUPED
     cardinality: str                  # 1:1 | 1:N | N:1 | N:M
     score: Decimal
     amount: Decimal
@@ -180,6 +180,43 @@ def _subset_summing_to(items: list, target: Decimal, cap: int) -> Optional[list]
     return None
 
 
+def _group_span_ok(dates: list, window: int) -> bool:
+    """True when the whole group's date span fits inside the window.
+
+    Each leg is already checked individually against the anchor; without a cap
+    on the GROUP's span, a March bank line could absorb January and April
+    rows (Jan + Apr legitimately each sit within 60 days of Mar, but Mar–Apr is
+    90 days apart) — amount-sum coincidences across months, dressed as a match.
+    """
+    ds = [d for d in dates if d is not None]
+    if not ds:
+        return True
+    return (max(ds) - min(ds)).days <= window
+
+
+_GENERIC_TOKENS = {"THE", "AND", "FOR", "TRF", "TRANSFER", "PAYMENT", "PMT",
+                   "NIP", "REF", "FROM", "INTO", "BANK", "LTD", "PLC", "VIA",
+                   "WEB", "FT", "IFO", "DEBIT", "CREDIT", "ACCOUNT"}
+
+
+def _distinctive_tokens(text: str) -> set:
+    import re
+    return {w for w in re.findall(r"[A-Z]{3,}", (text or "").upper())
+            if w not in _GENERIC_TOKENS}
+
+
+def _payee_overlap(narration: str, descriptions: list) -> bool:
+    """A group must NAME the payee it claims: at least one leg's description
+    must share a distinctive token with the anchor's narration. When the
+    narration has no distinctive tokens at all (a bare "NIP TRANSFER"), we
+    cannot judge and do not reject — the span check is what guards that case.
+    """
+    anchor = _distinctive_tokens(narration)
+    if not anchor:
+        return True
+    return any(_distinctive_tokens(d) & anchor for d in descriptions)
+
+
 def match_grouped(
     bank_lines: list[BankLine],
     cb_rows: list[CashbookRow],
@@ -193,6 +230,14 @@ def match_grouped(
     Only touches what Tier 1 left unmatched. Skips any anchor with more than
     `max_candidates` in-window partners, so it never tries to brute-force the
     hundreds-strong adhoc batches (those are handled by support-driven matching).
+
+    A group match is NEVER an EXACT match: the amounts only sum by coincidence
+    of arithmetic. It is reported as GROUPED with a score below 1.0, and is
+    gated by (a) the group's own date span staying inside the window, and
+    (b) a payee check — at least one leg must name the anchor's payee. Without
+    these, a March payment absorbed January+April rows of unrelated vendors and
+    was labelled `method="EXACT", score=1.0000`, indistinguishable from a true
+    match (audit A3.1).
     """
     window = window if window is not None else settings.match.outstanding_window_days
     cap = cap if cap is not None else settings.match.max_group_size
@@ -216,37 +261,69 @@ def match_grouped(
         if not (2 <= len(cands) <= max_candidates):
             continue
         found = _subset_summing_to(cands, ln.amount, cap)
-        if found:
-            ids = [c[0] for c in found]
-            used_bank.add(ln.row_index)
-            used_cb.update(ids)
-            origin_d = min(c[2] for c in found if c[2]) if any(c[2] for c in found) else None
-            matches.append(Match(
-                method="EXACT", cardinality="N:1", score=Decimal("1.0000"),
-                amount=ln.amount, bank_indexes=[ln.row_index],
-                cashbook_row_indexes=ids,
-                origin_date=origin_d, clearing_date=ln.date))
+        if not found:
+            continue
+        # Gates: the group must fit time together, and name the payee.
+        if not _group_span_ok([c[2] for c in found], window):
+            continue
+        descs = []
+        for c in found:
+            row = cb_by_idx.get(c[0])
+            if row is not None:
+                descs.append(row.description)
+        if not _payee_overlap(ln.narration or "", descs):
+            continue
+        ids = [c[0] for c in found]
+        used_bank.add(ln.row_index)
+        used_cb.update(ids)
+        origin_d = min(c[2] for c in found if c[2]) if any(c[2] for c in found) else None
+        # GROUPED is a coincidence of arithmetic, never an exact statement of
+        # fact. Same-period groups are tighter evidence than cross-month ones.
+        periods = {c[2].strftime("%Y-%m") for c in found if c[2]}
+        score = Decimal("0.9500") if len(periods) == 1 else Decimal("0.8500")
+        matches.append(Match(
+            method="GROUPED", cardinality="N:1", score=score,
+            amount=ln.amount, bank_indexes=[ln.row_index],
+            cashbook_row_indexes=ids,
+            origin_date=origin_d, clearing_date=ln.date))
 
     # --- 1 cashbook row -> N bank lines ---
+    # Reversals and fees are never "the other half of a books row": a reversal
+    # pairs with its own original, and a fee is bank-side only. Letting them
+    # into a group is how two reversal credits + an unrelated vendor payment
+    # cancelled out and swallowed a cashbook row (audit A3.1).
     for r in open_cb:
         if r.row_index in used_cb or r.total == 0 or r.date is None:
             continue
         cands = [(l.row_index, l.amount, l.date) for l in open_bank
                  if l.row_index not in used_bank and l.amount != 0
+                 and not l.is_fee and not l.is_reversal
                  and _within_window(l.date, r.date, window) is not None]
         if not (2 <= len(cands) <= max_candidates):
             continue
         found = _subset_summing_to(cands, r.total, cap)
-        if found:
-            ids = [c[0] for c in found]
-            used_cb.add(r.row_index)
-            used_bank.update(ids)
-            clearing_d = max(c[2] for c in found if c[2]) if any(c[2] for c in found) else None
-            matches.append(Match(
-                method="EXACT", cardinality="1:N", score=Decimal("1.0000"),
-                amount=r.total, bank_indexes=ids,
-                cashbook_row_indexes=[r.row_index],
-                origin_date=r.date, clearing_date=clearing_d))
+        if not found:
+            continue
+        if not _group_span_ok([c[2] for c in found], window):
+            continue
+        narrs = []
+        for c in found:
+            ln2 = bank_by_idx.get(c[0])
+            if ln2 is not None:
+                narrs.append(ln2.narration)
+        if not _payee_overlap(r.description, narrs):
+            continue
+        ids = [c[0] for c in found]
+        used_cb.add(r.row_index)
+        used_bank.update(ids)
+        clearing_d = max(c[2] for c in found if c[2]) if any(c[2] for c in found) else None
+        periods = {c[2].strftime("%Y-%m") for c in found if c[2]}
+        score = Decimal("0.9500") if len(periods) == 1 else Decimal("0.8500")
+        matches.append(Match(
+            method="GROUPED", cardinality="1:N", score=score,
+            amount=r.total, bank_indexes=ids,
+            cashbook_row_indexes=[r.row_index],
+            origin_date=r.date, clearing_date=clearing_d))
 
     unmatched_bank = [i for i in prior.unmatched_bank if i not in used_bank]
     unmatched_cb = [i for i in prior.unmatched_cashbook if i not in used_cb]

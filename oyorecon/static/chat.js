@@ -318,10 +318,20 @@ const CHIP_LIMIT = 6;
 let chipsExpanded = false;
 
 function chipHTML(f) {
+  /* A preflight flag that names this file gets a small inline badge on the
+     chip — the accountant sees "duplicate month" / "mislabelled" before any
+     run is attempted, instead of after the AI already tripped over it. */
+  const pf = (STATE && STATE.inputs && STATE.inputs.preflight) || { flags: [] };
+  const mine = pf.flags.filter((fl) => (fl.files || []).includes(f.name));
+  const badges = mine.map((fl) => {
+    const cls = fl.severity === "error" ? "pf-err" : "pf-warn";
+    return `<span class="pf-badge ${cls}" title="${safe(fl.message)}">${safe(fl.kind.replace(/_/g, " "))}</span>`;
+  }).join("");
   return `
     <span class="chip" data-role="${safe(f.role || "unknown")}">
       <span class="c-name" title="${safe(f.name)}">${safe(f.name)}</span>
       <span class="c-role">${safe(ROLE_WORD[f.role] || f.role || "unknown")}</span>
+      ${badges}
       <button class="c-rm" data-rm="${safe(f.name)}" type="button"
               aria-label="Remove ${safe(f.name)}" title="Remove">✕</button>
     </span>`;
@@ -437,6 +447,7 @@ function resultCardHTML(rec) {
     ${monthLinks}
     <div class="rc-foot">
       <button class="btn sm" data-open-report type="button">Open the full report</button>
+      <button class="btn sm" data-review-rulings type="button">Review the rulings</button>
       <button class="btn ghost sm" data-print-all type="button">Print report</button>
       ${STATE && STATE.report_ready
         ? `<a class="btn link sm" href="/download">Download Excel</a>` : ""}
@@ -461,6 +472,22 @@ async function runWorkflow() {
       <p class="quiet">Use the <b>+</b> button below to attach the files. A PDF or
       spreadsheet bank statement and an .xlsx cashbook are the minimum; payroll
       and other support files are optional.</p>`);
+    return;
+  }
+
+  /* Pre-flight gate: name-level data traps (duplicate same-month files,
+     mislabelled months) block the run — an AI run must not reconcile against
+     a folder that's known to be broken. Warnings don't block. */
+  const pf = (inp.preflight) || { ok: true, flags: [] };
+  const pfErrors = (pf.flags || []).filter((fl) => fl.severity === "error");
+  if (pfErrors.length) {
+    const items = pfErrors.slice(0, 4).map((fl) => `<li>${safe(fl.message)}</li>`).join("");
+    const more = pfErrors.length > 4 ? `<li class="quiet">…and ${pfErrors.length - 4} more</li>` : "";
+    sayAgent(`<p>I can't start yet — the data folder has ${pfErrors.length} problem${
+        pfErrors.length === 1 ? "" : "s"} that would corrupt the run.</p>
+      <ul>${items}${more}</ul>
+      <p class="quiet">Remove, rename or pin the affected files (the badges on the
+      chips show which), then try again.</p>`);
     return;
   }
 
@@ -556,7 +583,8 @@ async function runWorkflow() {
     push("", resultCardHTML(out));
     sayAgent(`<p class="quiet">Every figure above is the engine's own — the
       itemised proof for each month is in its statement, which is the sheet that
-      gets signed.</p>`);
+      gets signed. <b>Review the rulings</b> below — nothing is settled until a
+      person rules on each one.</p>`);
   } finally {
     busyRun = false;
     setComposerBusy(false);
@@ -915,7 +943,7 @@ function printWholeReport() {
   const cover = `
     <section class="pa-cover">
       <h1>Bank Reconciliation Report</h1>
-      <p class="org">Oyo State Board of Internal Revenue — Running Cost Account</p>
+      <p class="org">${safe((STATE && STATE.client_name) || "Bank Reconciliation")}</p>
       <p class="meta">${ys.period_from ? safe(ys.period_from) + " → " + safe(ys.period_to)
                                         : months.length + " months"}
         &nbsp;·&nbsp; Run #${safe(rec.run_id)}
@@ -1083,6 +1111,18 @@ function build() {
     const m = e.target.closest("[data-month]");
     if (m) { LUX().gotoMonth(m.dataset.month); return; }
     if (e.target.closest("[data-open-report]")) { LUX().gotoReport(); return; }
+    if (e.target.closest("[data-review-rulings]")) {
+      // jump to the report, open the collapsed rulings card, and bring it
+      // into view — the single most important next action after a run.
+      LUX().gotoReport();
+      setTimeout(() => {
+        const card = document.querySelector("#reviewCard");
+        if (!card) return;
+        card.open = true;
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+      return;
+    }
     if (e.target.closest("[data-print-all]")) { printWholeReport(); return; }
   });
 

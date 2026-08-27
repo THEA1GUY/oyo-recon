@@ -277,7 +277,7 @@ def research_entity(term: str, context: str = "", country: str = "",
         parsed = ai.call_structured(
             policy.preamble(TOOL_POLICY) + RESEARCH_PROMPT,
             json.dumps(payload, indent=1),
-            _Finding, model=settings.ai.accountant_model)
+            _Finding, model=ai.accountant_model())
     except Exception as e:  # noqa: BLE001
         # Report the real failure. Reporting a broken call as "entity unknown"
         # hides configuration bugs behind a plausible-looking research result.

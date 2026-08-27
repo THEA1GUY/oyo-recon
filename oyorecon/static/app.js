@@ -266,7 +266,10 @@ function renderDash(r) {
 
     // Variance items (Part 3). Items needing attention (Investigate/Confirm)
     // are highlighted; settled items are muted so the worklist stands out.
-    const varianceRows = (m.variance_items || []).map((vi) => {
+    // Settled ones collapse behind a toggle — the audit trail stays, but the
+    // document is not crammed with "Settled — no action" rows.
+    const viList = m.variance_items || [];
+    const rowHTML = (vi) => {
       const act = vi.action_required || "";
       const needs = /investigate/i.test(act) ? "warn"
                   : /confirm/i.test(act) ? "ok" : "mut";
@@ -278,7 +281,78 @@ function renderDash(r) {
         <td><span class="act ${needs}">${esc(act)}</span></td>
         <td>${recTag(vi.recommendation)}</td>
       </tr>`;
-    }).join("");
+    };
+    const needsWork = viList.filter((vi) => /investigate|confirm/i.test(vi.action_required || ""));
+    const settled = viList.filter((vi) => !/investigate|confirm/i.test(vi.action_required || ""));
+
+    // Display-only grouping: repeated reversal/credit rows are one review class,
+    // not twenty separate findings. Original rows remain inside the drill-down.
+    const groupKey = (vi) => {
+      const d = (vi.description || "").toUpperCase();
+      const g = (vi.group || "").toLowerCase();
+      // Only small, repeated reversals collapse — a material reversal stays an
+      // individual row so a ₦6.7M LEO-IMPERIAL pair is never hidden in a sum.
+      if ((g === "reversal" || g === "unrecorded_credit")
+          && Math.abs(Number(vi.amount)) <= 500000
+          && /REV|REVERSAL|FAILED|REFUND|RETURN/.test(d)) return "reversal";
+      return "";
+    };
+    const groupedRows = (list, emptyClass = "mut") => {
+      const groups = new Map(), singles = [];
+      for (const vi of list) {
+        const key = groupKey(vi);
+        if (!key) { singles.push(vi); continue; }
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(vi);
+      }
+      const rows = singles.map((vi) => vi._feeDrill ? `
+        <tr class="vrow mut">
+          <td><span class="tag mut">fees</span></td>
+          <td><details class="why-more"><summary>${esc(vi.description)}</summary>
+            <div class="fee-drill">${vi._feeDrill.map((f) =>
+              `<div>${esc(f.item_id || "")} · ${naira(f.amount)} · ${esc(f.description || "")}</div>`).join("")}
+            </div></details></td>
+          <td class="amt">${naira(vi.amount)}</td>
+          <td>${esc(vi.root_cause)}</td>
+          <td><span class="act mut">${esc(vi.action_required)}</span></td>
+          <td>${recTag(vi.recommendation)}</td>
+        </tr>` : rowHTML(vi));
+      for (const [key, members] of groups) {
+        const total = members.reduce((s, x) => s + Number(x.amount), 0);
+        const first = members[0];
+        rows.push(`<tr class="vrow ${emptyClass}">
+          <td><span class="tag ${emptyClass}">${esc(key)}</span></td>
+          <td colspan="2"><details class="why-more"><summary>${members.length} reversal/credit rows · ${naira(total)}</summary>
+            <div class="fee-drill">${members.map((x) =>
+              `<div>${esc(x.item_id || "")} · ${naira(x.amount)} · ${esc(x.description || "")}</div>`).join("")}</div>
+          </details></td>
+          <td>${esc(first.root_cause || "Repeated returned or reversal credits.")}</td>
+          <td><span class="act ${emptyClass}">${esc(first.action_required || "Review as a group")}</span></td>
+          <td>${recTag(first.recommendation)}</td>
+        </tr>`);
+      }
+      return rows.join("");
+    };
+    const varianceRows = groupedRows(needsWork, "warn");
+
+    // Roll the micro-fee dust in the settled pile into one summary row with a
+    // drill-down — ₦50/₦3.75 commission/VAT rows are a rounding of the value.
+    const FEE_CAP = 100;
+    const bigSettled = [], feeSettled = [];
+    for (const vi of settled) {
+      if (Math.abs(Number(vi.amount)) <= FEE_CAP
+          && /comm|vat|levy|charge|fee|nipfee|nipvat|stamp/i.test(vi.description || "")) {
+        feeSettled.push(vi);
+      } else bigSettled.push(vi);
+    }
+    const feeRows = feeSettled.length ? [{
+      group: "fees", description: `${feeSettled.length} commission/VAT/levy rows (≤₦${FEE_CAP})`,
+      amount: feeSettled.reduce((s, f) => s + Number(f.amount), 0).toFixed(2),
+      root_cause: "Routine bank charges, commission, VAT and transfer levies.",
+      action_required: "Settled — no action", _feeDrill: feeSettled,
+    }] : [];
+    const settledAll = [...bigSettled, ...feeRows];
+    const settledRows = groupedRows(settledAll);
 
     return `
     <div class="month-card fade">
@@ -330,7 +404,7 @@ function renderDash(r) {
                 <td class="amt">${naira(m.adjustment_to_bank)}</td></tr>
             <tr><td>To the cashbook — on the bank, not in the books</td>
                 <td class="amt">${naira(m.adjustment_to_books)}</td></tr>
-            <tr><td>Difference brought forward from the prior period</td>
+            <tr><td title="Pre-window activity is included in the opening balance, not treated as a January transaction">Opening balance difference at start of selected period</td>
                 <td class="amt">${naira(m.opening_difference_brought_forward)}</td></tr>
           </table>
           <div class="adj-result">
@@ -358,10 +432,19 @@ function renderDash(r) {
         ${varianceRows ? `
         <div class="month-breakdown">
           <h4>Itemised Breakdown (Why)</h4>
+          ${needsWork.length === 0 ? `<p class="hint">Nothing needs attention this month.</p>` : `
           <table class="grid">
             <tr><th>Grp</th><th>Description</th><th style="text-align:right">Amount</th><th>Root Cause</th><th>Action Required</th><th>Rec.</th></tr>
             ${varianceRows}
-          </table>
+          </table>`}
+          ${settledRows ? `
+          <details class="settled-toggle">
+            <summary>${settledAll.length} settled — no action needed${feeSettled.length ? ` (${feeSettled.length} fees rolled up)` : ""}</summary>
+            <table class="grid">
+              <tr><th>Grp</th><th>Description</th><th style="text-align:right">Amount</th><th>Root Cause</th><th>Action Required</th><th>Rec.</th></tr>
+              ${settledRows}
+            </table>
+          </details>` : ""}
         </div>` : ""}
         <div class="month-stats">
           <span>Matched: <b>${m.matched_count}</b></span>
@@ -400,14 +483,16 @@ function renderDash(r) {
         <div class="stat"><div class="stat-v">${yearSummary.months_needing_review}</div>
           <div class="stat-l">months needing review</div></div>
         <div class="stat"><div class="stat-v">${naira(yearSummary.total_variance)}</div>
-          <div class="stat-l">still unexplained · net, after opposite months cancel${
+          <div class="stat-l">genuine gap to resolve · after offsetting${
             yearSummary.residual_overstates_gap ? ' <span class="warnmark">!</span>' : ""
           }</div></div>
         <div class="stat"><div class="stat-v">${naira(yearSummary.residual_gross
               ?? yearSummary.total_unreconciled_variance)}</div>
-          <div class="stat-l">still unexplained · gross, the real workload${
+          <div class="stat-l">gross unexplained · real workload (${
             yearSummary.residual_items != null
-              ? ` (${yearSummary.residual_items} items)` : ""}</div></div>
+              ? yearSummary.residual_items + " items" : "items"
+          }) · ${yearSummary.residual_offsetting != null
+            ? naira(yearSummary.residual_offsetting) + " offsets internally" : ""}</div></div>
         <div class="stat"><div class="stat-v">${yearSummary.arithmetic_consistent ? "✓ YES" : "✗ NO"}</div>
           <div class="stat-l">arithmetic consistent</div></div>
         <div class="stat"><div class="stat-v">${r.matches ?? 0}</div>
@@ -434,10 +519,20 @@ function renderDash(r) {
 
   const salList = (r.salary_lines || []).map((s) => `<li>${esc(s)}</li>`).join("");
 
+  // The payroll tier's staff-level matches, shown per month: "510 of 534 staff
+  // transfers matched to the schedule" — the difference is the not-paid list.
+  const salDetail = (r.salary_months || []).filter((s) => s.staff_total)
+    .map((s) => `<li><b>${esc(monthName(s.period))}</b> —
+      ${esc(s.matched_staff)} of ${esc(s.staff_total)} staff transfers matched
+      <span class="tag mut">${esc(s.verdict)}</span></li>`).join("");
+
   // If the chosen period left records out, say so up front — the calendar is
   // the user's intent, so anything outside it must be disclosed, never folded
   // in quietly.
   const wn = r.window_notice;
+  const scopeText = yearSummary.period_from && yearSummary.period_to
+    ? `Showing ${monthName(yearSummary.period_from)} to ${monthName(yearSummary.period_to)} only. Earlier activity is represented in the opening balance; later activity is excluded.`
+    : "Showing the selected reconciliation period only.";
   // Each out-of-period group gets a ruling the human can change. Default is
   // "counted" (safe); dropping money requires a reason and is recorded.
   const wnChoices = wn ? (wn.choices || []).map((c) => {
@@ -468,12 +563,12 @@ function renderDash(r) {
   // and can even exceed the gap — say so rather than let the figure mislead.
   const rc = yearSummary.residual_caveat;
   const residualCaveat = rc ? `
-    <div class="notice warn fade">
-      <b>The unreconciled figure needs reading with care</b>
-      <ul><li>${esc(rc)}</li>
+    <details class="notice warn fade">
+      <summary>The unreconciled figure needs reading with care — ${naira(yearSummary.residual_offsetting)} of the unexplained items cancel against each other</summary>
+      <div class="n-body"><ul><li>${esc(rc)}</li>
       <li>${esc(naira(yearSummary.residual_offsetting))} of the unexplained
-      items cancel against each other — pair those first.</li></ul>
-    </div>` : "";
+      items cancel against each other — pair those first.</li></ul></div>
+    </details>` : "";
 
   // Collapsed by default: the HEADLINE is the disclosure; the detail and the
   // rulings are one click away instead of a permanent wall above the report.
@@ -493,6 +588,7 @@ function renderDash(r) {
     <div class="tabpane" data-pane="dashboard">
     <div id="dash-status"></div>
     ${problemNotice}
+    <p class="scope-summary">${esc(scopeText)}</p>
     ${windowNotice}
     ${residualCaveat}
     <div class="hero">
@@ -508,11 +604,11 @@ function renderDash(r) {
 
     ${yearHeader}
 
+    ${coverageHTML(monthly)}
+
     ${investigationHTML(r.investigation)}
 
     ${actionPlanHTML(monthly, r.review)}
-
-    ${coverageHTML(monthly)}
 
     ${monthly.length ? `
     <div class="tcard">
@@ -574,6 +670,8 @@ function renderDash(r) {
       <p class="hint">Did each month's payroll match the bank? "Not found"
          months were not paid from this account — ask where they were paid from.</p>
       <ul class="plain">${salList}</ul>
+      ${salDetail ? `<h4 style="margin-top:12px">Staff transfers matched</h4>
+        <ul class="plain">${salDetail}</ul>` : ""}
     </div>
 
     </div><!-- /payroll -->
@@ -668,6 +766,14 @@ function monthName(period) {
   } catch { return period; }
 }
 
+/* The tenant's name for headers and the conversation banner. Comes from the
+   server (ORG_NAME in the environment) via STATE.client_name — never hardcoded,
+   so the same build serves any client. */
+function orgName() {
+  const cn = (STATE && STATE.client_name) || "";
+  return cn || "Bank Reconciliation";
+}
+
 /* ---------- workflow rail ---------- */
 function renderRail() {
   // The four-step panel it used to paint is gone — the conversation drives the
@@ -700,6 +806,12 @@ async function refresh(showSkeleton = false) {
   const r = await fetch("/api/state");
   if (r.status === 401) { location.href = "/login"; return; }   // session ended
   STATE = await r.json();
+  const sub = $("#brandSub");
+  if (sub) sub.textContent = (STATE.client_name || "Bank Reconciliation");
+  const who = $("#signedInAs");
+  if (who) who.textContent = STATE.signed_in_as ? `Signed in as ${STATE.signed_in_as}` : "";
+  const logout = $("#btnLogout");
+  if (logout) logout.hidden = !STATE.signed_in_as;
   renderRail();
   renderDash(STATE.reconcile);
   loadRuns();
@@ -724,6 +836,11 @@ async function loadRuns() {
 
 /* ---------- actions ---------- */
 function wire() {
+  const logoutBtn = $("#btnLogout");
+  if (logoutBtn) logoutBtn.addEventListener("click", async () => {
+    await fetch("/logout", { method: "POST" });
+    location.href = "/login";
+  });
   const doUpload = async (files) => {
     if (!files || !files.length) return;
     const fd = new FormData();
@@ -981,6 +1098,32 @@ async function renderSettings() {
   const stored = (() => { try { return localStorage.getItem("luxeron_theme"); } catch (e) { return null; } })();
   const row = (k, v, env) => `<div class="set-row"><span class="set-k">${esc(k)}</span>
     <span class="set-v ${env ? "env" : ""}">${esc(v == null ? "\u2014" : v)}</span></div>`;
+
+  /* The model pickers load the provider catalogue asynchronously; while it
+     loads (or if it fails) they fall back to the current effective model so
+     the screen is never blank or stuck. */
+  let models = null, modelsErr = "";
+  try {
+    const m = await (await fetch("/api/models")).json();
+    if (m && m.models && m.models.length) models = m.models;
+    if (m && m.error) modelsErr = m.error;
+  } catch (e) { modelsErr = "Could not reach the model list."; }
+
+  /* Live AI readiness — a 1-token probe, so a dead key shows as dead
+     instead of the healthy-looking catalogue above. */
+  let aiStatus = null;
+  try { aiStatus = await (await fetch("/api/ai-status")).json(); }
+  catch (e) { aiStatus = { available: false, reason: "could not reach the server" }; }
+
+  const modelRow = (label, role, current) => {
+    const opts = models && models.length
+      ? `<option value="">\u2014 keep \u00b7 ${esc(current)}</option>`
+        + models.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("")
+      : `<option value="">\u2014 ${esc(current)}</option>`;
+    return `<div class="set-row" data-role="${esc(role)}"><span class="set-k">${esc(label)}</span>
+      <span class="set-v"><select class="modelpick">${opts}</select></span></div>`;
+  };
+
   el.innerHTML = `
   <div class="settings">
     <h1 style="margin-bottom:18px">Settings</h1>
@@ -1008,14 +1151,23 @@ async function renderSettings() {
 
     <div class="set-sec">
       <h3>Reconciliation engine</h3>
-      <p class="hint">The cost and judgement knobs. Read-only here \u2014 they change
-        the figures on a signed statement, so they live in config, not a form.</p>
-      ${row("Investigator model", cfg.accountant_model, true)}
-      ${row("Fast model", cfg.fast_model, true)}
+      <p class="hint">The AI models that do the work. Choices are saved server-side
+        and used by the next run; they override the OPENAI_* variables in the server .env.</p>
+      ${modelRow("Investigator model", "accountant", cfg.accountant_model)}
+      ${modelRow("Fast model (narration, parsing)", "fast", cfg.fast_model)}
+      ${modelRow("Plan model", "plan", cfg.fast_model)}
+      ${row("Provider", cfg.provider || "\u2014", true)}
       ${row("Reasoning effort", cfg.reasoning_effort, true)}
-      ${row("Materiality rate", (cfg.materiality_pct == null ? "\u2014" : cfg.materiality_pct) + "% of activity", true)}
-      ${row("Materiality floor", (cfg.materiality_floor_pct == null ? "\u2014" : cfg.materiality_floor_pct) + "% of run average", true)}
-      <div class="set-env-note">Set via OPENAI_ACCOUNTANT_MODEL / OPENAI_REASONING_EFFORT / MATERIALITY_PCT.</div>
+      <div class="set-row"><span class="set-k">AI status</span>
+        <span class="set-v ${aiStatus && aiStatus.available ? "" : "env"}">
+          ${aiStatus && aiStatus.available
+            ? "working (" + esc((aiStatus.reason || "").slice(0, 60)) + ")"
+            : "UNAVAILABLE \u2014 " + esc((aiStatus && (aiStatus.reason || "no key set")) || "unknown")}</span></div>
+      <div class="set-env-note">${modelsErr ? esc(modelsErr) : "Model list from " + esc(cfg.provider || "the provider") + "."}</div>
+      <div class="set-actions">
+        <span class="set-saved" id="modelSaved" hidden>\u2713 Saved</span>
+        <button class="btn" id="modelSave" type="button">Save models</button>
+      </div>
     </div>
 
     <div class="set-sec">
@@ -1026,6 +1178,21 @@ async function renderSettings() {
         Set OYORECON_PASSWORD before exposing this beyond localhost.</div>` : ""}
     </div>
   </div>`;
+
+  const saveBtn = el.querySelector("#modelSave");
+  if (saveBtn) saveBtn.addEventListener("click", async () => {
+    const picks = [...el.querySelectorAll("select.modelpick")].map((s) => ({
+      role: s.closest("[data-role]").dataset.role, model: s.value,
+    }));
+    const saved = el.querySelector("#modelSaved");
+    try {
+      for (const p of picks) await fetch("/api/models", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(p),
+      });
+      if (saved) { saved.hidden = false; setTimeout(() => { saved.hidden = true; }, 2500); }
+    } catch (err) { /* the inline note already shows the failure */ }
+  });
 
   const seg = el.querySelector("#themeSeg");
   if (seg) seg.addEventListener("click", (e) => {
@@ -1174,7 +1341,7 @@ function statementHTML(period, withNav) {
 
     <header class="statement-head">
       <h1>Bank Reconciliation Statement</h1>
-      <p class="org">Oyo State Board of Internal Revenue — Running Cost Account</p>
+      <p class="org">${esc(orgName())}</p>
       <p class="meta">Period: ${esc(monthName(period))} &nbsp;·&nbsp; Status: ${esc(LUXSTATUS.label(m.status))}</p>
     </header>
 
@@ -1298,29 +1465,43 @@ function rateHTML(m) {
     (${naira(m.activity ?? 0)} of activity this month)</p>`;
 }
 
-/* Section H, split into the two tiers a reader actually needs: routine items to
-   post/monitor, and genuine findings to investigate — plus any big item the AI
-   proposed that still needs a human's sign-off. */
+/* Section H, split into the tiers a reader actually needs. The findings and
+   pending-confirmation tiers stay open — they are the work. The routine tier
+   (bank charges, timing, reversals, direct credits, pass-throughs, opening
+   differences) is settled accounting: it collapses behind a <details> header
+   by default so the worklist persists on the page, with the count and total
+   kept in the header so nothing is hidden from the summary. */
 function tiersHTML(items, gap) {
   const routine = items.filter(isRoutine);
   const pending = items.filter(isPending);
   const findings = items.filter(isFinding);
 
-  const tier = (cls, heading, sub, list) => {
+  const tier = (cls, heading, sub, list, collapsible = false) => {
     if (!list.length) return "";
     const groups = {};
     for (const it of list) (groups[it.category] ||= []).push(it);
     const order = Object.keys(groups).sort(
       (a, b) => Math.abs(sumOf(groups[b])) - Math.abs(sumOf(groups[a])));
-    return `
-    <section class="stmt-sec tier ${cls}">
+    const head = `
       <div class="tier-head">
         <h2>${esc(heading)}</h2>
+        <span class="tier-count">${list.length} item${list.length === 1 ? "" : "s"}</span>
         <span class="tier-total amt">${naira(sumOf(list))}</span>
       </div>
-      <p class="tier-sub">${esc(sub)}</p>
-      ${order.map((c) => groupHTML(c, groups[c])).join("")}
-    </section>`;
+      <p class="tier-sub">${esc(sub)}</p>`;
+    // Collapsed by default, but the beforeprint hook opens every <details> so a
+    // signed sheet still carries every line of evidence.
+    return collapsible
+      ? `<section class="stmt-sec tier ${cls}">
+          <details class="tier-collapse">
+            <summary>${head}</summary>
+            ${order.map((c) => groupHTML(c, groups[c])).join("")}
+          </details>
+        </section>`
+      : `<section class="stmt-sec tier ${cls}">
+          ${head}
+          ${order.map((c) => groupHTML(c, groups[c])).join("")}
+        </section>`;
   };
 
   // An empty list only means the books tie when the gap is genuinely nil. If
@@ -1343,7 +1524,7 @@ function tiersHTML(items, gap) {
            pending) : ""}
     ${tier("routine", "Routine reconciling items — post or monitor",
            "Legitimate timing and recording differences. Post them to the cashbook or watch for them to clear; not a cause for alarm.",
-           routine)}
+           routine, true)}
   </div>`;
 }
 
@@ -1470,10 +1651,34 @@ function reconcileStatusBanner() {
 function investigationHTML(inv) {
   if (!inv) return "";
   const findings = inv.findings || [];
-  const shaky = findings.filter((f) => f.grounded === false);
 
   const sevRank = { high: 0, critical: 0, medium: 1, low: 2 };
-  const sorted = findings.slice().sort(
+
+  // Dedupe by normalized title — the same claim investigated twice with
+  // disagreeing grounded status is ONE finding. Keep the grounded copy; fold
+  // any unverified duplicates' figures into it as a caution note.
+  const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const byTitle = new Map();
+  for (const f of findings) {
+    const k = norm(f.title);
+    const prev = byTitle.get(k);
+    if (!prev) { byTitle.set(k, { ...f }); continue; }
+    if (f.grounded === false && prev.grounded !== false) {
+      // keep the grounded one, note the unverified variant existed
+      prev._hadUnverified = true;
+    } else if (prev.grounded === false && f.grounded !== false) {
+      // this copy is grounded — it replaces the unverified one
+      f._hadUnverified = true;
+      byTitle.set(k, { ...f });
+    } else if (prev.grounded === false && f.grounded === false) {
+      prev.ungrounded_figures = [...new Set([
+        ...(prev.ungrounded_figures || []), ...(f.ungrounded_figures || [])])];
+    }
+  }
+  const deduped = [...byTitle.values()];
+  const shaky = deduped.filter((f) => f.grounded === false);
+
+  const sorted = deduped.slice().sort(
     (a, b) => (sevRank[(a.severity || "").toLowerCase()] ?? 3)
             - (sevRank[(b.severity || "").toLowerCase()] ?? 3));
 
@@ -1481,10 +1686,14 @@ function investigationHTML(inv) {
     const sev = (f.severity || "").toLowerCase();
     const cls = sev === "high" || sev === "critical" ? "bad"
               : sev === "medium" ? "warn" : "mut";
+    const ungrounded = (f.ungrounded_figures || []).join(", ");
     return `<tr class="${cls}">
       <td><span class="tag ${cls}">${esc(f.severity || "—")}</span></td>
-      <td class="desc"><b>${esc(f.title || "")}</b>
-        <div class="f-detail">${esc(f.detail || "")}</div></td>
+      <td class="desc"><b>${esc(f.title || "")}</b>${f._hadUnverified ? ` <span class="tag mut">duplicate removed</span>` : ""}
+        <div class="f-detail">${esc(f.detail || "")}</div>
+        ${f.grounded === false ? `
+        <div class="f-ungrounded">UNVERIFIED figures: <b>${esc(ungrounded || "see detail")}</b>
+          — not produced by any tool this run; re-check before relying.</div>` : ""}</td>
       <td>${f.grounded === false
             ? `<span class="tag bad" title="Figures in this finding were not produced by any tool this run">UNVERIFIED</span>`
             : `<span class="tag ok">${CHECK} proven</span>`}</td>
@@ -1510,7 +1719,12 @@ function investigationHTML(inv) {
         ? `<b>${inv.attached}</b> item${inv.attached === 1 ? "" : "s"} received an explanation.`
         : ""}</p>
 
-    ${inv.complete === false ? `
+    ${inv.unavailable ? `
+      <div class="notice bad fade"><b>No investigation.</b>
+      ${esc(inv.incomplete_reason || "The AI investigator could not run.")}
+      The statement below is the deterministic engine's result — items carry
+      shape-based causes only and remain UNEXPLAINED. Re-run once an AI key
+      is configured.</div>` : inv.complete === false ? `
       <div class="notice bad fade"><b>Investigation stopped early.</b>
       ${esc(inv.incomplete_reason || "It ended before every item was ruled.")}
       The statement below is <b>partial</b> — re-run the reconciliation to
@@ -1524,9 +1738,16 @@ function investigationHTML(inv) {
     ${shaky.length ? `<p class="notice bad"><b>${shaky.length} finding${
       shaky.length === 1 ? " quotes a figure" : "s quote figures"} no tool
       produced.</b> Treat as unverified — re-check before relying on
-      ${shaky.length === 1 ? "it" : "them"}.</p>` : ""}
+      ${shaky.length === 1 ? "it" : "them"}.${(() => {
+        const nums = shaky.flatMap((f) => f.ungrounded_figures || []);
+        return nums.length ? ` Figures: <b>${esc(nums.join(", "))}</b>` : "";
+      })()}</p>` : ""}
 
-    ${inv.summary ? `<div class="inv-summary">${esc(inv.summary)}</div>` : ""}
+    ${inv.summary ? `
+      <details class="inv-summary">
+        <summary>Investigation summary — expand to read</summary>
+        <div class="inv-summary-full">${esc(inv.summary)}</div>
+      </details>` : ""}
 
     ${findings.length ? `
       <table class="items findings">
@@ -1552,9 +1773,55 @@ function actionPlanHTML(monthly, review) {
     for (const it of (m.reconciling_items || []))
       if (it.status) all.push({ ...it, period: m.period });
   if (!all.length) return "";
-  all.sort((x, y) => Math.abs(Number(y.amount)) - Math.abs(Number(x.amount)));
-  const open = all.filter((a2) => a2.status === "UNEXPLAINED").length;
-  const undecided = all.filter((a2) => !a2.review).length;
+
+  // Roll up the micro-fee dust: commission/VAT/levy rows of ₦100 or less are
+  // the bulk of the row count but a rounding of the value. Collapse them into
+  // one summary line with a drill-down, so the review queue reads as items,
+  // not as a thousand ₦50 rows.
+  const FEE_CAP = 100;
+  const big = [], fees = [];
+  for (const it of all) {
+    if (Math.abs(Number(it.amount)) <= FEE_CAP
+        && /comm|vat|levy|charge|fee|nipfee|nipvat|stamp/i.test(it.description || "")) {
+      fees.push(it);
+    } else big.push(it);
+  }
+  const feeTotal = fees.reduce((s, f) => s + Number(f.amount), 0);
+  const feeRow = fees.length ? [{
+    period: fees[0].period, amount: String(feeTotal),
+    description: `${fees.length} commission/VAT/levy rows (≤₦${FEE_CAP})`,
+    root_cause: "Bank charges, commission, VAT and transfer levies — routine fees.",
+    action: "Settled — no action", status: "EXPLAINED", _feeDrill: fees,
+  }] : [];
+  const all2 = [...big, ...feeRow];
+  const reversalRows = [], reversalGroups = new Map();
+  for (const it of all2) {
+    const d = (it.description || "").toUpperCase();
+    const g = (it.group || "").toLowerCase();
+    // Only small repeated reversals collapse; material ones stay individual.
+    if (!it._feeDrill && (g === "reversal" || g === "unrecorded_credit")
+        && Math.abs(Number(it.amount)) <= 500000
+        && /REV|REVERSAL|FAILED|REFUND|RETURN/.test(d)) {
+      const key = `${it.period}|reversal`;
+      if (!reversalGroups.has(key)) reversalGroups.set(key, []);
+      reversalGroups.get(key).push(it);
+    } else reversalRows.push(it);
+  }
+  for (const [key, members] of reversalGroups) {
+    reversalRows.push({
+      period: members[0].period,
+      amount: String(members.reduce((s, x) => s + Number(x.amount), 0)),
+      description: `${members.length} reversal/credit items`,
+      root_cause: "Repeated returned or reversal credits.",
+      action: "Review details",
+      status: "EXPLAINED",
+      _groupDrill: members,
+    });
+  }
+  const all3 = reversalRows;
+  all3.sort((x, y) => Math.abs(Number(y.amount)) - Math.abs(Number(x.amount)));
+  const open = all3.filter((a2) => !a2._feeDrill && !a2._groupDrill && a2.status === "UNEXPLAINED").length;
+  const undecided = all3.filter((a2) => !a2._feeDrill && !a2._groupDrill && !a2.review).length;
   const rv = review || {};
 
   const decideCell = (it) => {
@@ -1580,34 +1847,68 @@ function actionPlanHTML(monthly, review) {
   };
 
   return `
-  <div class="tcard" id="reviewCard">
-    <h3>Review the rulings</h3>
-    <p class="hint">The investigator proposes; <b>you</b> dispose — nothing is
-      settled until a person rules on it. <b>${undecided}</b> awaiting your
-      verdict${rv.decided ? ` · ${rv.accepted} accepted · ${rv.rejected} rejected` : ""}${
-      open ? ` · ${open} the investigator itself could not settle` : ""}.</p>
+  <details class="tcard rulings-card" id="reviewCard">
+    <summary>
+      <h3>Review the rulings — ${undecided} awaiting your verdict</h3>
+      <p class="hint">The investigator proposes; <b>you</b> dispose — nothing is
+        settled until a person rules on it.${rv.decided ? ` · ${rv.accepted} accepted · ${rv.rejected} rejected` : ""}${
+        open ? ` · ${open} the investigator itself could not settle` : ""}</p>
+    </summary>
     <table class="items plan">
       <thead><tr><th>Month</th><th class="amt">Amount</th><th>Item</th>
         <th>What it is</th><th>Action</th><th>State</th><th>Your verdict</th></tr></thead>
-      <tbody>${all.slice(0, 80).map((it) => `
-        <tr class="${it.status === "UNEXPLAINED" ? "warn" : ""}">
+      <tbody>${all3.slice(0, 80).map((it) => {
+        if (it._groupDrill) {
+          return `<tr class="${it.status === "UNEXPLAINED" ? "warn" : ""}">
+            <td>${esc(monthName(it.period))}</td>
+            <td class="amt">${naira(it.amount)}</td>
+            <td class="desc">
+              <details class="why-more group-drill"><summary>${esc(it.description)} — expand each item</summary>
+                <div class="fee-drill">${it._groupDrill.map((x) =>
+                  `<div class="gd-item">
+                    <span class="item-ref">${esc(x.item_id || "")}</span>
+                    ${naira(x.amount)} · ${esc(x.description || "")}
+                    <span class="gd-actions">${decideCell(x)}</span>
+                  </div>`).join("")}
+                </div>
+              </details>
+            </td>
+            <td class="why">${esc(it.root_cause || "")}</td>
+            <td class="do">${esc(it.action || "")}</td>
+            <td><span class="tag mut">grouped</span></td>
+            <td><span class="tag mut">expand</span></td>
+          </tr>`;
+        }
+        return `<tr class="${it.status === "UNEXPLAINED" ? "warn" : ""}">
           <td>${esc(monthName(it.period))}</td>
           <td class="amt">${naira(it.amount)}</td>
           <td class="desc">
-            <button class="linkbtn" data-item-amount="${esc(it.amount)}"
+            ${it._feeDrill ? `<details class="why-more"><summary>${esc(it.description)}</summary>
+              <div class="fee-drill">${it._feeDrill.map((f) =>
+                `<div>${esc(f.period)} · ${naira(f.amount)} · ${esc(f.description || "")}</div>`).join("")}
+              </div></details>`
+            : `<button class="linkbtn" data-item-amount="${esc(it.amount)}"
               data-item-period="${esc(it.period)}"
-              title="Open this line and ask the accountant to explain it">${
-              esc(it.description || "(no narration)")}</button></td>
-          <td class="why">${esc(it.root_cause || "")}${
-            it.evidence ? `<div class="ev">${esc(it.evidence)}</div>` : ""}</td>
+              title="${esc(it.item_id || "")} — open this line and ask the accountant to explain it">${
+              esc(it.description || "(no narration)")}</button>`}
+            ${it.item_id ? `<span class="item-ref">${esc(it.item_id)}</span>` : ""}</td>
+          <td class="why">${(() => {
+            const why = (it.root_cause || "").trim();
+            if (!why) return "";
+            const short = why.length > 180 ? why.slice(0, 180).trimEnd() + "…" : why;
+            return `<span class="why-short">${esc(short)}</span>${
+              why.length > 180 ? ` <details class="why-more"><summary>more</summary>${esc(why)}</details>` : ""
+            }${it.evidence ? `<div class="ev">${esc(it.evidence)}</div>` : ""}`;
+          })()}</td>
           <td class="do">${esc(it.action || "")} ${recTag(it.recommendation)}</td>
           <td><span class="tag ${it.status === "UNEXPLAINED" ? "warn" : "ok"}">${
             esc(it.status === "UNEXPLAINED" ? "unexplained" : "explained")}</span></td>
-          <td>${decideCell(it)}</td>
-        </tr>`).join("")}</tbody>
+          <td>${it._feeDrill ? `<span class="tag mut">rolled up</span>` : decideCell(it)}</td>
+        </tr>`;
+      }).join("")}</tbody>
     </table>
-    ${all.length > 80 ? `<p class="hint">…and ${all.length - 80} more (biggest first).</p>` : ""}
-  </div>`;
+    ${all3.length > 80 ? `<p class="hint">…and ${all3.length - 80} more (biggest first).</p>` : ""}
+  </details>`;
 }
 
 /* Click a line's narration anywhere -> open its investigation view. */
@@ -1670,7 +1971,7 @@ function coverageHTML(monthly) {
       <tbody>
         ${row("Bank transactions read", bank, "lines on the statement")}
         ${row("Cashbook entries read", cb, "rows in the office's own record")}
-        ${row("Matched to each other", matched, `${pct(matched, bank)} of bank lines`, "ok")}
+        ${row("Accounted for", matched, `${pct(matched, bank)} of bank lines — paired, schedule-documented, payroll-matched or rule-classified`, "ok")}
         ${row("Bank lines outstanding", bankOut, "no cashbook counterpart found", bankOut ? "warn" : "")}
         ${row("Cashbook rows outstanding", cbOut, "no bank counterpart found", cbOut ? "warn" : "")}
         ${row("Still unexplained", unex, "identified, but no reason yet — the worklist",
@@ -1757,11 +2058,14 @@ function proofHTML(order, groups, openingGap, residual, closingGap, proven, unex
 }
 
 /* A collapsed <details> is hidden by the browser's own UA rules, which CSS in
-   @media print cannot reliably override. So open every group before printing
-   and restore afterwards — a signed sheet must never omit evidence. */
+   @media print cannot reliably override. So open every group AND the collapsed
+   routine tier before printing and restore afterwards — a signed sheet must
+   never omit evidence. */
 let _reopen = [];
 window.addEventListener("beforeprint", () => {
-  _reopen = [...document.querySelectorAll("#statement details.group:not([open])")];
+  _reopen = [...document.querySelectorAll(
+    "#statement details.group:not([open]), #statement details.tier-collapse:not([open]), "
+    + "#statement details.settled-toggle:not([open])")];
   _reopen.forEach((d) => (d.open = true));
 });
 window.addEventListener("afterprint", () => {

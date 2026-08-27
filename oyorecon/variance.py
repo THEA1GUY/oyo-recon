@@ -213,6 +213,7 @@ class Item:
     confidence: str = ""           # high | medium | low | ""  (blank = unexplained)
     date: Optional[object] = None  # the line's date, for the timing window
     period: str = ""               # the month this item was raised in
+    row_index: Optional[int] = None  # the source bank/cashbook row, for coverage
     # Stable identity, assigned once the year is final (see explain_year).
     # Rulings attach to THIS, never to the amount: several unrelated items share
     # an amount (eight different lines at 50.00), so an amount-keyed ruling had
@@ -330,6 +331,147 @@ def _cancel_reversals(items: list) -> list:
     return others + survivors + made
 
 
+# ---------------------------------------------------------------------------
+# Payroll tier: the staff schedules actually drive matches.
+# ---------------------------------------------------------------------------
+
+def _payroll_tier(bank_lines, cb_rows, adhoc_tables, period, cb_used):
+    """Match the month's payroll (bank) to the supporting schedule.
+
+    A payroll run is ONE lump in the cashbook and either ONE bulk transfer on
+    the bank (Jan–Mar pattern: FT INSTRUCTION / NIPAMNT for the whole run) or
+    HUNDREDS of staff transfers (April+ pattern). This tier handles BOTH, and
+    in that order:
+
+      1. BULK FIRST. If a single bank debit matches the schedule total (within
+         tolerance), pair it with the cashbook salary lump and consume both.
+         The difference (tax withheld, fees, rounding) stays as one small item
+         — this is what prevents a ₦13M "unpaid remainder" phantom: the bulk
+         transfer and the lump cancel to ~₦0.02, and the AI is never shown a
+         fake unexplained item to rationalise away.
+
+      2. STAFF STRAGGLERS. Only the bank lines a bulk did NOT cover go through
+         the exact-amount + fuzzy-name matcher (failed / re-paid transfers,
+         the April+ per-staff pattern). Each matched staffer is explained; any
+         lump remainder beyond the matched total stays as a real, UNEXPLAINED
+         cashbook item — the named "not paid" worklist, never swallowed.
+
+    Returns (items, consumed_bank_indexes). Consumes bank lines and cashbook
+    rows via `cb_used`; the caller must not re-add them.
+    """
+    from .batch import (find_bulk_payment, reconcile_batch, salary_cashbook_row)
+    from .dates import adhoc_period
+
+    month_bank = [l for l in bank_lines
+                  if l.date and period_key(l.date) == period]
+    items: list = []
+    consumed_bank: set = set()
+
+    tables = [t for t in (adhoc_tables or []) if adhoc_period(t.file) == period]
+    for t in tables:
+        support_total = quantize(sum((abs(e.amount) for e in t.entries), _ZERO))
+        if not support_total:
+            continue
+
+        # --- 1. bulk first: one bank debit covers the whole schedule ---------
+        # find_bulk_payment returns close candidates, nearest first; the first
+        # is the best single transfer for this schedule total.
+        bulk = find_bulk_payment(support_total, month_bank)
+        bulk_ln = None
+        if bulk:
+            cand = next((ln for ln in month_bank
+                         if ln.row_index not in consumed_bank
+                         and abs(ln.amount) == abs(Decimal(bulk[0]["amount"]))),
+                        None)
+            if cand is not None:
+                bulk_ln = cand
+                consumed_bank.add(cand.row_index)
+                # pair the cashbook salary lump: bulk + lump net to their diff.
+                # The lump is booked negative (payment out); its effect on the
+                # gap is -total = +lump, which cancels the bulk's -amount down
+                # to the difference. Emit the NET as one item so the bulk does
+                # not stand at full value with only the diff on the other side
+                # (which would need a plug to balance).
+                cb_row = salary_cashbook_row(cb_rows, period)
+                if cb_row is not None and cb_row.row_index not in cb_used:
+                    cb_used.add(cb_row.row_index)
+                    # bank contributes -bulk, cashbook contributes +lump
+                    # (=-total); the net effect on the gap is lump - bulk.
+                    net = quantize(abs(cb_row.total) - abs(cand.amount))
+                    if net != _ZERO:
+                        items.append(Item(
+                            contribution=quantize(+net), side="NET",
+                            label=f"{(cb_row.description or '')[:40]} — bulk vs cashbook",
+                            reason="payroll — the salary lump the bulk transfer "
+                                   "pays",
+                            evidence=(f"bulk {abs(cand.amount):,.2f} vs lump "
+                                      f"{abs(cb_row.total):,.2f} "
+                                      f"({Path_name(t.file)})"),
+                            confidence="high", date=cb_row.date, period=period,
+                            row_index=cand.row_index))
+                else:
+                    # no lump to pair against — the bulk stands explained alone
+                    items.append(Item(
+                        contribution=cand.amount, side="BANK",
+                        label=(cand.narration or "")[:60],
+                        reason="payroll — bulk transfer matched to the supporting "
+                               "schedule",
+                        evidence=(f"bulk transfer {abs(cand.amount):,.2f} matches "
+                                  f"{Path_name(t.file)} total {support_total:,.2f}"),
+                        confidence="high", date=cand.date, period=period,
+                        row_index=cand.row_index))
+
+        # --- 2. staff stragglers the bulk did not cover ----------------------
+        res = reconcile_batch(f"{t.shape}/{t.sheet}", t.entries, month_bank)
+        for _entry, ln, score in res.matched:
+            if ln.row_index in consumed_bank:
+                continue
+            consumed_bank.add(ln.row_index)
+            items.append(Item(
+                contribution=ln.amount, side="BANK",
+                label=(ln.narration or "")[:60],
+                reason="payroll — staff transfer matched to the supporting "
+                       "schedule",
+                evidence=(f"named payee in {Path_name(t.file)} "
+                          f"(exact amount + name, {score:.0f}%)"),
+                confidence="high", date=ln.date, period=period,
+                row_index=ln.row_index))
+        # consume the cashbook salary lump this schedule accounts for, up to the
+        # matched total. The lump is booked gross; the transfers are net, so the
+        # difference (tax/fees) stays as a residual item, never swallowed.
+        if bulk_ln is None:
+            cb_row = salary_cashbook_row(cb_rows, period)
+            if cb_row is not None and cb_row.row_index not in cb_used:
+                cb_used.add(cb_row.row_index)
+                matched_total = quantize(sum((abs(e.amount)
+                                              for e, _, _ in res.matched), _ZERO))
+                lump = abs(cb_row.total)
+                cover = quantize(min(matched_total, lump))
+                # The cashbook lump is booked negative (a payment out); its effect on
+                # the gap is -total = +cover, exactly like the cashbook loop below.
+                # A wrong sign here double-counts the payroll and breaks the invariant.
+                items.append(Item(
+                    contribution=quantize(+cover), side="CASHBOOK",
+                    label=(cb_row.description or "")[:60],
+                    reason="payroll — the salary lump the staff schedule pays",
+                    evidence=(f"cashbook salary row matched to {Path_name(t.file)} "
+                              f"(matched staff {matched_total:,.2f})"),
+                    confidence="high", date=cb_row.date, period=period))
+                # A lump BIGGER than the matched transfers is unpaid payroll — the
+                # staffers the schedule lists who never got their transfer. Surface
+                # that remainder as a real, UNEXPLAINED cashbook item (the "not
+                # paid" worklist), not a system plug.
+                if lump > matched_total:
+                    items.append(Item(
+                        contribution=quantize(+(lump - matched_total)),
+                        side="CASHBOOK",
+                        label=(cb_row.description or "")[:60],
+                        reason="", evidence="", confidence="",
+                        date=cb_row.date, period=period))
+
+    return items, consumed_bank
+
+
 def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
                    index: Optional[EvidenceIndex] = None,
                    rules=None) -> VarianceResult:
@@ -353,12 +495,20 @@ def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
     cb = [r for r in cb_rows if r.date and period_key(r.date) == period]
 
     cb_used: set = set()
+    # --- payroll tier FIRST: staff transfers matched to their schedule ---------
+    # Consumes bank lines (the staff transfers) and the cashbook salary lump via
+    # cb_used, so the loop below must skip both.
+    payroll_items, consumed_bank = _payroll_tier(
+        bank_lines, cb_rows, adhoc_tables, period, cb_used)
+    res.items.extend(payroll_items)
 
     # --- cancel bank lines against their cashbook counterpart -------------
     # A counterpart of equal-and-opposite grain leaves only the DIFFERENCE in
     # the gap. Evidence (a schedule, an equal cashbook amount) tells us two lines
     # are the same event; the difference is the reconciling item.
     for ln in sorted(bank, key=lambda x: -abs(x.amount)):
+        if ln.row_index in consumed_bank:
+            continue
         ev = idx.find_evidence(ln.amount, period, ln.narration or "")
         twin = next((e for e in ev if e.kind == "opposite_line"
                      and e.confidence == "high"), None)
@@ -422,14 +572,15 @@ def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
                     label=(ln.narration or "")[:60],
                     reason=reason,
                     evidence=f"{sched.detail} ({Path_name(sched.source)})",
-                    confidence=sched.confidence, date=ln.date, period=period))
+                    confidence=sched.confidence, date=ln.date, period=period,
+                    row_index=ln.row_index))
         else:
             reason, conf = _classify_leftover(ln.narration or "", ln.amount, rules)
             res.items.append(Item(
                 contribution=ln.amount, side="BANK",
                 label=(ln.narration or "")[:60], reason=reason,
                 evidence="rule table" if reason else "", confidence=conf,
-                date=ln.date, period=period))
+                date=ln.date, period=period, row_index=ln.row_index))
 
     # --- cashbook rows with no bank counterpart -------------------------
     # NOT labelled 'outstanding' here. Whether a books-only row is a genuine
@@ -444,7 +595,7 @@ def explain_period(bank_lines, cb_rows, adhoc_tables, period: str,
             contribution=quantize(-r.total), side="CASHBOOK",
             label=(r.description or "")[:60],
             reason="", evidence="", confidence="",
-            date=r.date, period=period))
+            date=r.date, period=period, row_index=r.row_index))
 
     # --- fix 1: reversals (same-month, same-side, out-and-back) -----------
     res.items = _cancel_reversals(res.items)
@@ -548,7 +699,8 @@ def residual_groups(year: "YearVariance", min_size: int = 3,
 
 def offsetting_candidates(year: "YearVariance", limit: int = 60,
                           rel_tol: str = "0.02", floor: str = "1000",
-                          max_days: int = 120) -> list[dict]:
+                          max_days: int = 120,
+                          semantic: bool = True) -> list[dict]:
     """Unexplained items that are ARITHMETICALLY capable of being two halves of
     one movement. A search index for the investigator — not a conclusion.
 
@@ -566,7 +718,17 @@ def offsetting_candidates(year: "YearVariance", limit: int = 60,
         difference was "a fee, tax withheld, or a part payment" — inventing
         meaning from string overlap, which is precisely what this module must
         never do. It reports only what it measured.
+
+    `semantic=True` (default) uses the gated embedding pairer: amounts within
+    tolerance AND narration similarity >= threshold. That removes the
+    arithmetic-only false leads (two unrelated same-amount lines) while keeping
+    the genuinely related in->out pairs. Pure arithmetic is still available
+    with semantic=False.
     """
+    if semantic:
+        from .semantic import pair_candidates
+        return pair_candidates(year, limit=limit, rel_tol=rel_tol,
+                               floor=floor, max_days=max_days)
     rel, flr = Decimal(rel_tol), Decimal(floor)
     un = [i for m in year.months for i in m.unexplained if i.contribution != _ZERO]
     pos = sorted([i for i in un if i.contribution > 0], key=lambda i: -i.contribution)

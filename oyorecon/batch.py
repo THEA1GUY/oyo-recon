@@ -28,6 +28,39 @@ from .config import settings
 from .models import AdhocEntry, BankLine
 from .money import quantize
 
+# Words that mark a cashbook row as the salary / adhoc-staff lump. A row whose
+# description carries one of these is the books' summary of the payroll run the
+# supporting schedule documents — the item the staff transfers pay into.
+_SALARY_TOKENS = ("adhoc", "salary", "staff", "wages", "wage", "allowance",
+                  "payroll")
+
+
+def salary_cashbook_row(cb_rows, period: str):
+    """Find the cashbook row that records this month's payroll lump.
+
+    Returns the row (or None). The lump is a single cashbook row whose
+    description names the staff (e.g. "Adhoc staff January 2025 Allowance") and
+    whose amount is negative (a payment out). Fee/charge rows are excluded by
+    requiring a salary token. A month with no such row means the payroll was
+    not booked — the caller then reports the staff transfers as bank-only,
+    never fabricating a cashbook twin.
+    """
+    from .dates import period_key
+    from decimal import Decimal
+    cands = []
+    for r in cb_rows:
+        try:
+            total = Decimal(str(r.total))
+        except Exception:  # noqa: BLE001 — a malformed total is not a salary lump
+            continue
+        if (r.date and period_key(r.date) == period and total < 0
+                and any(t in (r.description or "").lower() for t in _SALARY_TOKENS)):
+            cands.append(r)
+    if not cands:
+        return None
+    # the biggest salary-token row is the lump; a partial row is a second pay run
+    return max(cands, key=lambda r: abs(Decimal(str(r.total))))
+
 
 @dataclass
 class BatchResult:
@@ -60,7 +93,9 @@ def reconcile_batch(
     # candidate bank lines: real outgoing payments only
     by_amount: dict[Decimal, list[BankLine]] = defaultdict(list)
     for ln in bank_lines:
-        if ln.amount < 0 and not ln.is_fee and not ln.is_reversal:
+        is_fee = getattr(ln, "is_fee", False)
+        is_rev = getattr(ln, "is_reversal", False)
+        if ln.amount < 0 and not is_fee and not is_rev:
             by_amount[abs(ln.amount)].append(ln)
 
     used: set[int] = set()
@@ -73,6 +108,26 @@ def reconcile_batch(
             score = fuzz.token_set_ratio(e.name.upper(), ln.narration.upper())
             if score > best_score:
                 best, best_score = ln, score
+        # SEMANTIC FALLBACK: fuzzy failed (or tied low) but the name may be
+        # reordered/abbreviated ("AWAKAN ADEBOWALE" vs "ADEBOWALE OLUFEMI
+        # AWAKAN") — exactly what embeddings catch and string-fuzzy misses.
+        # Only used when fuzzy did NOT already reach the bar, so it adds
+        # recall without disturbing existing exact/fuzzy matches. A high
+        # embedding score on a same-amount line is a strong lead; keep the
+        # evidence as the similarity score.
+        if (best is None or best_score < name_threshold) and pool:
+            from .semantic import embed_text
+            qv = embed_text(e.name)
+            sem_best, sem_score = None, 0.0
+            for ln in pool:
+                lv = embed_text(ln.narration or "")
+                s = sum(x * y for x, y in zip(qv, lv))
+                if s > sem_score:
+                    sem_best, sem_score = ln, s
+            if sem_best is not None and sem_score >= 0.55:
+                used.add(sem_best.row_index)
+                matched.append((e, sem_best, round(sem_score, 3)))
+                continue
         if best is not None and best_score >= name_threshold:
             used.add(best.row_index)
             matched.append((e, best, round(best_score, 1)))
@@ -94,7 +149,9 @@ def find_bulk_payment(support_total: Decimal, bank_lines: list[BankLine],
     tol = target * tolerance_pct
     hits = []
     for ln in bank_lines:
-        if ln.amount < 0 and not ln.is_fee and not ln.is_reversal:
+        is_fee = getattr(ln, "is_fee", False)
+        is_rev = getattr(ln, "is_reversal", False)
+        if ln.amount < 0 and not is_fee and not is_rev:
             diff = abs(abs(ln.amount) - target)
             if diff <= tol:
                 hits.append({"date": str(ln.date), "amount": str(ln.amount),

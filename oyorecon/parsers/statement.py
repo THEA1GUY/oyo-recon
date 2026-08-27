@@ -25,7 +25,9 @@ from ..models import BankLine, TieOutResult
 from ..money import parse_money, quantize
 
 _HEADER_FIRST_CELL = "Tran date"
-_FEE_PATTERNS = ("COMM", "VAT", "MONEY TRANSFER LEVY", "SMS ALERT", "REV COMM", "REV VAT")
+_FEE_PATTERNS = ("COMM", "VAT", "MONEY TRANSFER LEVY", "SMS ALERT", "REV COMM",
+                 "REV VAT", "BANK CHARGE", "MAINTENANCE CHARGE", "STAMP DUTY",
+                 "COT", "SERVICE CHARGE")
 _OPENING_RE = re.compile(r"Opening Balance:\s*NGN\s*([\d,]+\.\d{2})", re.IGNORECASE)
 _CLOSING_RE = re.compile(r"Closing Balance:\s*NGN\s*([\d,]+\.\d{2})", re.IGNORECASE)
 

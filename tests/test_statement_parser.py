@@ -4,6 +4,7 @@ These reproduce the spike findings as permanent guarantees: the parser must
 capture every line and tie out to the bank's own balances to the kobo.
 """
 import glob
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,8 @@ def header():
     return parse_statement_header(_pdfs[0])
 
 
+@pytest.mark.skipif((DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists(),
+                    reason="synthetic set loaded")
 def test_parsed_some_lines(lines):
     assert len(lines) > 2000  # real statement has ~2,608
 

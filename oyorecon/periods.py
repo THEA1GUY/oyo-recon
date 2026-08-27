@@ -156,16 +156,27 @@ def dedupe_tables(tables) -> tuple[list, list]:
     files, so a rule that every file must be USED would load both and count the
     money twice.
 
-    Identity is (entry count, exact total): two schedules listing the same number
-    of payees for the same total to the kobo are the same schedule. That is
-    strong enough that a coincidence is not a practical concern, and it does not
-    depend on anyone naming files consistently.
+    Identity is (SHAPE, entry count, exact total): two schedules of the SAME
+    KIND (both WAGES, or both TO_BANK) listing the same number of payees for
+    the same total to the kobo are the same schedule. That is strong enough
+    that a coincidence is not a practical concern, and it does not depend on
+    anyone naming files consistently.
+
+    The SHAPE is deliberately in the key. A WAGES file and a TO BANK file for
+    the same month legitimately have the same count and total (everyone paid,
+    net salary == transfer amount) — they are NOT duplicates, they are the two
+    halves of one payroll (gross/PAYE verification vs actual transfer). Without
+    the shape, the WAGES file would be silently dropped as a "duplicate" of the
+    TO BANK file, losing the gross − PAYE = net check with no error. That is a
+    silent-loss bug; the key prevents it by only ever collapsing same-kind
+    files against each other.
     """
     seen: dict = {}
     usable, dups = [], []
     for t in tables:
         entries = list(getattr(t, "entries", []) or [])
-        key = (len(entries), sum((e.amount for e in entries), _zero()))
+        key = (getattr(t, "shape", "UNKNOWN"), len(entries),
+               sum((e.amount for e in entries), _zero()))
         if key in seen:
             dups.append(t)
         else:

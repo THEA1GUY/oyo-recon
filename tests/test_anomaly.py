@@ -9,8 +9,8 @@ import pytest
 from oyorecon.config import DATA_DIR
 from oyorecon.models import BankLine, CashbookEntry
 from oyorecon.anomaly import (
-    detect_duplicate_payments, detect_implausible_dates, detect_reversals,
-    _risk_from_amount,
+    detect_duplicate_cashbook_rows, detect_duplicate_payments,
+    detect_implausible_dates, detect_reversals, _risk_from_amount,
 )
 
 
@@ -107,10 +107,43 @@ def test_big_reversal_no_original_flagged():
     assert any("no matching original" in e.reason_code for e in ex)
 
 
+def test_cashbook_duplicate_rows_flagged():
+    from oyorecon.matching import cashbook_rows
+    # Same amount + same payee within a few days (the planted (DUP) pattern:
+    # posted on the 20th, re-posted on the 21st) -> DUPLICATE
+    ents = [
+        CashbookEntry(0, date(2025, 1, 20), "Maintenance - Sunrise Repairs", "MAINTENANCE", Decimal("-77000.00")),
+        CashbookEntry(1, date(2025, 1, 21), "Maintenance - Sunrise Repairs (DUP)", "MAINTENANCE", Decimal("-77000.00")),
+    ]
+    rows = cashbook_rows(ents)
+    ex = detect_duplicate_cashbook_rows(rows, min_amount=Decimal("10000"))
+    assert len(ex) == 1
+    assert ex[0].kind == "DUPLICATE" and ex[0].attribution == "RECORD"
+    assert "identical cashbook postings" in ex[0].reason_code
+    assert ex[0].period == "2025-01"
+
+
+def test_cashbook_duplicate_not_flagged_when_legitimately_far_apart():
+    from oyorecon.matching import cashbook_rows
+    # Same amount + payee two months apart = the same recurring vendor, not a
+    # double posting.
+    ents = [
+        CashbookEntry(0, date(2025, 1, 20), "Maintenance - Sunrise Repairs", "MAINTENANCE", Decimal("-77000.00")),
+        CashbookEntry(1, date(2025, 3, 21), "Maintenance - Sunrise Repairs", "MAINTENANCE", Decimal("-77000.00")),
+    ]
+    rows = cashbook_rows(ents)
+    ex = detect_duplicate_cashbook_rows(rows, min_amount=Decimal("10000"))
+    assert ex == []
+
+
 _has = bool(glob.glob(str(DATA_DIR / "*.pdf")))
+# The LEO-IMPERIAL headline is an OYO-specific finding; the synthetic set
+# plants SUNRISE-equipment duplicates instead. Skip when synthetic is loaded.
+from pathlib import Path
+_is_synthetic = (DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists()
 
 
-@pytest.mark.skipif(not _has, reason="no sample data")
+@pytest.mark.skipif(not _has or _is_synthetic, reason="no real sample data (synthetic set loaded)")
 def test_real_data_finds_leo_imperial():
     from oyorecon.pipeline import ingest
     from oyorecon.matching import cashbook_rows, reconcile

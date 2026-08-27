@@ -11,8 +11,14 @@ from oyorecon.parsers.adhoc import _parse_sheet, _verify_colmap, _ColMap, parse_
 _wages = glob.glob(str(DATA_DIR / "ADHOC JANUARY*WAGES.xlsx"))
 _tobank = glob.glob(str(DATA_DIR / "ADHOC JANUARY*TO BANK.xlsx"))
 
+# The OYO-specific assertions (561 staff, ₦16.41M totals) apply only to the
+# real set. The synthetic Golden Harvest set has 40 staff and different totals;
+# these tests skip when it is loaded rather than failing red.
+from pathlib import Path
+_is_synthetic = (DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists()
 
-@pytest.mark.skipif(not _wages, reason="no January WAGES file")
+
+@pytest.mark.skipif(_is_synthetic or not _wages, reason="synthetic set loaded, or no January WAGES file")
 def test_wages_shape_and_integrity():
     tables = parse_adhoc(_wages[0])
     wages = [t for t in tables if t.shape == "WAGES"]
@@ -29,7 +35,7 @@ def test_wages_shape_and_integrity():
     assert max(e.amount for e in t.entries) < Decimal("1000000")
 
 
-@pytest.mark.skipif(not _tobank, reason="no January TO BANK file")
+@pytest.mark.skipif(_is_synthetic or not _tobank, reason="synthetic set loaded, or no January TO BANK file")
 def test_tobank_table_found():
     tables = parse_adhoc(_tobank[0])
     assert tables, "expected at least one staff table"

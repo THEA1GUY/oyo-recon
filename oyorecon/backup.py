@@ -37,15 +37,21 @@ def _headers() -> dict:
 
 
 def make_zip() -> bytes:
-    """The whole state as one zip: db + data files + the kept outputs."""
+    """The whole state as one zip: db + data files + the kept outputs.
+
+    Per-user folders (data/<username>/, output/<username>/) are walked
+    recursively, so a backup taken on a multi-user box restores everyone's
+    uploads and caches — not just the top level.
+    """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         if settings.db_path.exists():
             z.write(settings.db_path, "oyorecon.db")
         if settings.data_dir.exists():
-            for f in sorted(settings.data_dir.glob("*")):
+            for f in sorted(settings.data_dir.rglob("*")):
                 if f.is_file():
-                    z.write(f, f"data/{f.name}")
+                    rel = f.relative_to(settings.data_dir)
+                    z.write(f, f"data/{rel.as_posix()}")
         for name in _OUTPUT_KEEP:
             p = settings.output_dir / name
             if p.exists():
@@ -59,13 +65,17 @@ def apply_zip(blob: bytes) -> int:
     n = 0
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         for member in z.namelist():
-            name = Path(member).name           # strip any path tricks
             if member == "oyorecon.db":
                 dest = settings.db_path
             elif member.startswith("data/"):
-                dest = settings.data_dir / name
-            elif member.startswith("output/") and name in _OUTPUT_KEEP:
-                dest = settings.output_dir / name
+                # keep the per-user subfolder structure: data/<username>/file
+                rel = Path(member).relative_to("data")
+                if any(part in ("..", "") or part.startswith("..")
+                       for part in rel.parts):
+                    continue
+                dest = settings.data_dir / rel
+            elif member.startswith("output/") and Path(member).name in _OUTPUT_KEEP:
+                dest = settings.output_dir / Path(member).name
             else:
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)

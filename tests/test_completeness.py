@@ -25,9 +25,10 @@ class _Entry:
 
 class _Table:
     """Minimal stand-in for a parsed supporting schedule."""
-    def __init__(self, file, entries, period=None, sheet="Sheet1"):
+    def __init__(self, file, entries, period=None, sheet="Sheet1", shape="TO_BANK"):
         self.file, self.entries, self.sheet = file, entries, sheet
         self.period, self.period_source = period, ""
+        self.shape = shape
         self.total = sum((e.amount for e in entries), D(0))
 
 
@@ -100,6 +101,36 @@ def test_schedules_with_the_same_total_but_different_counts_are_kept():
     usable, dups = periods.dedupe_tables([a, b])
 
     assert len(usable) == 2 and dups == []
+
+
+def test_wages_and_to_bank_with_identical_count_and_total_are_kept():
+    """A WAGES file and a TO BANK file for the same month legitimately have the
+    same count and total (everyone paid; net salary == transfer amount). They
+    are the two halves of one payroll — the WAGES carries gross/PAYE for
+    verification, the TO BANK carries the actual transfer. Deduplication must
+    NOT collapse them, or the gross − PAYE = net check silently vanishes."""
+    entries = [_Entry("500"), _Entry("250"), _Entry("300")]
+    wages = _Table("ADHOC JAN 2025 WAGES.xlsx", entries, shape="WAGES")
+    to_bank = _Table("ADHOC JAN 2025 TO BANK.xlsx",
+                     [_Entry("500"), _Entry("250"), _Entry("300")], shape="TO_BANK")
+
+    usable, dups = periods.dedupe_tables([wages, to_bank])
+
+    assert len(usable) == 2 and dups == []
+
+
+def test_two_to_bank_files_with_identical_count_and_total_are_deduped():
+    """Same kind + same count + same total = the same schedule twice (the
+    FAIL/FAILED pair), and must be collapsed."""
+    entries = [_Entry("500"), _Entry("250")]
+    a = _Table("ADHOC AUG 2025 TO BANK FAIL TRANSACTION.xlsx", entries,
+               shape="TO_BANK")
+    b = _Table("ADHOC AUG 2025 TO BANK FAILED TRANSACTION.xlsx",
+               [_Entry("500"), _Entry("250")], shape="TO_BANK")
+
+    usable, dups = periods.dedupe_tables([a, b])
+
+    assert len(usable) == 1 and len(dups) == 1
 
 
 # --- the audit: parsed is not used ------------------------------------------

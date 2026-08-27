@@ -48,6 +48,10 @@ class IngestBundle:
     duplicate_files: list[str] = field(default_factory=list)
     # Per-file accounting: every input is USED or explicitly REFUSED.
     usage: dict = field(default_factory=dict)
+    # Name-level sanity audit, run BEFORE any parsing/AI. Errors here mean the
+    # data folder has traps (duplicate months, mislabelled files, missing
+    # WAGES) the run should not silently reconcile against.
+    preflight: Optional[dict] = None
 
 
 ROLES_FILE = "_roles.json"
@@ -221,6 +225,18 @@ def _ingest_excel_universal(f: str, kind: str, bundle: IngestBundle) -> None:
 
 def ingest(data_dir: Path) -> IngestBundle:
     bundle = IngestBundle()
+    # Pre-flight sanity FIRST — before any parsing or AI. It only reads names
+    # (+ a ~6-row content probe), so it's cheap, and its flags are available
+    # to the planner, the run gate and the UI before any expensive work.
+    from .preflight import preflight_audit
+    pf = preflight_audit(data_dir)
+    bundle.preflight = {
+        "ok": pf.ok,
+        "flags": [{"kind": fl.kind, "severity": fl.severity,
+                   "message": fl.message, "files": fl.files,
+                   "month": fl.month} for fl in pf.flags],
+        "month_coverage": pf.month_coverage,
+    }
     files = sorted(glob.glob(str(Path(data_dir) / "*")))
     for f in files:
         if Path(f).is_dir() or _is_junk(f):

@@ -18,11 +18,16 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from .config import settings
+from .config import resolve_model, settings
 
 load_dotenv(settings.base_dir / ".env")
 
-_MODEL = os.getenv("OPENAI_MODEL", settings.ai.fast_model)
+# The effective models, resolved in one place. Order: UI pick (runtime store)
+# -> environment -> code default. Every call site reads these, so the settings
+# screen's dropdowns genuinely switch the model the run uses.
+_MODEL = resolve_model("OPENAI_MODEL", settings.ai.fast_model, "fast")
+_ACCOUNTANT_MODEL = resolve_model("OPENAI_ACCOUNTANT_MODEL",
+                                  settings.ai.accountant_model, "accountant")
 
 # OpenAI's reasoning models (the o-series and the gpt-5 family) reject a
 # non-default `temperature` — sending it 400s the request on turn one. Detect
@@ -59,11 +64,27 @@ def sampling_kwargs(model: str, temperature: float = 0) -> dict:
     return {}
 
 
-def ai_available() -> bool:
+def ai_available(*, role: Optional[str] = None) -> bool:
+    """Is the key for a role (or the shared path) present?
+
+    `role="accountant"` checks the ACCOUNTANT provider's key env — which can
+    differ from the fast role's. A role without its own provider falls back to
+    the global one."""
+    if role == "accountant":
+        return bool(os.getenv(settings.ai.accountant_key_env))
+    if role == "fast":
+        return bool(os.getenv(settings.ai.fast_key_env))
     return bool(os.getenv(settings.ai.api_key_env))
 
 
-def _client():
+def _client(*, role: Optional[str] = None):
+    """An OpenAI-compatible client for a role.
+
+    `role` is "accountant" or "fast" (or None = the shared/global path). Each
+    role resolves its OWN base URL and key env — so the fast role can run on
+    one vendor while the accountant runs on another, chosen entirely by env
+    (AI_{ROLE}_PROVIDER / AI_{ROLE}_BASE_URL / AI_{ROLE}_API_KEY_ENV).
+    """
     from openai import OpenAI
     # A hung network call must fail, not block forever. The SDK default is a
     # 600-second read timeout: one dead connection sat there ~10 minutes, and
@@ -72,10 +93,79 @@ def _client():
     # connect/pool are short (a dead socket shows up in seconds); read gets
     # room because reasoning models legitimately take a while to answer.
     import httpx
+    if role == "accountant":
+        base_url = settings.ai.accountant_base_url
+        key_env = settings.ai.accountant_key_env
+    elif role == "fast":
+        base_url = settings.ai.fast_base_url
+        key_env = settings.ai.fast_key_env
+    else:
+        base_url = settings.ai.base_url
+        key_env = settings.ai.api_key_env
     return OpenAI(
-        api_key=os.getenv(settings.ai.api_key_env),
+        api_key=os.getenv(key_env),
+        base_url=base_url,
         timeout=httpx.Timeout(connect=10.0, read=120.0, write=60.0, pool=10.0),
     )
+
+
+def accountant_model() -> str:
+    """The effective model for the AI accountant (investigator) loop."""
+    return _ACCOUNTANT_MODEL
+
+
+def fast_model() -> str:
+    """The effective model for narration / column mapping."""
+    return _MODEL
+
+
+def plan_model() -> str:
+    """The effective model for the plan narrative. Shares the 'fast' env var
+    with narration (OPENAI_MODEL), so the plan picker writes the same role."""
+    return _MODEL
+
+
+def list_models() -> dict:
+    """The models the active provider offers, for the settings dropdown.
+
+    Returns {"ok": bool, "models": [...], "provider": str, "error": str?}.
+    OpenRouter's /models is a big catalogue; we send it down trimmed to the
+    fields the picker needs. A missing key, a timeout, or a non-JSON reply
+    degrades to an empty list + an honest error string — the settings screen
+    must never hang or crash because the model list is unreachable.
+    """
+    key = os.getenv(settings.ai.api_key_env)
+    if not key:
+        return {"ok": False, "models": [], "provider": settings.ai.provider,
+                "error": "No API key set."}
+    url = settings.ai.base_url or "https://api.openai.com/v1"
+    url = url.rstrip("/") + "/models"
+    try:
+        import httpx
+        resp = httpx.get(url, headers={"Authorization": f"Bearer {key}"},
+                         timeout=httpx.Timeout(connect=10.0, read=30.0,
+                                               write=10.0, pool=10.0))
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:  # noqa: BLE001 — the picker must degrade gracefully
+        return {"ok": False, "models": [], "provider": settings.ai.provider,
+                "error": f"{type(e).__name__}: {e}"}
+    raw = data.get("data") or []
+    models = []
+    for m in raw:
+        mid = str(m.get("id", "")).strip()
+        if not mid:
+            continue
+        models.append({
+            "id": mid,
+            "name": (str(m.get("name") or "")).strip() or mid,
+            # OpenAI /models has no pricing; OpenRouter's does (per million
+            # tokens, in USD). Shown to help pick a cheap vs strong model.
+            "prompt_price": m.get("pricing", {}).get("prompt") if isinstance(
+                m.get("pricing"), dict) else None,
+        })
+    return {"ok": True, "models": models, "provider": settings.ai.provider,
+            "error": None}
 
 
 def call_structured(system: str, user: str, model_cls, *,
@@ -117,7 +207,7 @@ def call_structured(system: str, user: str, model_cls, *,
 def check_connection() -> tuple[bool, str]:
     """Tiny live call to confirm the key + model work."""
     if not ai_available():
-        return False, "no OPENAI_API_KEY found"
+        return False, f"no {settings.ai.api_key_env} found"
     try:
         resp = _client().chat.completions.create(
             model=_MODEL,

@@ -11,8 +11,17 @@ import pytest
 from oyorecon.config import DATA_DIR
 from oyorecon.parsers.cashbook import parse_cashbook, verify_running_balance
 
+# These lock in the REAL OYO file's shape. The synthetic Golden Harvest set
+# (identified by its statement filename) has different categories, 40 staff,
+# and a planted break instead of OYO's — the assertions here do not apply to
+# it, and the suite should SKIP rather than fail red when the active dataset
+# is swapped.
+from pathlib import Path
+_is_synthetic = (DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists()
 _files = glob.glob(str(DATA_DIR / "*Cashbook*.xlsx"))
-pytestmark = pytest.mark.skipif(not _files, reason="no cashbook xlsx in data/")
+pytestmark = pytest.mark.skipif(
+    _is_synthetic or not _files,
+    reason="no real-data cashbook in data/ (synthetic set loaded, or absent)")
 
 
 @pytest.fixture(scope="module")

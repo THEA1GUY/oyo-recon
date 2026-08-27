@@ -47,3 +47,24 @@ def test_corrupt_file_does_not_crash_ingest(tmp_path):
     assert not bundle.adhoc_tables
     # the '~$' lock file was skipped entirely (not even an error)
     assert not any("~$" in Path(e["file"]).name for e in bundle.read_errors)
+
+
+def test_ingest_stores_preflight(tmp_path):
+    """ingest() runs the name-level pre-flight audit and stores it on the
+    bundle, so the run gate and the UI can see duplicate/missing files."""
+    # an empty folder: preflight should flag missing core files
+    b = ingest(tmp_path)
+    assert b.preflight is not None
+    assert b.preflight["ok"] is False
+    assert any(fl["kind"] == "MISSING_CORE" for fl in b.preflight["flags"])
+    # a folder with a duplicate TO BANK month: preflight flags it as error
+    d = tmp_path / "dup"
+    d.mkdir()
+    (d / "Bank Statement.pdf").touch()
+    (d / "Cashbook.xlsx").touch()
+    (d / "ADHOC NOV 2025 TO BANK.xlsx").touch()
+    (d / "ADHOC NOVEMBER 2025 TO BANK.xlsx").touch()
+    b2 = ingest(d)
+    assert b2.preflight["ok"] is False
+    kinds = {fl["kind"] for fl in b2.preflight["flags"]}
+    assert "DUPLICATE_FILES" in kinds

@@ -156,7 +156,7 @@ def parse_statement_xlsx(path: str, sheet: Optional[str] = None) -> list[BankLin
 
         _FEE_PATTERNS = ("COMM", "VAT", "MONEY TRANSFER LEVY", "SMS ALERT",
                          "REV COMM", "REV VAT", "BANK CHARGE", "MAINTENANCE CHARGE",
-                         "STAMP DUTY", "COT")
+                         "STAMP DUTY", "COT", "SERVICE CHARGE")
         is_fee = any(p in narration.upper() for p in _FEE_PATTERNS)
         is_reversal = bool(re.match(r"^\s*(?:REV|REVERSAL)\b", narration, re.IGNORECASE))
 

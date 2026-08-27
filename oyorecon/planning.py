@@ -202,9 +202,9 @@ def _ai_plan(facts_dict: dict, feedback: Optional[str] = None,
     if not api_key:
         return "", []
 
-    from openai import OpenAI
-    client = OpenAI(api_key=api_key)
-    model = os.getenv("OPENAI_MODEL", settings.ai.fast_model)
+    from .ai import _client, plan_model
+    client = _client()
+    model = plan_model()
 
     if history:
         messages = list(history)

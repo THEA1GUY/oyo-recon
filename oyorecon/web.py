@@ -12,8 +12,6 @@ Start it with:  python -m oyorecon.web
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import re
@@ -24,7 +22,7 @@ from fastapi import Body, FastAPI, Form, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 
-from . import backup, service
+from . import auth, backup, service
 from .config import settings
 
 app = FastAPI(title="Luxeron")
@@ -34,49 +32,28 @@ app = FastAPI(title="Luxeron")
 def _restore_after_restart() -> None:
     # ephemeral hosting: a fresh disk gets the last backup pulled back down
     backup.restore_if_fresh()
+    # first boot on a hosted box: the old shared OYORECON_PASSWORD becomes the
+    # initial `admin` account (no-op once any user exists)
+    from . import storage as _storage
+    auth.bootstrap_admin(_storage.connect())
 
 
-# ---- password gate -----------------------------------------------------------
-# Set OYORECON_PASSWORD to require sign-in. Unset is tolerated ONLY for a
-# loopback connection on your own PC; anything arriving over a network with no
-# password set is refused outright.
-#
-# It used to be unset = open to everyone, with a comment saying a password was
-# "mandatory for any hosted deploy" — but nothing enforced it. A .env that lost
-# one line would have served real bank records to the whole internet, and looked
-# completely normal doing it. The rule is now enforced, not documented.
+# ---- account gate ------------------------------------------------------------
+# Users sign in with username + password (accounts live in the DB, managed via
+# `python -m oyorecon.cli user ...`). No accounts configured AND a loopback
+# connection = open local use, as before; anything arriving over a network
+# without accounts is refused outright.
 
 _SESSION_HOURS = 12
 _MAX_FAILURES = 8            # per window, per client
 _LOCKOUT_SECONDS = 300
-_failures: dict = {}         # client -> [count, first_attempt_ts]
+_failures: dict = {}         # "username|ip" -> [count, first_attempt_ts]
 
 
-def _auth_token(pw: str, expires: int | None = None) -> str:
-    """The session cookie: an expiry, signed under the password.
-
-    The expiry is INSIDE the signature. The old token was a pure function of the
-    password, so it was the same string forever — max_age only asked the browser
-    to forget it, and a copied cookie stayed valid until the password itself
-    changed. Now the server can tell an expired cookie from a live one.
-    """
-    import time
-    exp = expires if expires is not None else int(time.time()) + _SESSION_HOURS * 3600
-    sig = hmac.new(pw.encode(), f"oyorecon-auth-v2|{exp}".encode(),
-                   hashlib.sha256).hexdigest()
-    return f"{exp}.{sig}"
-
-
-def _token_valid(tok: str, pw: str) -> bool:
-    """True only for a well-formed, correctly signed, unexpired token."""
-    import time
-    exp_s, _, _sig = tok.partition(".")
-    if not exp_s.isdigit() or not _sig:
-        return False
-    exp = int(exp_s)
-    if exp < int(time.time()):
-        return False
-    return hmac.compare_digest(tok, _auth_token(pw, expires=exp))
+def _current_user(request: Request):
+    """The signed-in user row for this request, or None."""
+    user = getattr(request.state, "user", None)
+    return user
 
 
 def _is_loopback(request: Request) -> bool:
@@ -119,21 +96,30 @@ def _note_failure(key: str) -> None:
 
 @app.middleware("http")
 async def _require_login(request: Request, call_next):
-    pw = os.getenv("OYORECON_PASSWORD")
     path = request.url.path
     if path == "/login" or path.startswith("/static/"):
         return await call_next(request)
-    if not pw:
+    tok = request.cookies.get("oyorecon_auth", "")
+    if tok:
+        from . import storage as _storage
+        user = auth.user_for_token(_storage.connect(), tok)
+        if user is not None:
+            request.state.user = user
+            return await call_next(request)
+    # No accounts configured AND a loopback connection = your own PC, open as
+    # before. Anything arriving over a network with no accounts refuses.
+    from . import storage as _storage
+    if _storage.user_count(_storage.connect()) == 0:
         if _is_loopback(request):
-            return await call_next(request)     # your own PC, no gate needed
+            request.state.user = None
+            return await call_next(request)
         # Fail CLOSED. Refusing is recoverable; leaking bank records is not.
         return JSONResponse(
-            {"ok": False, "error": "This deployment has no OYORECON_PASSWORD set. "
-                                   "Remote access is refused until one is configured."},
+            {"ok": False, "error": "This deployment has no user accounts. "
+                                   "Remote access is refused until an admin "
+                                   "account is configured."},
             status_code=503)
-    tok = request.cookies.get("oyorecon_auth", "")
-    if _token_valid(tok, pw):
-        return await call_next(request)
+    request.state.user = None
     if path.startswith("/api/"):
         return JSONResponse({"ok": False, "error": "Not signed in."},
                             status_code=401)
@@ -218,6 +204,13 @@ _LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <!--ERR-->
   <form method="post" action="/login">
     <input type="hidden" name="next" value="<!--NEXT-->">
+    <label for="user">Username</label>
+    <div class="field">
+      <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
+        <circle cx="8" cy="5.2" r="3.2" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M2.5 13.4c.9-2.4 3-3.9 5.5-3.9s4.6 1.5 5.5 3.9" stroke="currentColor" stroke-width="1.3"/></svg></span>
+      <input type="text" id="user" name="username" placeholder="Enter username" autocomplete="username">
+    </div>
     <label for="pw">Password</label>
     <div class="field">
       <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
@@ -264,16 +257,20 @@ def login_page(next: str = "") -> str:
 
 
 @app.post("/login")
-def login(request: Request, password: str = Form(...),
-          next: str = Form("")):
-    pw = os.getenv("OYORECON_PASSWORD")
-    who = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-           or (request.client.host if request.client else "?"))
+def login(request: Request, username: str = Form(""),
+          password: str = Form(...), next: str = Form("")):
+    from . import storage as _storage
+    who_ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+              or (request.client.host if request.client else "?"))
+    who = f"{username.strip().lower()}|{who_ip}"
     if _rate_limited(who):
         return HTMLResponse(_login_html().replace(
             "<!--ERR-->", "<p class='err'>Too many attempts — wait a few minutes.</p>"),
             status_code=429)
-    if pw and hmac.compare_digest(password, pw):
+    conn = _storage.connect()
+    user = _storage.get_user_by_username(conn, username.strip().lower())
+    if (user is not None and user["active"]
+            and auth.verify_password(password, user["pass_hash"], user["salt"])):
         _failures.pop(who, None)
         # Return the user to where the session expired, so re-signing-in after a
         # timeout lands them back on their half-finished work rather than the
@@ -284,14 +281,21 @@ def login(request: Request, password: str = Form(...),
         # unconditionally would silently break sign-in on a plain-http host.
         https = (request.url.scheme == "https"
                  or request.headers.get("x-forwarded-proto", "") == "https")
-        r.set_cookie("oyorecon_auth", _auth_token(pw), httponly=True,
-                     samesite="lax", secure=https,
+        r.set_cookie("oyorecon_auth", auth.mint_token(user["id"]),
+                     httponly=True, samesite="lax", secure=https,
                      max_age=60 * 60 * _SESSION_HOURS)
         return r
     _note_failure(who)
     return HTMLResponse(_login_html().replace(
-        "<!--ERR-->", "<p class='err'>Wrong password — try again.</p>"),
+        "<!--ERR-->", "<p class='err'>Wrong username or password — try again.</p>"),
         status_code=401)
+
+
+@app.post("/logout")
+def logout() -> RedirectResponse:
+    r = RedirectResponse("/login", status_code=303)
+    r.delete_cookie("oyorecon_auth")
+    return r
 
 _STATIC = Path(__file__).parent / "static"
 # only these files are ever served — no path tricks
@@ -305,17 +309,17 @@ _STATIC_FILES = {
 }
 
 
-def _reconcile_cache() -> Path:
-    return settings.output_dir / "_last_reconcile.json"
+def _reconcile_cache(user_id: int | None = None) -> Path:
+    return service.user_output_dir(user_id) / "_last_reconcile.json"
 
 
-def _plan_text_cache() -> Path:
-    return settings.output_dir / "_last_plan.txt"
+def _plan_text_cache(user_id: int | None = None) -> Path:
+    return service.user_output_dir(user_id) / "_last_plan.txt"
 
 
-def _plan_thread_cache() -> Path:
+def _plan_thread_cache(user_id: int | None = None) -> Path:
     """The running plan discussion (JSON) so replies build on earlier rounds."""
-    return settings.output_dir / "_plan_thread.json"
+    return service.user_output_dir(user_id) / "_plan_thread.json"
 
 
 def _spa(_req: Request | None = None) -> HTMLResponse:
@@ -388,29 +392,32 @@ def static_file(name: str):
 # ---- the JSON API the app talks to ------------------------------------------
 
 @app.get("/api/state")
-def api_state() -> dict:
+def api_state(request: Request) -> dict:
     """Everything the screen needs to draw itself, in one call."""
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    data_dir = service.user_data_dir(user_id)
+    data_dir.mkdir(parents=True, exist_ok=True)
     error = None
     try:
-        inputs = service.list_inputs()
+        inputs = service.list_inputs(user_id)
     except Exception as e:  # noqa: BLE001 — show the problem on screen, don't 500
         inputs, error = None, f"Could not read inputs: {type(e).__name__}: {e}"
 
-    plan = service.plan_status()
-    if _plan_text_cache().exists():
-        plan["text"] = _plan_text_cache().read_text(encoding="utf-8")
+    plan = service.plan_status(user_id)
+    if _plan_text_cache(user_id).exists():
+        plan["text"] = _plan_text_cache(user_id).read_text(encoding="utf-8")
     else:
         plan["text"] = None
 
     reconcile = None
-    if _reconcile_cache().exists():
+    if _reconcile_cache(user_id).exists():
         try:
-            reconcile = json.loads(_reconcile_cache().read_text(encoding="utf-8"))
+            reconcile = json.loads(_reconcile_cache(user_id).read_text(encoding="utf-8"))
             # Reviewer verdicts are applied HERE, at read time — the stored run
             # keeps what the machine said; the screen shows what stands after
             # a person ruled on it.
-            reconcile = service.apply_ruling_decisions(reconcile)
+            reconcile = service.apply_ruling_decisions(reconcile, user_id)
         except Exception:  # noqa: BLE001 — a stale cache must never break the page
             reconcile = None
 
@@ -418,18 +425,26 @@ def api_state() -> dict:
         "inputs": inputs,
         "plan": plan,
         "reconcile": reconcile,
-        "report_ready": (settings.output_dir / "oyo_reconciliation.xlsx").exists(),
+        "report_ready": (service.user_output_dir(user_id)
+                         / "oyo_reconciliation.xlsx").exists(),
         "error": error,
+        # Tenant identity for the UI chrome (statement headers, conversation
+        # banner) — comes from the server env, never hardcoded in the frontend.
+        "client_name": settings.client_name,
+        "signed_in_as": user["username"] if user else None,
     }
 
 
 @app.post("/api/upload")
-async def api_upload(files: list[UploadFile],
+async def api_upload(request: Request, files: list[UploadFile],
                      roles: str = Form("")) -> dict:
     """Save uploaded files. `roles` (optional) is a JSON object mapping a file's
     name to the role the human picked for it (statement/cashbook/adhoc/ignore),
     so reconciliation no longer leans on filename guessing."""
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    data_dir = service.user_data_dir(user_id)
+    data_dir.mkdir(parents=True, exist_ok=True)
     try:
         role_map = json.loads(roles) if roles else {}
     except Exception:  # noqa: BLE001 — a bad roles blob shouldn't drop the files
@@ -440,61 +455,69 @@ async def api_upload(files: list[UploadFile],
         if not f.filename:
             continue
         bare = Path(f.filename).name                       # strip any path
-        dest = settings.data_dir / bare
+        dest = data_dir / bare
         dest.write_bytes(await f.read())
         saved += 1
         picked = role_map.get(bare) or role_map.get(f.filename)
         if picked:
             assigned[bare] = picked
     if assigned:
-        service.set_roles(assigned)
+        service.set_roles(assigned, user_id)
     backup.backup_async()
     return {"ok": True, "saved": saved}
 
 
 @app.post("/api/role")
-def api_role(payload: dict = Body(...)) -> dict:
+def api_role(request: Request, payload: dict = Body(...)) -> dict:
     """Pin (or un-pin) a single already-uploaded file to a role. `role` of
     "auto" hands the file back to name-based guessing."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    data_dir = service.user_data_dir(user_id)
     name = Path(str(payload.get("name", ""))).name
     role = str(payload.get("role", "")).strip()
     if not name:
         return {"ok": False, "error": "No file named."}
-    if not (settings.data_dir / name).is_file():
+    if not (data_dir / name).is_file():
         return {"ok": False, "error": f"'{name}' is not in the data folder."}
-    service.set_roles({name: role})
+    service.set_roles({name: role}, user_id)
     backup.backup_async()
     return {"ok": True, "name": name, "role": role}
 
 
 @app.post("/api/remove")
-def api_remove(payload: dict = Body(...)) -> dict:
+def api_remove(request: Request, payload: dict = Body(...)) -> dict:
     """Delete an input file from the data folder. Only bare file names inside
     the data folder are accepted — no paths, nothing outside it."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    data_dir = service.user_data_dir(user_id)
     name = Path(str(payload.get("name", ""))).name     # strip any path tricks
     if not name:
         return {"ok": False, "error": "No file named."}
-    src = settings.data_dir / name
+    src = data_dir / name
     if not src.is_file():
         return {"ok": False, "error": f"'{name}' is not in the data folder."}
     src.unlink()
-    service.clear_role(name)
+    service.clear_role(name, user_id)
     backup.backup_async()
     return {"ok": True, "removed": name}
 
 
 @app.post("/api/plan")
-def api_plan(payload: dict = Body(default={})) -> dict:
+def api_plan(request: Request, payload: dict = Body(default={})) -> dict:
     """Build (or rebuild) the draft plan. `feedback` in the body is the
     human's reply to the previous draft — their instruction is applied.
 
     A reply *continues* the discussion: we load the running thread and hand it
     to the AI so it remembers what was already agreed. A build with no feedback
     *starts fresh* and clears the thread."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     feedback = str(payload.get("feedback", "")).strip() or None
     history = None
     if feedback:                              # a reply continues the discussion
-        cache = _plan_thread_cache()
+        cache = _plan_thread_cache(user_id)
         if cache.exists():
             try:
                 history = json.loads(cache.read_text(encoding="utf-8")).get("messages")
@@ -507,12 +530,12 @@ def api_plan(payload: dict = Body(default={})) -> dict:
     pt = str(payload.get("period_to", "")).strip() or None
     try:
         out = service.make_plan(with_ai=True, feedback=feedback, history=history,
-                                period_from=pf, period_to=pt)
+                                period_from=pf, period_to=pt, user_id=user_id)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"Plan failed: {type(e).__name__}: {e}"}
-    _plan_text_cache().parent.mkdir(parents=True, exist_ok=True)
-    _plan_text_cache().write_text(out["text"], encoding="utf-8")
-    _plan_thread_cache().write_text(
+    _plan_text_cache(user_id).parent.mkdir(parents=True, exist_ok=True)
+    _plan_text_cache(user_id).write_text(out["text"], encoding="utf-8")
+    _plan_thread_cache(user_id).write_text(
         json.dumps({"messages": out.get("thread") or []}, ensure_ascii=False),
         encoding="utf-8")
     backup.backup_async()
@@ -520,8 +543,10 @@ def api_plan(payload: dict = Body(default={})) -> dict:
 
 
 @app.post("/api/approve")
-def api_approve() -> dict:
-    out = service.approve_plan()
+def api_approve(request: Request) -> dict:
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    out = service.approve_plan(user_id)
     if out["approved"]:
         backup.backup_async()
     return {"ok": out["approved"], "plan_id": out["plan_id"],
@@ -529,10 +554,12 @@ def api_approve() -> dict:
 
 
 @app.get("/api/periods")
-def api_periods() -> dict:
+def api_periods(request: Request) -> dict:
     """The month range present in the data — feeds the reconcile range picker."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     try:
-        return {"ok": True, **service.available_periods()}
+        return {"ok": True, **service.available_periods(user_id)}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -541,62 +568,76 @@ def api_periods() -> dict:
 # The run includes a 15-60 minute AI engagement. Run inside the request, it
 # died with whatever gave up first — browser, proxy, wifi — and the first real
 # engagement was killed exactly that way. So the request only STARTS the run;
-# the browser polls a ticket. One run at a time: one shared SQLite, one
-# operator, and two concurrent engagements would double-spend on the same books.
+# the browser polls a ticket. One ticket PER USER: the same user cannot start
+# two runs at once, but different users reconcile their own data in parallel.
 import threading as _threading
 
 _BG_LOCK = _threading.Lock()
-_BG: dict = {"state": "idle", "error": None, "started_at": None,
-             "finished_at": None, "window": None}
+_BG: dict = {}      # user_id (or None) -> ticket dict
 
 
-def _bg_reconcile(period_from, period_to):
+def _empty_ticket() -> dict:
+    return {"state": "idle", "error": None, "started_at": None,
+            "finished_at": None, "window": None}
+
+
+def _bg_reconcile(period_from, period_to, user_id):
     import time
     try:
-        out = service.run_reconcile(period_from=period_from, period_to=period_to)
+        out = service.run_reconcile(period_from=period_from,
+                                    period_to=period_to, user_id=user_id)
     except Exception as e:  # noqa: BLE001 — the ticket reports it, never a 500
         with _BG_LOCK:
-            _BG.update(state="failed", finished_at=time.time(),
-                       error=f"{type(e).__name__}: {e}")
+            _BG.setdefault(user_id, _empty_ticket()).update(
+                state="failed", finished_at=time.time(),
+                error=f"{type(e).__name__}: {e}")
         return
     if out.get("ok"):
-        _reconcile_cache().parent.mkdir(parents=True, exist_ok=True)
-        _reconcile_cache().write_text(json.dumps(out, default=str),
-                                      encoding="utf-8")
+        _reconcile_cache(user_id).parent.mkdir(parents=True, exist_ok=True)
+        _reconcile_cache(user_id).write_text(json.dumps(out, default=str),
+                                             encoding="utf-8")
         backup.backup_async()
         with _BG_LOCK:
-            _BG.update(state="done", finished_at=time.time(), error=None)
+            _BG.setdefault(user_id, _empty_ticket()).update(
+                state="done", finished_at=time.time(), error=None)
     else:
         # A refusal is an outcome, not a crash — carried verbatim.
         with _BG_LOCK:
-            _BG.update(state="refused", finished_at=time.time(),
-                       error=out.get("error") or "refused with no reason given")
+            _BG.setdefault(user_id, _empty_ticket()).update(
+                state="refused", finished_at=time.time(),
+                error=out.get("error") or "refused with no reason given")
 
 
 @app.post("/api/reconcile")
-def api_reconcile(payload: dict = Body(default={})) -> dict:
+def api_reconcile(request: Request, payload: dict = Body(default={})) -> dict:
     import time
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     period_from = str(payload.get("period_from", "")).strip() or None
     period_to = str(payload.get("period_to", "")).strip() or None
     with _BG_LOCK:
-        if _BG["state"] == "running":
+        ticket = _BG.setdefault(user_id, _empty_ticket())
+        if ticket["state"] == "running":
             return {"ok": False, "started": False,
                     "error": "A reconciliation is already running — wait for "
                              "it to finish before starting another."}
-        _BG.update(state="running", error=None, started_at=time.time(),
-                   finished_at=None,
-                   window={"from": period_from, "to": period_to})
-    t = _threading.Thread(target=_bg_reconcile, args=(period_from, period_to),
-                          daemon=True, name="reconcile-run")
+        ticket.update(state="running", error=None, started_at=time.time(),
+                      finished_at=None,
+                      window={"from": period_from, "to": period_to})
+    t = _threading.Thread(target=_bg_reconcile,
+                          args=(period_from, period_to, user_id),
+                          daemon=True, name=f"reconcile-run-{user_id}")
     t.start()
     return {"ok": True, "started": True}
 
 
 @app.get("/api/reconcile/status")
-def api_reconcile_status() -> dict:
+def api_reconcile_status(request: Request) -> dict:
     import time
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     with _BG_LOCK:
-        st = dict(_BG)
+        st = dict(_BG.get(user_id, _empty_ticket()))
     if st["started_at"]:
         end = st["finished_at"] or time.time()
         st["elapsed_seconds"] = round(end - st["started_at"])
@@ -604,34 +645,41 @@ def api_reconcile_status() -> dict:
 
 
 @app.post("/api/window-decision")
-def api_window_decision(payload: dict = Body(...)) -> dict:
+def api_window_decision(request: Request, payload: dict = Body(...)) -> dict:
     """Rule on records that fall outside the chosen reporting period.
 
     'count' keeps them in the opening balance (the safe default); 'drop' treats
     them as a data error and excludes them. Dropping changes the reported
     figures, so a reason is required and the ruling is recorded against a person.
     """
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     return service.decide_out_of_window(
         side=str(payload.get("side", "")),
         period=str(payload.get("period", "")),
         decision=str(payload.get("decision", "")),
         reason=str(payload.get("reason", "")),
-        decided_by=str(payload.get("decided_by", "user")))
+        decided_by=str(payload.get("decided_by", "user")),
+        user_id=user_id)
 
 
 @app.get("/api/window-decision")
-def api_window_decisions() -> dict:
+def api_window_decisions(request: Request) -> dict:
     """Every out-of-period ruling in force."""
-    return service.list_out_of_window_decisions()
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return service.list_out_of_window_decisions(user_id)
 
 
 @app.get("/api/variance")
-def api_variance() -> dict:
+def api_variance(request: Request) -> dict:
     """The variance-first reconciliation on its own: exact gap, per-month
     residual, and the residual worklist for the investigator. Read-only — does
     not need an approved plan, so it is safe to poke at while testing."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     try:
-        return service.run_variance_only()
+        return service.run_variance_only(user_id)
     except Exception as e:  # noqa: BLE001 — surface the real error to the tester
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -652,30 +700,84 @@ def api_config() -> dict:
         "currency_code": settings.currency_code,
         "accountant_model": settings.ai.accountant_model,
         "fast_model": settings.ai.fast_model,
+        "provider": settings.ai.provider,
         "reasoning_effort": kw.get("reasoning_effort", "n/a (not a gpt-5 model)"),
         "materiality_pct": str(settings.materiality_pct),
         "materiality_floor_pct": str(settings.materiality_floor_pct),
         "password_set": bool(os.getenv("OYORECON_PASSWORD")),
+        "accounts_enabled": True,
         "session_hours": _SESSION_HOURS,
     }
 
 
+@app.get("/api/models")
+def api_models() -> dict:
+    """The provider's model catalogue for the settings dropdown. Hits the
+    provider's /models endpoint (OpenRouter's, or OpenAI's). The response is
+    trimmed to what the picker shows; failures degrade to an empty list plus a
+    readable error instead of a 500 — the screen renders either way."""
+    from .ai import list_models
+    return list_models()
+
+
+@app.get("/api/ai-status")
+def api_ai_status() -> dict:
+    """Whether the AI layer is ACTUALLY working, not merely configured.
+
+    `ai_available()` only checks key presence — a dead/revoked key (e.g. an
+    OpenRouter key past its total-limit) passes that check while every real
+    call fails with 401. This runs the cheap live 1-token probe
+    (`check_connection`) so the settings screen can say "AI unavailable"
+    honestly, instead of showing a healthy model list that is only a public
+    catalogue endpoint."""
+    from .ai import ai_available, check_connection, fast_model, accountant_model
+    if not ai_available():
+        return {"ok": False, "available": False,
+                "reason": "no API key set",
+                "fast_model": fast_model(),
+                "accountant_model": accountant_model()}
+    ok, msg = check_connection()
+    return {"ok": ok, "available": ok, "reason": msg,
+            "fast_model": fast_model(),
+            "accountant_model": accountant_model()}
+
+
+@app.post("/api/models")
+def api_models_set(payload: dict = Body(...)) -> dict:
+    """Persist a model choice picked in the settings screen. `role` is one of
+    accountant|fast|plan; a blank or missing model clears the pick. The choice
+    is written to the gitignored runtime store and read back by every call
+    site before the env default — so the dropdown genuinely changes the model
+    the next run uses, without the server editing .env."""
+    from .config import set_runtime_model
+    role = str(payload.get("role", "")).strip()
+    model = str(payload.get("model", "")).strip()
+    if role not in ("accountant", "fast", "plan"):
+        return {"ok": False, "error": "role must be one of: accountant, fast, plan"}
+    set_runtime_model(role, model)
+    return {"ok": True, "role": role, "model": model}
+
+
 @app.get("/api/runs")
-def api_runs() -> dict:
-    """Past runs, newest first — the archive."""
-    return {"runs": service.list_runs()}
+def api_runs(request: Request) -> dict:
+    """Past runs visible to this user, newest first — the archive."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return {"runs": service.list_runs(user_id)}
 
 
 @app.get("/api/runs/{run_id}")
-def api_run(run_id: int) -> dict:
-    out = service.get_run_result(run_id)
+def api_run(request: Request, run_id: int) -> dict:
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    out = service.get_run_result(run_id, user_id)
     if out is None:
         return {"ok": False, "error": f"Run #{run_id} has no stored result."}
-    return service.apply_ruling_decisions(out)
+    return service.apply_ruling_decisions(out, user_id)
 
 
 @app.post("/api/ruling")
-def api_ruling(payload: dict = Body(...)) -> dict:
+def api_ruling(request: Request, payload: dict = Body(...)) -> dict:
     """A reviewer's verdict on one of the investigator's rulings.
 
     accept = the explanation stands, with a name and a timestamp on it.
@@ -683,6 +785,8 @@ def api_ruling(payload: dict = Body(...)) -> dict:
     is a judgement about the books, so a note saying why is required.
     """
     from . import storage as _st
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     # item_id is the stable identity the engine assigns ("2025-03#0042" —
     # period, '#', a 4-digit index). The earlier version of this fell back to
     # `amount` and stored it AS an item_id with no check — so "-100.00" landed
@@ -711,14 +815,17 @@ def api_ruling(payload: dict = Body(...)) -> dict:
         return {"ok": False,
                 "error": "Rejecting sends the item back to the worklist — "
                          "say why, so the next reader knows what was wrong."}
-    _st.save_ruling_decision(_st.connect(), item_id, period, decision, note=note)
+    _st.save_ruling_decision(_st.connect(), item_id, period, decision, note=note,
+                             user_id=user_id)
     return {"ok": True, "item_id": item_id, "decision": decision}
 
 
 @app.get("/api/rulings")
-def api_rulings() -> dict:
+def api_rulings(request: Request) -> dict:
     from . import storage as _st
-    return {"ok": True, "decisions": _st.ruling_decisions(_st.connect())}
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return {"ok": True, "decisions": _st.ruling_decisions(_st.connect(), user_id)}
 
 
 @app.get("/api/runs/{run_a}/compare/{run_b}")
@@ -732,14 +839,16 @@ def api_compare_runs(run_a: int, run_b: int) -> dict:
 
 
 @app.post("/api/rules/review")
-def api_rules_review() -> dict:
+def api_rules_review(request: Request) -> dict:
     """Have the AI audit the CLASSIFICATION POLICY (one call over the rule
     table) instead of judging each transaction. Returns a proposal only —
     `applied` is always false; a human accepts before any label moves."""
     from decimal import Decimal
 
     from .rules import review_rules
-    cached = _reconcile_cache()
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    cached = _reconcile_cache(user_id)
     if not cached.exists():
         return {"ok": False, "error": "Run a reconciliation first — the review "
                                       "audits the rules against real lines."}
@@ -755,25 +864,30 @@ def api_rules_review() -> dict:
 
 
 @app.post("/api/runs/{run_id}/approve")
-def api_approve_run(run_id: int) -> dict:
+def api_approve_run(request: Request, run_id: int) -> dict:
     """Pin one version as THE signed statement. Approving a version is the
     human act that makes a figure defensible — it records who accepted which
     run, so an auditor can trace the number back to a decision."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     try:
-        return service.approve_run(run_id)
+        return service.approve_run(run_id, user_id)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
 @app.post("/api/ask")
-def api_ask(payload: dict = Body(...)) -> dict:
-    """One investigated answer. Synchronous on purpose — single local user;
-    the accountant may take a minute while it works the tools."""
+def api_ask(request: Request, payload: dict = Body(...)) -> dict:
+    """One investigated answer. Synchronous on purpose; the accountant may
+    take a minute while it works the tools."""
     from .accountant import run_accountant
+    user = _current_user(request)
+    user_id = user["id"] if user else None
     question = str(payload.get("question", "")).strip()
     if not question:
         return {"ok": False, "error": "Type a question first."}
-    rep = run_accountant(question=question)
+    rep = run_accountant(question=question,
+                         data_dir=service.user_data_dir(user_id))
     return {
         "ok": not rep.error,
         "error": rep.error,
@@ -789,8 +903,10 @@ def api_ask(payload: dict = Body(...)) -> dict:
 
 
 @app.get("/download")
-def download():
-    report = settings.output_dir / "oyo_reconciliation.xlsx"
+def download(request: Request):
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    report = service.user_output_dir(user_id) / "oyo_reconciliation.xlsx"
     if not report.exists():
         return RedirectResponse("/", status_code=303)
     return FileResponse(str(report),

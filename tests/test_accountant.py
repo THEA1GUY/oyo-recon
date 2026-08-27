@@ -45,15 +45,21 @@ def test_invented_figures_are_stamped_unverified():
     assert out["grounded"] is False
     assert "UNVERIFIED" in out["warning"]
     assert office.findings[0].grounded is False
-    # and the rendered report shows the stamp
+    # the specific ungrounded figure is named for the reviewer
+    assert office.findings[0].ungrounded_figures == ["99999999.99"]
+    # and the rendered report shows the stamp + the figure
     rep = AccountantReport(verdict="INCOMPLETE", summary="x",
                            findings=office.findings, finished=True)
     assert "UNVERIFIED" in render_report_text(rep)
+    assert "99999999.99" in render_report_text(rep)
 
 
 def test_norm_fig_strips_dressing():
     assert _norm_fig("₦16,494,677.10") == "16494677.10"
-    assert _norm_fig("-6,144,900.00") == "-6144900.00"
+    # '.00' collapses so '6698000' and '6698000.00' compare equal — the fix
+    # for the false-UNVERIFIED bug.
+    assert _norm_fig("-6,144,900.00") == "-6144900"
+    assert _norm_fig("6698000") == "6698000"
 
 
 def test_numbers_in_finding_text_must_be_grounded_even_if_not_listed():
@@ -88,6 +94,48 @@ def test_rerecording_same_title_replaces_not_duplicates():
         "detail": "the gap is ₦1,234.56", "figures": ["₦1,234.56"]})
     assert len(office.findings) == 1          # replaced, not appended
     assert office.findings[0].grounded is True
+
+
+def test_near_identical_title_dedupes_and_grounded_wins():
+    """The same claim recorded with slightly different wording is ONE finding,
+    and the grounded copy wins over the unverified one."""
+    office = _Office()
+    # unverified copy first
+    office.dispatch("record_finding", {
+        "severity": "high", "title": "Cashbook has a systematic break of ₦6,144,900",
+        "detail": "checkpoints are off", "figures": ["₦6,144,900.00"]})
+    assert len(office.findings) == 1
+    assert office.findings[0].grounded is False
+    # grounded copy, near-identical title
+    office._j({"drift": "6144900.00"})
+    office.dispatch("record_finding", {
+        "severity": "high", "title": "Cashbook has a systematic break in its running balance",
+        "detail": "checkpoints 1-10 drift by ₦6,144,900.00",
+        "figures": ["₦6,144,900.00"]})
+    assert len(office.findings) == 1          # merged, not duplicated
+    assert office.findings[0].grounded is True
+    assert office.findings[0].ungrounded_figures == []  # grounded copy kept
+
+
+def test_grounded_finding_does_not_absorb_unverified_duplicate_figures():
+    """A proven finding must NOT end up grounded=True with ungrounded figures —
+    that contradictory state (seen live) came from folding an unverified
+    duplicate's suspect numbers into the grounded keeper."""
+    office = _Office()
+    # grounded copy first
+    office._j({"drift": "6144900.00"})
+    office.dispatch("record_finding", {
+        "severity": "high", "title": "Cashbook has a systematic break in its running balance",
+        "detail": "checkpoints 1-10 drift by \u20a66,144,900.00",
+        "figures": ["\u20a66,144,900.00"]})
+    assert office.findings[0].grounded is True
+    # unverified duplicate, near-identical title
+    office.dispatch("record_finding", {
+        "severity": "high", "title": "Cashbook has a systematic break of \u20a66,144,900",
+        "detail": "checkpoints are off", "figures": ["\u20a699,999,999.99"]})
+    assert len(office.findings) == 1
+    assert office.findings[0].grounded is True
+    assert office.findings[0].ungrounded_figures == []  # NOT polluted
 
 
 # ---- the loop ----------------------------------------------------------------

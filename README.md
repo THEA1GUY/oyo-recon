@@ -16,13 +16,19 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Put the input files in `data/` (gitignored — they contain PII). Put your OpenAI
-key in `.env`:
+Put the input files in `data/` (gitignored — they contain PII). Put your AI key
+in `.env`:
 
 ```
-OPENAI_API_KEY=sk-...
+AI_PROVIDER=openai              # or "openrouter" for the OpenRouter gateway
+OPENAI_API_KEY=sk-...           # your OpenAI key, or an OpenRouter key (sk-or-v1-...)
 OPENAI_MODEL=gpt-4o-mini
+OPENAI_ACCOUNTANT_MODEL=gpt-4o
 ```
+
+Models can also be picked in the web app's **Settings → Reconciliation engine** —
+the dropdown lists the provider's models and saves the choice server-side; it
+overrides the `OPENAI_*` variables for later runs.
 
 ## Use
 

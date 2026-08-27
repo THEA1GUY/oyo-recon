@@ -22,6 +22,7 @@ import os
 import re
 from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Optional
 
 from .config import settings
@@ -122,18 +123,23 @@ reconciliation still completes; the note rides alongside it.
 
 IRON RULES:
 - You cannot calculate. Every number you state must appear in a tool result \
-from this session, copied exactly. Findings citing numbers no tool produced \
-are stamped UNVERIFIED.
+from this session, copied exactly. This includes numbers you DERIVE: never \
+sum, subtract, or recombine two tool results into a new figure — if you need \
+a total, call the tool that returns it (search_bank / explain_group already \
+return sums), or re-call for the exact number. A derived figure is a number \
+no tool produced, and the finding is stamped UNVERIFIED. Findings citing \
+numbers no tool produced are stamped UNVERIFIED.
 - Do NOT demand external documents to mark an item explained. The bank and the \
 cashbook are the evidence a reconciliation runs on.
 - Never soften a failed parsing proof; a cashbook that does not foot is a real \
 finding, not a rounding.
 - Plain language — the reader is not an accountant. Write clearly and use full dates.
 - Be economical: you have a limited number of turns; do not re-call a tool \
-whose answer you already have. You may request SEVERAL tool calls in ONE turn — \
-batch independent lookups (e.g. variance + residual_groups + batch_tieout) \
-rather than spending a turn on each. Every turn re-sends the whole history, so \
-fewer, fuller turns cost less."""
+whose answer you already have. You MUST request SEVERAL tool calls in ONE turn \
+— batch independent lookups (e.g. variance + residual_groups + batch_tieout) \
+together instead of spending a turn on each. Every turn re-sends the whole \
+history, so fewer, fuller turns cost less. Aim to finish in under 25 turns: \
+after the first lookups, rule classes with explain_group and call finish."""
 
 _TOOLS = [
     {"type": "function", "function": {
@@ -206,6 +212,22 @@ _TOOLS = [
             "limit": {"type": "integer", "description": "max candidates (default 60)"},
             "max_days": {"type": "integer",
                          "description": "how far apart the two halves may be (default 120)"}}}}},
+    {"type": "function", "function": {
+        "name": "semantic_search",
+        "description": "Search bank narrations by MEANING, not exact words. Use "
+                       "ONLY when search_bank finds nothing: a counterparty "
+                       "spelled differently, or 'the money that came back after "
+                       "this payment'. Returns the closest narrations with a "
+                       "similarity score, optionally near an amount. A high "
+                       "score is a LEAD, not proof — read the narration and "
+                       "confirm before citing it.",
+        "parameters": {"type": "object", "properties": {
+            "text": {"type": "string",
+                     "description": "the query — a name, a concept, a partial narration"},
+            "amount": {"type": "string",
+                       "description": "optional; only return lines near this amount"},
+            "top_k": {"type": "integer",
+                      "description": "max hits (default 10)"}}}}},
     {"type": "function", "function": {
         "name": "batch_tieout",
         "description": "Supporting schedule vs bank for every month: exact "
@@ -406,6 +428,7 @@ class Finding:
     detail: str
     figures: list
     grounded: bool                  # every cited figure came from a tool result
+    ungrounded_figures: list = field(default_factory=list)  # the specific numbers NOT produced by any tool
 
 
 @dataclass
@@ -428,15 +451,30 @@ class AccountantReport:
                                                  "reasoning": 0, "calls": 0})
     # ruled-vs-open residual worklist, filled by the finish tool
     coverage: dict = field(default_factory=dict)
+    # per-run precision metric — findings, unverified, open-tail value
+    precision: dict = field(default_factory=dict)
 
 
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
 def _norm_fig(s: str) -> str:
-    """'₦16,494,677.10' -> '16494677.10' so citation checks ignore dressing."""
+    """'₦16,494,677.10' -> '16494677.10' so citation checks ignore dressing.
+
+    Also collapses '6698000' vs '6698000.00' — the SAME number written two
+    ways. The old code kept the raw decimal, so a figure the model wrote as
+    '6698000' failed the check against a tool's '6698000.00' and the finding
+    was stamped UNVERIFIED even though the number was tool-produced. Only a
+    trailing '.00' (exactly two zeros) is collapsed — '.10' must stay '.10'
+    because a tool emitting '16494677.10' must match a finding citing it.
+    """
     m = _NUM_RE.search(str(s))
-    return m.group(0).replace(",", "") if m else str(s).strip()
+    if not m:
+        return str(s).strip()
+    n = m.group(0).replace(",", "")
+    if n.endswith(".00"):
+        n = n[:-3]
+    return n
 
 
 def _material_figs(text: str) -> list[str]:
@@ -457,9 +495,11 @@ class _Office:
 
     def __init__(self, ask_fn: Optional[Callable[[str], str]] = None,
                  period_from: Optional[str] = None,
-                 period_to: Optional[str] = None):
+                 period_to: Optional[str] = None,
+                 data_dir: Optional[Path] = None):
         self._bundle = None
         self._rows = None
+        self.data_dir = data_dir or settings.data_dir
         # The reconciliation window this engagement is scoped to. When a run
         # covers Jan-Mar, the investigator must see Jan-Mar only -- ruling on
         # April-December items inside a 3-month statement was exactly the scope
@@ -496,7 +536,12 @@ class _Office:
         cap = _TOOL_OUTPUT_CAP if cap is None else cap
         s = json.dumps(obj, default=str, separators=(",", ":"))
         for num in _NUM_RE.findall(s):
-            self._emitted.add(num.replace(",", ""))
+            # Normalize on the way IN too, so '6698000.00' in a tool result
+            # matches '6698000' written by the model (and vice versa). The
+            # old code stored the raw number on both sides, so a figure
+            # re-typed without '.00' failed the check and produced a false
+            # UNVERIFIED stamp.
+            self._emitted.add(_norm_fig(num))
         return s[:cap]
 
     def _get_bundle(self):
@@ -506,7 +551,7 @@ class _Office:
             # 3-4 minute re-parse on its first tool call. The fingerprint means
             # a changed dataset still re-parses on its own.
             from .service import _ingest_cached
-            b = _ingest_cached()
+            b = _ingest_cached(data_dir=self.data_dir)
             if self.window:
                 # The window applies to a COPY: `_apply_period_window` trims in
                 # place, and mutating the shared cache would poison every later
@@ -579,12 +624,12 @@ class _Office:
 
     def t_list_files(self):
         out = []
-        for p in sorted(settings.data_dir.glob("*")):
+        for p in sorted(self.data_dir.glob("*")):
             if p.is_file():
                 size = p.stat().st_size
                 out.append({"file": p.name, "bytes": size,
                             "note": "ZERO BYTES — corrupt, unreadable" if size == 0 else ""})
-        return {"data_dir": str(settings.data_dir), "files": out}
+        return {"data_dir": str(self.data_dir), "files": out}
 
     def t_ingest_summary(self):
         b = self._get_bundle()
@@ -658,7 +703,7 @@ class _Office:
     def t_preview_sheet(self, file: str, sheet: Optional[str] = None,
                         rows: int = 10):
         import openpyxl
-        path = settings.data_dir / file if not file.startswith(str(settings.base_dir)) \
+        path = self.data_dir / file if not file.startswith(str(settings.base_dir)) \
             else file
         wb = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
         name = sheet or wb.sheetnames[0]
@@ -794,6 +839,32 @@ class _Office:
                          "same movement — read the narrations and establish who "
                          "the counterparties are before concluding anything."),
         }
+
+    def t_semantic_search(self, text: str, amount: str = "",
+                          top_k: int = 10):
+        """Search the bank narrations by MEANING, not exact words.
+
+        Use this ONLY when search_bank (exact word) returns nothing useful:
+        e.g. the narration spells a counterparty differently, or you need
+        'the money that came back after this payment'. Returns the closest
+        narrations with a similarity score, optionally filtered to lines near
+        an amount. A high score is a LEAD, not proof — read the narration and
+        confirm before citing it.
+        """
+        from .semantic import similar_search
+        from decimal import Decimal
+        b = self._get_bundle()
+        amt = None
+        if amount and amount.strip():
+            try:
+                amt = Decimal(amount.strip().replace(",", ""))
+            except Exception:  # noqa: BLE001 — a bad amount just disables the gate
+                amt = None
+        return {"query": text,
+                "hits": similar_search(text, b.statement_lines,
+                                       top_k=int(top_k or 10), amount=amt),
+                "reminder": ("Similarity is a LEAD, not evidence — confirm the "
+                             "narration and amount before citing it.")}
 
     def t_batch_tieout(self):
         from .batch import salary_section
@@ -1025,8 +1096,9 @@ class _Office:
     # forces the model to actually go and call it.
     _EVIDENCE_TOOLS = ("search_bank", "search_cashbook", "research_term",
                        "variance", "residual_groups", "offsetting_candidates",
-                       "batch_tieout", "anomalies", "verify_parsing",
-                       "preview_sheet", "survey", "reconciliation_statement")
+                       "semantic_search", "batch_tieout", "anomalies",
+                       "verify_parsing", "preview_sheet", "survey",
+                       "reconciliation_statement")
 
     def _default_recommendation(self, category: str, status: str) -> str:
         # The recommendation implied by a ruling's status and category, used
@@ -1228,14 +1300,53 @@ class _Office:
         # every money figure must be grounded — both the ones the model LISTS
         # and the ones it merely WRITES into the finding's text
         cited = [_norm_fig(f) for f in figures]
-        in_text = _material_figs(f"{title} {detail}")
+        in_text = [_norm_fig(n) for n in _material_figs(f"{title} {detail}")]
         ungrounded = sorted({n for n in (*cited, *in_text)
                              if n not in self._emitted})
         f = Finding(severity=severity, title=title, detail=detail,
-                    figures=figures, grounded=not ungrounded)
+                    figures=figures, grounded=not ungrounded,
+                    ungrounded_figures=ungrounded)
+        # Dedupe at the SOURCE, not just in the UI. Two findings are the same
+        # claim when their normalized titles are near-identical — the model
+        # re-records the same fact with slightly different words ("systematic
+        # break of ₦6,144,900" vs "systematic break in its running balance")
+        # and both survived because the match was exact-string. Prefer the
+        # grounded copy: an unverified duplicate of a proven finding is worse
+        # than no duplicate, because a reader sees the same fact with
+        # contradictory trust labels. Keep the better one; fold the other's
+        # ungrounded figures into it as a caution.
+        norm_title = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+        n_tokens = set(norm_title.split()) if norm_title else set()
         for i, old in enumerate(self.findings):
-            if old.title.strip().lower() == title.strip().lower():
-                self.findings[i] = f       # re-record replaces, never duplicates
+            old_norm = re.sub(r"[^a-z0-9]+", " ", (old.title or "").lower()).strip()
+            old_tokens = set(old_norm.split()) if old_norm else set()
+            # Same claim = same normalized title, OR heavy token overlap with
+            # the smaller title mostly contained in the larger. This catches
+            # "systematic break of 6144900" vs "systematic break in its
+            # running balance" (the real duplicate pair) while keeping
+            # genuinely different findings apart.
+            same = (old_norm == norm_title)
+            if not same and n_tokens and old_tokens:
+                smaller = min(n_tokens, old_tokens, key=len)
+                larger = max(n_tokens, old_tokens, key=len)
+                overlap = len(smaller & larger) / len(smaller)
+                same = overlap >= 0.7 and len(smaller) >= 3
+            if same:
+                # Same claim: keep the grounded copy. If the NEW copy is
+                # grounded, it replaces the old (whether or not the old was
+                # unverified). If the new copy is UNVERIFIED but the old was
+                # grounded, keep the grounded old and DISCARD the unverified
+                # duplicate's suspect figures — folding them in would mark a
+                # proven finding as having ungrounded numbers, which is the
+                # contradictory state we saw (grounded=True with 11
+                # ungrounded_figures).
+                if f.grounded:
+                    self.findings[i] = f
+                elif old.grounded:
+                    pass  # keep the proven copy; drop the unverified duplicate
+                else:
+                    old.ungrounded_figures = sorted(set(
+                        old.ungrounded_figures + f.ungrounded_figures))
                 break
         else:
             self.findings.append(f)
@@ -1286,9 +1397,9 @@ class _Office:
 
 def _real_chat(messages: list, tools: list) -> dict:
     import time
-    from .ai import _client
+    from .ai import _client, accountant_model
     from openai import APIConnectionError, APITimeoutError, RateLimitError
-    model = os.getenv("OPENAI_ACCOUNTANT_MODEL", settings.ai.accountant_model)
+    model = accountant_model()
     last_err: Exception = RuntimeError("unreachable")
     # A long engagement must survive a transient network outage mid-session.
     # The first version retried 3 times over ~12 seconds — and a real 5am
@@ -1297,9 +1408,17 @@ def _real_chat(messages: list, tools: list) -> dict:
     for attempt, wait in enumerate((5, 15, 45, 60, 60)):
         try:
             from .ai import sampling_kwargs
-            resp = _client().chat.completions.create(
+            # role="accountant" uses the ACCOUNTANT provider's base URL + key,
+            # which may differ from the fast role's (per-role env resolution).
+            resp = _client(role="accountant").chat.completions.create(
                 model=model, messages=messages, tools=tools,
                 **sampling_kwargs(model))
+            # Some free-tier routes return choices: null / empty (no
+            # completion). Raise INSIDE the try so the retry ladder sees it.
+            if not getattr(resp, "choices", None):
+                raise RuntimeError(
+                    "provider returned no completion choices (free-tier "
+                    "transient)")
             break
         except RateLimitError as e:
             # 'insufficient_quota' is NOT a transient rate limit — the account
@@ -1309,12 +1428,16 @@ def _real_chat(messages: list, tools: list) -> dict:
             body = str(getattr(e, "body", "") or e)
             if "insufficient_quota" in body:
                 raise RuntimeError(
-                    "OpenAI account is out of quota (insufficient_quota) — top up "
-                    "credits at platform.openai.com > Billing, then re-run. This "
-                    "is a billing limit, not a code error.") from e
+                    "the provider account is out of quota (insufficient_quota) "
+                    "— top up credits and re-run. This is a billing limit, not "
+                    "a code error.") from e
             last_err = e
             time.sleep(wait)
         except (APIConnectionError, APITimeoutError) as e:
+            last_err = e
+            time.sleep(wait)
+        except RuntimeError as e:
+            # our own "no completion choices" fault — transient enough to retry
             last_err = e
             time.sleep(wait)
     else:
@@ -1339,7 +1462,8 @@ def _real_chat(messages: list, tools: list) -> dict:
     return {"content": m.content or "",
             "tool_calls": [{"id": tc.id, "name": tc.function.name,
                             "arguments": tc.function.arguments}
-                           for tc in (m.tool_calls or [])],
+                           for tc in (m.tool_calls or [])
+                           if tc is not None and getattr(tc, "function", None)],
             "usage": usage}
 
 
@@ -1348,20 +1472,22 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                    ask_fn: Optional[Callable[[str], str]] = None,
                    question: Optional[str] = None,
                    period_from: Optional[str] = None,
-                   period_to: Optional[str] = None) -> AccountantReport:
+                   period_to: Optional[str] = None,
+                   data_dir: Optional[Path] = None) -> AccountantReport:
     """Run one full engagement, or answer one `question` about the records.
     `chat_fn(messages, tools) -> {"content", "tool_calls"}` is injectable for
     tests; defaults to OpenAI. `ask_fn(question) -> answer` is how the AI
-    reaches the human mid-work (None = no human present)."""
+    reaches the human mid-work (None = no human present). `data_dir` overrides
+    the records folder (the web app scopes it per user)."""
     from .ai import ai_available
     report = AccountantReport()
-    if chat_fn is None and not ai_available():
-        report.error = "no OPENAI_API_KEY — the AI accountant needs a key " \
+    if chat_fn is None and not ai_available(role="accountant"):
+        report.error = "no API key — the AI accountant needs a key " \
                        "(the deterministic `reconcile` works without one)"
         return report
     chat = chat_fn or _real_chat
     office = _Office(ask_fn=ask_fn, period_from=period_from,
-                     period_to=period_to)
+                     period_to=period_to, data_dir=data_dir)
     window_note = ""
     if period_from or period_to:
         window_note = (f"YOU ARE RECONCILING THE WINDOW {period_from} to "
@@ -1429,20 +1555,30 @@ def run_accountant(chat_fn: Optional[Callable] = None,
         {"role": "user", "content": task},
     ]
     nudged = False
+    # Early-finish gate: once the investigator has explained enough of the
+    # residual GROSS, there is no value in more turns re-checking the same few
+    # small items. 95% by value is the bar; the remaining 5% is typically fee
+    # dust the report already rolls up. The gate only nudges — if the model
+    # still wants to rule the tail, it may — but it stops the 72-turn grind
+    # that was mostly the model re-reading what it already ruled.
+    COVERAGE_DONE = 95.0
+    cov_nudged = False
     for turn in range(1, max_turns + 1):
         report.turns = turn
+        from .log import info, warn
         try:
             msg = chat(messages, _TOOLS)
         except Exception as e:  # noqa: BLE001 — network/model failure ends honestly
             ename = type(e).__name__
+            warn("investigation", "turn %d FAILED: %s", turn, ename)
             if ename in ("APITimeoutError", "APIConnectionError"):
                 # The caller must be able to tell a dead network from bad
                 # books: a timeout is a RETRY signal, not a finding. Name the
                 # failure, say the run stopped early, and say what was kept.
                 report.error = (
-                    f"the OpenAI connection failed ({ename}) after the retry "
-                    f"budget at turn {turn} — the network or the API is at "
-                    f"fault, not the records. Re-run the reconciliation to "
+                    f"the AI provider connection failed ({ename}) after the "
+                    f"retry budget at turn {turn} — the network or the API is "
+                    f"at fault, not the records. Re-run the reconciliation to "
                     f"continue; {len(office.explanations)} ruling(s) already "
                     f"made were kept.")
             else:
@@ -1475,21 +1611,53 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             continue
 
         for c in calls:
+            # Free-tier models sometimes return malformed tool calls (a null
+            # entry, None arguments, a missing id, a null name). Each is
+            # handled here instead of crashing the whole engagement — a tool
+            # call with unreadable arguments becomes an error result the model
+            # can see and correct, not a TypeError that kills turn 2.
+            if not isinstance(c, dict):
+                continue
+            cid = c.get("id") or f"call_{len(report.tool_log)}"
+            cname = c.get("name") or ""
+            if not cname:
+                messages.append({"role": "tool", "tool_call_id": cid,
+                                 "content": json.dumps({"error":
+                                     "tool call had no function name"})})
+                continue
             try:
-                args = json.loads(c["arguments"]) if c["arguments"] else {}
+                args = json.loads(c["arguments"]) if c.get("arguments") else {}
+                if not isinstance(args, dict):
+                    raise json.JSONDecodeError("arguments not an object",
+                                               "", 0)  # noqa: E501
             except json.JSONDecodeError as e:
                 out = json.dumps({"error": f"unreadable arguments: {e}"})
             else:
-                report.tool_log.append({"tool": c["name"], "args": args})
-                out = office.dispatch(c["name"], args)
-                if c["name"] == "finish":
+                report.tool_log.append({"tool": cname, "args": args})
+                out = office.dispatch(cname, args)
+                if cname == "finish":
                     report.finished = True
                     report.verdict = args.get("verdict", "")
                     report.summary = args.get("summary", "")
-            messages.append({"role": "tool", "tool_call_id": c["id"],
+            messages.append({"role": "tool", "tool_call_id": cid,
                              "content": out})
         if report.finished:
             break
+
+        # Early-finish gate: coverage updated after this turn's rulings. If the
+        # model has explained enough by value, tell it once that it may finish
+        # rather than re-reading the same residual for another 20 turns.
+        cov = office.coverage or {}
+        pct = cov.get("pct_of_gross_ruled") or 0
+        if (not report.finished and pct >= COVERAGE_DONE
+                and not cov_nudged and cov.get("open_items", 0) > 0):
+            cov_nudged = True
+            messages.append({"role": "user", "content":
+                             f"You have explained {pct}% of the residual by "
+                             "value. The remaining open items are a small "
+                             "tail — if they are routine fees or a class you "
+                             "already explained, call finish now with your "
+                             "verdict and summary instead of re-reading them."})
 
     report.findings = office.findings
     report.explanations = list(office.explanations.values())
@@ -1497,6 +1665,20 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     report.plan_response = office.plan_response
     report.questions = office.questions
     report.coverage = office.coverage or {}
+    # Per-run precision metric — measurable so a change's effect can be seen.
+    # counts: total findings, how many are UNVERIFIED (grounding failures), and
+    # how much value the open tail still holds (small = the investigation
+    # covered the material items).
+    cov = report.coverage or {}
+    findings = report.findings or []
+    report.precision = {
+        "findings": len(findings),
+        "unverified_findings": sum(1 for f in findings if not f.grounded),
+        "grounded_findings": sum(1 for f in findings if f.grounded),
+        "open_items": cov.get("open_items", 0),
+        "open_gross": cov.get("open_gross", "0"),
+        "pct_of_gross_ruled": cov.get("pct_of_gross_ruled", 0),
+    }
     # the final summary is held to the same standard as a finding
     report.unverified_summary_figures = sorted(
         {n for n in _material_figs(report.summary) if n not in office._emitted})
@@ -1516,6 +1698,12 @@ def render_report_text(rep: AccountantReport) -> str:
         if rep.unverified_summary_figures:
             L.append("  [CAUTION] figures in this summary NOT produced by any "
                      "tool: " + ", ".join(rep.unverified_summary_figures))
+    if rep.precision:
+        p = rep.precision
+        L.append("  PRECISION: %(findings)d findings, %(grounded_findings)d "
+                 "grounded, %(unverified_findings)d unverified, "
+                 "%(open_items)d open items worth %(open_gross)s "
+                 "(%(pct_of_gross_ruled)s%% of gross ruled)" % p)
     if rep.plan:
         L += ["", "-" * 72, "ENGAGEMENT PLAN (as proposed to the human)"]
         L += [f"  {i}. {s}" for i, s in enumerate(rep.plan, 1)]
@@ -1532,6 +1720,8 @@ def render_report_text(rep: AccountantReport) -> str:
             stamp = "" if f.grounded else "  [UNVERIFIED — figure not produced by any tool]"
             L.append(f"  [{f.severity.upper():4}] {f.title}{stamp}")
             L.append(f"         {f.detail}")
+            if not f.grounded and f.ungrounded_figures:
+                L.append(f"         UNVERIFIED FIGURES: {', '.join(f.ungrounded_figures)}")
     L += ["", "-" * 72,
           f"audit trail: {len(rep.tool_log)} tool calls over {rep.turns} turns"]
     for t in rep.tool_log:

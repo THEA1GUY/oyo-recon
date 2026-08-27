@@ -55,18 +55,52 @@ def test_date_window_respected():
 
 
 def test_grouped_n_cashbook_to_one_bank():
-    bank = [_bank(0, date(2025, 1, 12), "15000.00", "lodgement")]
+    bank = [_bank(0, date(2025, 1, 12), "15000.00", "TRF VALUE PAYMENT ALPHA")]
     ents = [
-        CashbookEntry(0, date(2025, 1, 10), "r1", "c", Decimal("5000.00"), row_total=Decimal("5000.00")),
-        CashbookEntry(1, date(2025, 1, 11), "r2", "c", Decimal("4000.00"), row_total=Decimal("4000.00")),
-        CashbookEntry(2, date(2025, 1, 11), "r3", "c", Decimal("6000.00"), row_total=Decimal("6000.00")),
+        CashbookEntry(0, date(2025, 1, 10), "Alpha receipt 1", "c", Decimal("5000.00"), row_total=Decimal("5000.00")),
+        CashbookEntry(1, date(2025, 1, 11), "Alpha receipt 2", "c", Decimal("4000.00"), row_total=Decimal("4000.00")),
+        CashbookEntry(2, date(2025, 1, 11), "Alpha receipt 3", "c", Decimal("6000.00"), row_total=Decimal("6000.00")),
     ]
     rows = cashbook_rows(ents)
     t1 = match_exact(bank, rows, window=5)
     t2 = match_grouped(bank, rows, t1, window=10, cap=8)
     assert t2.summary() == {"matches": 1, "unmatched_bank": 0, "unmatched_cashbook": 0}
     assert t2.matches[0].cardinality == "N:1"
+    assert t2.matches[0].method == "GROUPED"
+    assert t2.matches[0].score < Decimal("1.0")
     assert check_partition(t2, bank, rows)
+
+
+def test_grouped_rejects_cross_month_amount_coincidence():
+    # A March payment whose amount equals two unrelated rows from January and
+    # April. Each leg is individually within 60 days of March (Jan 20 is 57
+    # days back, Apr 5 is 18 days ahead), and they share a payee token — but
+    # Jan→Apr is 75 days apart, so the GROUP span gate must refuse it.
+    bank = [_bank(0, date(2025, 3, 18), "-193000.00", "FT IFO GAMMA VENDOR")]
+    ents = [
+        CashbookEntry(0, date(2025, 1, 20), "Gamma jan row", "c", Decimal("-77000.00"), row_total=Decimal("-77000.00")),
+        CashbookEntry(1, date(2025, 4, 5), "Gamma apr row", "c", Decimal("-58000.00"), row_total=Decimal("-58000.00")),
+        CashbookEntry(2, date(2025, 3, 1), "Gamma mar row", "c", Decimal("-58000.00"), row_total=Decimal("-58000.00")),
+    ]
+    rows = cashbook_rows(ents)
+    t1 = match_exact(bank, rows, window=5)
+    t2 = match_grouped(bank, rows, t1, window=60, cap=8)
+    assert t2.summary() == {"matches": 0, "unmatched_bank": 1, "unmatched_cashbook": 3}
+
+
+def test_grouped_without_payee_overlap_is_refused():
+    # Same-month, but the cashbook rows name a different entity entirely. The
+    # payee gate must refuse it too.
+    bank = [_bank(0, date(2025, 1, 12), "15000.00", "TRF VALUE PAYMENT BETA")]
+    ents = [
+        CashbookEntry(0, date(2025, 1, 10), "Gamma receipt 1", "c", Decimal("5000.00"), row_total=Decimal("5000.00")),
+        CashbookEntry(1, date(2025, 1, 11), "Gamma receipt 2", "c", Decimal("4000.00"), row_total=Decimal("4000.00")),
+        CashbookEntry(2, date(2025, 1, 11), "Gamma receipt 3", "c", Decimal("6000.00"), row_total=Decimal("6000.00")),
+    ]
+    rows = cashbook_rows(ents)
+    t1 = match_exact(bank, rows, window=5)
+    t2 = match_grouped(bank, rows, t1, window=10, cap=8)
+    assert t2.summary() == {"matches": 0, "unmatched_bank": 1, "unmatched_cashbook": 3}
 
 
 def test_carry_forward_across_month_boundary():
@@ -81,10 +115,12 @@ def test_carry_forward_across_month_boundary():
 
 
 # --- real data ---------------------------------------------------------------
+from pathlib import Path
 _has = bool(glob.glob(str(DATA_DIR / "*.pdf")))
+_is_synthetic = (DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists()
 
 
-@pytest.mark.skipif(not _has, reason="no sample data")
+@pytest.mark.skipif(not _has or _is_synthetic, reason="no real sample data (synthetic set loaded)")
 def test_real_january_partition_and_known_match():
     from oyorecon.pipeline import ingest
     b = ingest(DATA_DIR)
@@ -99,7 +135,7 @@ def test_real_january_partition_and_known_match():
     assert Decimal("-557280.00") in amounts
 
 
-@pytest.mark.skipif(not _has, reason="no sample data")
+@pytest.mark.skipif(not _has or _is_synthetic, reason="no real sample data (synthetic set loaded)")
 def test_real_full_reconcile_partition_holds():
     from oyorecon.pipeline import ingest
     b = ingest(DATA_DIR)

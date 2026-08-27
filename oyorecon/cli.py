@@ -61,7 +61,7 @@ def cmd_brief() -> None:
     from .ai import ai_available, narrate_plan
     plan_text = render_plan_text(build_plan(ingest(settings.data_dir), with_ai=False))
     if not ai_available():
-        print("(no OPENAI_API_KEY — factual plan only)\n")
+        print("(no AI key — factual plan only)\n")
         print(plan_text)
         return
     print(narrate_plan(plan_text))
@@ -151,12 +151,79 @@ _COMMANDS = {"ingest": cmd_ingest, "plan": cmd_plan, "approve": cmd_approve,
              "accountant": cmd_accountant}
 
 
+def _cmd_user(argv: list[str]) -> int:
+    """Admin accounts for the hosted box: add/list/disable/enable/password."""
+    from . import auth, storage
+
+    if not argv:
+        print("usage: python -m oyorecon.cli user "
+              "<add|list|disable|enable|password> ...")
+        return 1
+    conn = storage.connect()
+    action = argv[0]
+    if action == "list":
+        for u in storage.list_users(conn):
+            state = "active" if u["active"] else "DISABLED"
+            print(f"  {u['id']:>3}  {u['username']:<20} {state:<8} "
+                  f"{u['role']:<7} {u['display_name'] or ''}")
+        return 0
+    if action == "add" and len(argv) >= 2:
+        username = argv[1].strip().lower()
+        opts = dict(a.split("=", 1) for a in argv[2:] if "=" in a)
+        password = opts.get("password", "")
+        if not password:
+            print("add needs --password=X (min 8 characters)")
+            return 1
+        if len(password) < 8:
+            print("password must be at least 8 characters")
+            return 1
+        role = "admin" if "--admin" in argv[2:] else "member"
+        pass_hash, salt = auth.hash_password(password)
+        try:
+            uid = storage.create_user(conn, username, pass_hash, salt,
+                                      role=role, display_name=opts.get("name", ""))
+        except Exception as e:  # noqa: BLE001 — duplicate username, mostly
+            print(f"could not add {username}: {e}")
+            return 1
+        print(f"user #{uid} '{username}' added ({role})")
+        return 0
+    if action in ("disable", "enable") and len(argv) >= 2:
+        username = argv[1].strip().lower()
+        user = storage.get_user_by_username(conn, username)
+        if user is None:
+            print(f"no user named '{username}'")
+            return 1
+        storage.set_user_active(conn, user["id"], action == "enable")
+        print(f"'{username}' {action}d")
+        return 0
+    if action == "password" and len(argv) >= 2:
+        username = argv[1].strip().lower()
+        opts = dict(a.split("=", 1) for a in argv[2:] if "=" in a)
+        password = opts.get("password", "")
+        if len(password) < 8:
+            print("password must be at least 8 characters")
+            return 1
+        user = storage.get_user_by_username(conn, username)
+        if user is None:
+            print(f"no user named '{username}'")
+            return 1
+        pass_hash, salt = auth.hash_password(password)
+        storage.set_user_password(conn, user["id"], pass_hash, salt)
+        print(f"password changed for '{username}'")
+        return 0
+    print("usage: python -m oyorecon.cli user "
+          "<add|list|disable|enable|password> ...")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     _utf8()
     argv = argv if argv is not None else sys.argv[1:]
     cmd = argv[0] if argv else "plan"
     if cmd == "ask":
         return cmd_ask(" ".join(argv[1:]))
+    if cmd == "user":
+        return _cmd_user(argv[1:])
     fn = _COMMANDS.get(cmd)
     if fn is None:
         print(__doc__)

@@ -7,7 +7,28 @@ import pytest
 
 from oyorecon.config import DATA_DIR
 from oyorecon.models import AdhocEntry, BankLine
-from oyorecon.batch import _verdict, reconcile_batch, try_options
+from oyorecon.batch import _verdict, reconcile_batch, salary_cashbook_row, try_options
+
+
+def test_salary_cashbook_row_finds_the_lump():
+    from oyorecon.matching import CashbookRow
+    from datetime import date
+    rows = [
+        CashbookRow(1, date(2025, 1, 5), "Office Running", "-5000"),
+        CashbookRow(2, date(2025, 1, 6), "Adhoc staff January 2025 Allowance", "-58973.34"),
+        CashbookRow(3, date(2025, 1, 7), "Bank Charges", "-500"),
+    ]
+    assert salary_cashbook_row(rows, "2025-01").row_index == 2
+
+
+def test_salary_cashbook_row_ignores_other_months_and_credits():
+    from oyorecon.matching import CashbookRow
+    from datetime import date
+    rows = [
+        CashbookRow(1, date(2025, 2, 5), "Adhoc staff Feb Allowance", "-30000"),
+        CashbookRow(2, date(2025, 1, 6), "Salary refund received", "5000"),
+    ]
+    assert salary_cashbook_row(rows, "2025-01") is None
 
 
 class TestVerdict:
@@ -76,9 +97,13 @@ def test_one_bank_line_not_reused():
 
 
 _has = bool(glob.glob(str(DATA_DIR / "*.pdf")))
+# The January kobo-exact TO BANK tie is an OYO-specific result; the synthetic
+# set is a different business. Skip when synthetic is loaded.
+from pathlib import Path
+_is_synthetic = (DATA_DIR / "Bank Statement - Synthetic 2025.pdf").exists()
 
 
-@pytest.mark.skipif(not _has, reason="no sample data")
+@pytest.mark.skipif(not _has or _is_synthetic, reason="no real sample data (synthetic set loaded)")
 def test_real_january_try_options():
     from oyorecon.pipeline import ingest
     from oyorecon.dates import adhoc_period

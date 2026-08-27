@@ -1,0 +1,27 @@
+# systemd unit — keeps OYO Recon running and restarts it on crash/reboot.
+# Install:  sudo cp deploy/oyorecon.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now oyorecon
+# Logs:     journalctl -u oyorecon -f
+
+[Unit]
+Description=OYO Recon (FastAPI / uvicorn)
+After=network.target
+
+[Service]
+User=oyorecon
+Group=oyorecon
+WorkingDirectory=/opt/oyo-recon
+EnvironmentFile=/opt/oyo-recon/.env
+# One worker is correct: a single shared SQLite file. Runs are per-user tickets
+# inside the process (parallel per-user reconciliations, no double-start).
+# --timeout-keep-alive keeps idle browser connections open between polls.
+ExecStart=/opt/oyo-recon/.venv/bin/uvicorn oyorecon.web:app \
+    --host 127.0.0.1 --port 8000 --workers 1 --timeout-keep-alive 75
+Restart=always
+RestartSec=3
+# Real bank records: tighten the process a little.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

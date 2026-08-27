@@ -242,7 +242,7 @@ def review_rules(samples: list[tuple[str, Decimal, str]],
         review = ai.call_structured(
             policy.preamble(policy.RULES) + REVIEW_SYSTEM,
             review_prompt(cov, unmatched), RuleReview,
-            model=settings_accountant_model())
+            model=ai.accountant_model())
     except Exception as e:  # noqa: BLE001 — a failed audit must not break a run
         return {"ok": False, "reason": f"{type(e).__name__}: {e}",
                 "coverage": cov, "conflicts": detect_conflicts(samples, rules)}
@@ -261,8 +261,3 @@ def review_rules(samples: list[tuple[str, Decimal, str]],
         # the table change, and only then do labels move.
         "applied": False,
     }
-
-
-def settings_accountant_model() -> str:
-    from .config import settings
-    return settings.ai.accountant_model

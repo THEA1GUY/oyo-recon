@@ -301,3 +301,207 @@ def test_windowing_never_mutates_the_shared_ingest_cache():
     assert len(working.statement_lines) == 3      # the run sees its window
     assert len(shared.statement_lines) == 12      # the cache is untouched
     assert working is not shared
+
+
+# --- the unexplained-item classifier: every line gets a real reason ----------
+
+def _item(contribution, side, label, reason=""):
+    from types import SimpleNamespace
+    return SimpleNamespace(contribution=D(contribution), side=side, label=label,
+                           reason=reason)
+
+
+def test_classifier_keeps_the_engine_reason_when_one_exists():
+    """A rule-classified bank charge must NOT be flattened to 'other'."""
+    from oyorecon.service import _classify_unexplained
+    it = _item("-50.00", "BANK", "COMM - FT IFO SUPPLIER",
+               reason="bank_charge")
+    cat, cause, action, settled = _classify_unexplained(it)
+    assert cat == "bank_charge"
+    assert "Settled" in action
+    assert settled is True
+
+
+def test_classifier_gives_a_reason_to_a_bank_only_payment():
+    """A bank line with no twin and no rule is a real finding: post or trace."""
+    from oyorecon.service import _classify_unexplained
+    it = _item("-12064915.44", "BANK", "FT IFO ARCTIVITIES FORM WORKS KONSULT LTD")
+    cat, cause, action, settled = _classify_unexplained(it)
+    assert cat == "unrecorded_debit"
+    assert "no cashbook entry" in cause
+    assert "post" in action.lower()
+    assert settled is False
+
+
+def test_classifier_gives_a_reason_to_a_bank_only_credit():
+    from oyorecon.service import _classify_unexplained
+    it = _item("81000000.00", "BANK", "ICMA PROFESSIONAL SE/FT IFO OYO STATE BOARD BO")
+    cat, cause, action, settled = _classify_unexplained(it)
+    assert cat == "unrecorded_credit"
+    assert "no cashbook entry" in cause
+    assert settled is False
+
+
+def test_classifier_names_a_cashbook_only_row_timing():
+    """A books-only line is a timing item — monitor for clearing, don't chase."""
+    from oyorecon.service import _classify_unexplained
+    it = _item("-3084400.00", "CASHBOOK", "Office Running")
+    cat, cause, action, settled = _classify_unexplained(it)
+    assert cat == "timing"
+    assert "Monitor" in action
+    assert settled is False
+
+
+def test_classifier_only_investigates_a_true_unknown():
+    from oyorecon.service import _classify_unexplained
+    it = _item("-100.00", "NET", "unaccounted residual")
+    cat, cause, action, settled = _classify_unexplained(it)
+    assert cat == "other"
+    assert "needs investigation" in cause
+    assert action == "Investigate"
+    assert settled is False
+
+
+# --- the payroll tier: staff schedules drive matches -------------------------
+
+class _Staff:
+    def __init__(self, name, amt):
+        self.name, self.amount = name, D(amt)
+
+
+class _Payroll:
+    """A supporting schedule with real staff entries (not just a total)."""
+    def __init__(self, file, period, entries):
+        self.file, self.period, self.sheet, self.shape = file, period, "S1", "TO_BANK"
+        self.entries = entries
+        self.total = sum((e.amount for e in entries), D("0"))
+
+
+def test_payroll_tier_cancels_staff_transfers_and_the_salary_lump():
+    """Bank: 2 staff transfers. Cashbook: one salary lump. Schedule: both staff.
+    → residual 0, both bank lines explained, cashbook row consumed, month ties."""
+    bank = [
+        _BL(1, date(2025, 1, 10), "FT IFO ADEBONA FASILAT ABIMBOLA", D("-29486.67")),
+        _BL(2, date(2025, 1, 10), "FT IFO OKOLOCHA CHIAMAKA", D("-29486.67")),
+    ]
+    cb = [_cb(1, date(2025, 1, 5), "Adhoc staff January 2025 Allowance", "-58973.34")]
+    sched = _Payroll("ADHOC JANUARY 2025 TO BANK.xlsx", "2025-01", [
+        _Staff("ADEBONA FASILAT ABIMBOLA", "29486.67"),
+        _Staff("OKOLOCHA CHIAMAKA", "29486.67"),
+    ])
+
+    r = variance.explain_period(bank, cb, [sched], "2025-01")
+
+    assert r.consistent
+    assert sum(i.contribution for i in r.items) == r.variance
+    assert r.variance == D("0")
+    # both bank lines explained as payroll
+    payroll = [i for i in r.items if "payroll" in i.reason]
+    assert len(payroll) == 3                       # 2 staff + 1 salary lump
+    assert all(i.confidence == "high" for i in payroll)
+    assert r.unexplained == []
+
+
+def test_payroll_tier_unmatched_staffer_stays_a_failure():
+    """A staffer on the schedule but not on the bank stays in the residual —
+    the named 'not paid' worklist, exactly like reconcile_batch's failures."""
+    bank = [
+        _BL(1, date(2025, 1, 10), "FT IFO ADEBONA FASILAT ABIMBOLA", D("-29486.67")),
+    ]
+    cb = [_cb(1, date(2025, 1, 5), "Adhoc staff January 2025 Allowance", "-58973.34")]
+    sched = _Payroll("ADHOC JANUARY 2025 TO BANK.xlsx", "2025-01", [
+        _Staff("ADEBONA FASILAT ABIMBOLA", "29486.67"),
+        _Staff("MISSING PERSON", "29486.67"),
+    ])
+
+    r = variance.explain_period(bank, cb, [sched], "2025-01")
+
+    assert r.consistent
+    # variance = bank_net - cb_net = -29,486.67 - (-58,973.34) = +29,486.67
+    assert r.variance == D("29486.67")
+    assert r.residual == D("29486.67")            # the unpaid staffer's share
+    assert len(r.unexplained) == 1
+    # the remainder is the CASHBOOK lump's unpaid portion, not a system plug
+    rem = r.unexplained[0]
+    assert rem.side == "CASHBOOK"
+    assert rem.contribution == D("29486.67")
+    assert "Allowance" in rem.label
+
+
+def test_payroll_tier_no_double_count_bank_line():
+    """A staff transfer both the payroll tier AND the schedule-total tier could
+    claim must appear in exactly one item — the partition invariant."""
+    bank = [
+        _BL(1, date(2025, 1, 10), "FT IFO ADEBONA FASILAT ABIMBOLA", D("-29486.67")),
+    ]
+    cb = [_cb(1, date(2025, 1, 5), "Adhoc staff January 2025 Allowance", "-29486.67")]
+    sched = _Payroll("ADHOC JANUARY 2025 TO BANK.xlsx", "2025-01", [
+        _Staff("ADEBONA FASILAT ABIMBOLA", "29486.67"),
+    ])
+
+    r = variance.explain_period(bank, cb, [sched], "2025-01")
+
+    assert r.consistent
+    # the bank line (row 1) is consumed exactly once: no unexplained item
+    # references it, and the month ties to zero.
+    unexplained_owners = [i for i in r.unexplained if i.row_index == 1]
+    assert len(unexplained_owners) == 0
+    assert r.residual == D("0")
+    assert r.variance == D("0")
+
+
+def test_payroll_tier_partial_lump_leaves_honest_remainder():
+    """Cashbook lump 60,000, matched staff 58,973.34 → the 1,026.66 remainder
+    stays as the residual, never swallowed."""
+    bank = [
+        _BL(1, date(2025, 1, 10), "FT IFO ADEBONA FASILAT ABIMBOLA", D("-29486.67")),
+        _BL(2, date(2025, 1, 10), "FT IFO OKOLOCHA CHIAMAKA", D("-29486.67")),
+    ]
+    cb = [_cb(1, date(2025, 1, 5), "Adhoc staff January 2025 Allowance", "-60000.00")]
+    sched = _Payroll("ADHOC JANUARY 2025 TO BANK.xlsx", "2025-01", [
+        _Staff("ADEBONA FASILAT ABIMBOLA", "29486.67"),
+        _Staff("OKOLOCHA CHIAMAKA", "29486.67"),
+    ])
+
+    r = variance.explain_period(bank, cb, [sched], "2025-01")
+
+    assert r.consistent
+    # variance = bank_net - cb_net = -58,973.34 - (-60,000) = +1,026.66
+    assert r.variance == D("1026.66")
+    assert r.residual == D("1026.66")
+    # the remainder is a real, unexplained item — not hidden
+    assert any(abs(i.contribution) == D("1026.66") for i in r.unexplained)
+
+
+def test_payroll_tier_bulk_first_no_phantom_remainder():
+    """A bulk transfer matching the schedule total pairs with the salary lump;
+    the ~₦0.02 difference is the only residual — NOT a ₦13M phantom."""
+    bank = [
+        # the bulk transfer for the whole January payroll run
+        _BL(1, date(2025, 1, 30), "FT INSTRUCTION", D("-13743926.49")),
+    ]
+    cb = [_cb(1, date(2025, 1, 29), "Adhoc staff January 2025 Allowance",
+              "-13743926.51")]
+    # 4 staff at 29,486.67 = 117,946.68; pad to the real 13,743,926.48 total
+    sched = _Payroll("ADHOC JANUARY 2025 TO BANK.xlsx", "2025-01", [
+        _Staff("ADEBONA FASILAT ABIMBOLA", "29486.67"),
+        _Staff("OKOLOCHA CHIAMAKA", "29486.67"),
+        _Staff("MARIAM YETUNDE HAMMED", "29486.67"),
+        _Staff("OLUWOLE OYENIKE KOFOWOROLA", "29486.67"),
+    ])
+    # pad to the real total so the bulk transfer matches the schedule
+    sched.entries.append(_Staff("BALANCING PAYEE", "13625979.80"))
+
+    r = variance.explain_period(bank, cb, [sched], "2025-01")
+
+    assert r.consistent
+    assert sum(i.contribution for i in r.items) == r.variance
+    # bank -13,743,926.49 vs lump -13,743,926.51 -> variance +0.02, EXPLAINED
+    assert r.variance == D("0.02")
+    assert r.residual == D("0")                   # the 0.02 is settled
+    # the NET item carries the bulk's row and states the tiny difference
+    net_items = [i for i in r.items if i.side == "NET" and i.row_index == 1]
+    assert len(net_items) == 1
+    assert net_items[0].contribution == D("0.02")
+
+

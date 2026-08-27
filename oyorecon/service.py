@@ -18,7 +18,31 @@ from .pipeline import ingest
 from .planning import build_plan, render_plan_text
 
 
-def list_inputs() -> dict:
+def user_data_dir(user_id: int | None = None) -> Path:
+    """The data folder this user works in.
+
+    Web users get private folders (data/<username>/); the CLI and legacy paths
+    (user_id None) keep the shared base folder.
+    """
+    if user_id is None:
+        return settings.data_dir
+    user = storage.get_user_by_id(storage.connect(), user_id)
+    if user is None:
+        return settings.data_dir
+    return settings.data_dir / user["username"]
+
+
+def user_output_dir(user_id: int | None = None) -> Path:
+    """The output folder for this user's generated reports and caches."""
+    if user_id is None:
+        return settings.output_dir
+    user = storage.get_user_by_id(storage.connect(), user_id)
+    if user is None:
+        return settings.output_dir
+    return settings.output_dir / user["username"]
+
+
+def list_inputs(user_id: int | None = None) -> dict:
     """What's sitting in the data folder, grouped by kind — WITHOUT parsing.
 
     The home screen calls this on every view, so it must be instant: it only
@@ -29,9 +53,10 @@ def list_inputs() -> dict:
 
     from .pipeline import _is_junk, classify, load_roles
 
-    files = [f for f in glob.glob(str(settings.data_dir / "*"))
+    data_dir = user_data_dir(user_id)
+    files = [f for f in glob.glob(str(data_dir / "*"))
              if not Path(f).is_dir() and not _is_junk(f)]
-    pins = load_roles(settings.data_dir)
+    pins = load_roles(data_dir)
     statement = next((f for f in files if classify(f) == "statement"), None)
     cashbook = next((f for f in files if classify(f) == "cashbook"), None)
     adhoc = [f for f in files if classify(f) == "adhoc"]
@@ -48,6 +73,10 @@ def list_inputs() -> dict:
             "role": classify(f),          # statement|cashbook|adhoc|ignore|unknown
             "pinned": name in pins,       # True = the human chose it explicitly
         })
+    # Pre-flight flags (name-level, cheap) so the home screen can surface
+    # duplicates/missing-WAGES/mislabelled BEFORE any AI or parsing.
+    from .preflight import preflight_audit
+    pf = preflight_audit(data_dir, statement, cashbook)
     return {
         "statement_file": statement,
         "statement_present": statement is not None,
@@ -56,18 +85,25 @@ def list_inputs() -> dict:
         "adhoc_files": adhoc,
         "unknown_files": unknown,
         "files": catalog,
+        "preflight": {
+            "ok": pf.ok,
+            "flags": [{"kind": fl.kind, "severity": fl.severity,
+                       "message": fl.message, "files": fl.files,
+                       "month": fl.month} for fl in pf.flags],
+        },
     }
 
 
-def set_roles(assignments: dict) -> dict:
+def set_roles(assignments: dict, user_id: int | None = None) -> dict:
     """Pin files to roles (the human's explicit choice, overriding the name
     guess). `assignments` maps bare filename -> role. A role of "auto" (or any
     value not in VALID_ROLES) clears the pin, handing the file back to guessing.
     Returns the merged role map."""
     from .pipeline import ROLES_FILE, VALID_ROLES, load_roles
 
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    roles = load_roles(settings.data_dir)
+    data_dir = user_data_dir(user_id)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    roles = load_roles(data_dir)
     for raw_name, role in (assignments or {}).items():
         name = Path(str(raw_name)).name          # strip any path tricks
         if not name:
@@ -76,27 +112,29 @@ def set_roles(assignments: dict) -> dict:
             roles[name] = role
         else:                                    # "auto"/unknown clears the pin
             roles.pop(name, None)
-    (settings.data_dir / ROLES_FILE).write_text(
+    (data_dir / ROLES_FILE).write_text(
         json.dumps(roles, indent=2), encoding="utf-8")
     return roles
 
 
-def clear_role(name: str) -> None:
+def clear_role(name: str, user_id: int | None = None) -> None:
     """Forget a file's pin — used when the file is removed."""
     from .pipeline import ROLES_FILE, load_roles
 
+    data_dir = user_data_dir(user_id)
     bare = Path(str(name)).name
-    roles = load_roles(settings.data_dir)
+    roles = load_roles(data_dir)
     if bare in roles:
         roles.pop(bare, None)
-        (settings.data_dir / ROLES_FILE).write_text(
+        (data_dir / ROLES_FILE).write_text(
             json.dumps(roles, indent=2), encoding="utf-8")
 
 
 def make_plan(with_ai: bool = True, feedback: str | None = None,
               history: list | None = None,
               period_from: str | None = None,
-              period_to: str | None = None) -> dict:
+              period_to: str | None = None,
+              user_id: int | None = None) -> dict:
     """Build the draft plan, save it UNAPPROVED, return its text + id.
     `feedback` is the human's reply to the previous draft; `history` is the
     running discussion thread so far — together they let each rebuild build on
@@ -108,42 +146,44 @@ def make_plan(with_ai: bool = True, feedback: str | None = None,
     the human approved a plan for months the run then narrowed — the approved
     plan and the executed work disagreed.
     """
-    bundle = _ingest_cached()
+    bundle = _ingest_cached(user_id)
     if period_from or period_to:
         bundle = _window_safe_bundle(bundle)
-        _apply_period_window(bundle, period_from, period_to)
+        _apply_period_window(bundle, period_from, period_to, user_id)
     plan = build_plan(bundle, with_ai=with_ai, feedback=feedback, history=history)
     conn = storage.connect()
-    run_id = storage.create_run(conn, label="plan")
+    run_id = storage.create_run(conn, label="plan", user_id=user_id)
     plan_id = storage.save_plan(conn, run_id,
                                 json.dumps(plan.to_dict(), default=str))
     return {"plan_id": plan_id, "text": render_plan_text(plan),
             "approved": False, "thread": plan.messages}
 
 
-def approve_plan() -> dict:
+def approve_plan(user_id: int | None = None) -> dict:
     conn = storage.connect()
-    plan_id = storage.approve_latest_plan(conn, approved_by="user")
+    plan_id = storage.approve_latest_plan(conn, approved_by="user",
+                                          user_id=user_id)
     return {"plan_id": plan_id, "approved": plan_id is not None}
 
 
-def plan_status() -> dict:
+def plan_status(user_id: int | None = None) -> dict:
     """Is there a plan, and is it approved? (drives the UI gate)."""
     conn = storage.connect()
-    row = storage.latest_plan(conn)
+    row = storage.latest_plan(conn, user_id)
     if row is None:
         return {"exists": False, "approved": False, "plan_id": None}
     return {"exists": True, "approved": bool(row["approved"]),
             "plan_id": row["id"]}
 
 
-def _data_signature() -> str:
+def _data_signature(data_dir: Path | None = None) -> str:
     """A cheap fingerprint of the data folder: name, size and mtime of each
     file. Changes whenever a file is added, removed or edited — so a cache
     keyed on it can never serve stale periods."""
     import hashlib
     parts = []
-    for p in sorted(Path(settings.data_dir).glob("*")):
+    folder = data_dir or settings.data_dir
+    for p in sorted(Path(folder).glob("*")):
         if p.is_file():
             st = p.stat()
             parts.append(f"{p.name}:{st.st_size}:{int(st.st_mtime)}")
@@ -156,21 +196,27 @@ def _data_signature() -> str:
 # changes, this misses, and we re-parse. So a different dataset can NEVER be
 # served the previous one's parse — the safety the fingerprint buys is exactly
 # what makes caching allowable here.
-_BUNDLE_CACHE: dict = {"sig": None, "bundle": None}
+_BUNDLE_CACHE: dict = {}
 
 
-def _ingest_cached():
-    """Ingest, reusing the last parse when the files are unchanged."""
-    sig = _data_signature()
-    if _BUNDLE_CACHE["sig"] == sig and _BUNDLE_CACHE["bundle"] is not None:
-        return _BUNDLE_CACHE["bundle"]
-    bundle = ingest(settings.data_dir)
-    _BUNDLE_CACHE["sig"] = sig
-    _BUNDLE_CACHE["bundle"] = bundle
+def _ingest_cached(user_id: int | None = None,
+                   data_dir: Path | None = None):
+    """Ingest, reusing the last parse when the files are unchanged.
+
+    One cache entry per data folder (web users have private folders; the CLI
+    shares the base one), so two users can never receive each other's parse.
+    """
+    folder = data_dir or user_data_dir(user_id)
+    sig = _data_signature(folder)
+    entry = _BUNDLE_CACHE.get(str(folder))
+    if entry is not None and entry["sig"] == sig:
+        return entry["bundle"]
+    bundle = ingest(folder)
+    _BUNDLE_CACHE[str(folder)] = {"sig": sig, "bundle": bundle}
     return bundle
 
 
-def available_periods() -> dict:
+def available_periods(user_id: int | None = None) -> dict:
     """The months (YYYY-MM) actually present in the data, so the UI can offer a
     range to reconcile within and default to the full detected span.
 
@@ -181,8 +227,8 @@ def available_periods() -> dict:
     """
     from .dates import period_key
 
-    cache_file = settings.output_dir / "_periods_cache.json"
-    sig = _data_signature()
+    cache_file = user_output_dir(user_id) / "_periods_cache.json"
+    sig = _data_signature(user_data_dir(user_id))
     if cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -191,7 +237,7 @@ def available_periods() -> dict:
         except Exception:  # noqa: BLE001 — a corrupt cache just means recompute
             pass
 
-    bundle = _ingest_cached()
+    bundle = _ingest_cached(user_id)
     seen: set[str] = set()
     for ln in bundle.statement_lines:
         p = period_key(ln.date)
@@ -230,7 +276,7 @@ def _window_safe_bundle(bundle):
 
 
 def _apply_period_window(bundle, period_from: str | None,
-                         period_to: str | None):
+                         period_to: str | None, user_id: int | None = None):
     """Drop every bank line / cashbook entry outside [from, to] (inclusive,
     YYYY-MM) IN PLACE.
 
@@ -273,7 +319,7 @@ def _apply_period_window(bundle, period_from: str | None,
     # arithmetically correct choice — so money is never dropped unless somebody
     # deliberately said so, on the record.
     try:
-        rulings = storage.window_decisions(storage.connect())
+        rulings = storage.window_decisions(storage.connect(), user_id)
     except Exception as e:  # noqa: BLE001 — a storage fault must not silently
         rulings = {}        # change the numbers; default to counting, and say so
         excluded["rulings_error"] = f"{type(e).__name__}: {e}"
@@ -340,7 +386,8 @@ def _apply_period_window(bundle, period_from: str | None,
 
 
 def decide_out_of_window(side: str, period: str, decision: str,
-                         reason: str = "", decided_by: str = "user") -> dict:
+                         reason: str = "", decided_by: str = "user",
+                         user_id: int | None = None) -> dict:
     """Record a human's ruling on records outside the chosen period.
 
     'count' — genuine money that set the opening balance (the default).
@@ -357,17 +404,18 @@ def decide_out_of_window(side: str, period: str, decision: str,
                 "error": "dropping records changes the reported figures — say why"}
     try:
         storage.save_window_decision(storage.connect(), side, period,
-                                     decision, reason.strip(), decided_by)
+                                     decision, reason.strip(), decided_by,
+                                     user_id=user_id)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
     return {"ok": True, "side": side, "period": period, "decision": decision,
             "note": "re-run the reconciliation for this to take effect"}
 
 
-def list_out_of_window_decisions() -> dict:
+def list_out_of_window_decisions(user_id: int | None = None) -> dict:
     """Every ruling in force, for display and for the audit trail."""
     try:
-        d = storage.window_decisions(storage.connect())
+        d = storage.window_decisions(storage.connect(), user_id)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"{type(e).__name__}: {e}", "decisions": []}
     return {"ok": True, "decisions": [{"side": s, "period": p, **v}
@@ -472,12 +520,77 @@ def _category_of(reason: str) -> str:
     return "other"
 
 
+def _classify_unexplained(item) -> tuple:
+    """Deterministic reason + action for one unexplained variance item.
+
+    The engine already classifies many leftovers via the rule table (bank
+    charges, reversals, schedule-documented transfers) and via the carry-forward
+    pass (timing). The output layer used to THROW all of that away, flattening
+    every unexplained line to category 'other' / 'needs investigation' — which
+    is how a ₦50 bank charge and a ₦12m vendor payment both rendered as
+    "Investigate". This restores the reason where one exists, and adds plain
+    category-level reasons for the two shapes the rules deliberately leave open
+    (a bank-only line and a books-only line are structurally different kinds of
+    variance even when neither is individually explained).
+
+    Returns (category, root_cause, action, settled) — settled True means the
+    category itself is the explanation (bank charge, reversal, timing) and the
+    item needs no human ruling.
+    """
+    label = (item.label or "")
+    reason = (item.reason or "").strip()
+    amount = item.contribution
+    # The engine gave it a reason (rule hit, schedule, carry-forward, reversal
+    # pair) — use it, and map the reason to a statement category.
+    if reason:
+        category = _category_of(reason)
+        return category, reason, ("Settled — no action" if category in (
+            "bank_charge", "reversal", "timing", "direct_credit") else "Confirm"), True
+
+    # No engine reason. Fall back to deterministic shape-based reasons: the
+    # SIDE tells us which side of the gap the line sits on, and that is a real,
+    # useful reason even though it does not name the counterparty.
+    side = (item.side or "").upper()
+    if side == "BANK":
+        if amount > 0:
+            return ("unrecorded_credit",
+                    "Bank receipt with no cashbook entry — money came in on the "
+                    "statement that the books never recorded. It is a credit the "
+                    "cashbook must post, or a duplicate to investigate.",
+                    "Confirm the receipt against the cashbook and post it",
+                    False)
+        return ("unrecorded_debit",
+                "Bank payment with no cashbook entry — money went out on the "
+                "statement that the books never recorded. It is a payment the "
+                "cashbook must post, or an error to investigate.",
+                "Confirm the payment against the cashbook and post it",
+                False)
+    if side == "CASHBOOK":
+        if amount > 0:
+            return ("timing",
+                    "Cashbook receipt with no bank entry yet — recorded in the "
+                    "books, awaiting clearance on the bank statement (a deposit "
+                    "in transit).",
+                    "Monitor for clearing in a later statement",
+                    False)
+        return ("timing",
+                "Cashbook payment with no bank entry yet — recorded in the "
+                "books, awaiting clearance on the bank statement (an unpresented "
+                "cheque or transfer).",
+                "Monitor for clearing in a later statement",
+                False)
+    return ("other",
+            "no explanation yet — needs investigation",
+            "Investigate", False)
+
+
 def _rate(total: int, matched: int) -> float:
     """Percent of lines paired. Zero lines is 0%, not a division by zero."""
     return round(100.0 * matched / total, 1) if total else 0.0
 
 
-def _investigate(monthly_output: list, window=None) -> dict:
+def _investigate(monthly_output: list, window=None,
+                 data_dir: Path | None = None) -> dict:
     """Run the investigator and attach its conclusions to the residual items.
 
     THE DIVISION OF LABOUR
@@ -498,7 +611,8 @@ def _investigate(monthly_output: list, window=None) -> dict:
     from .accountant import run_accountant
 
     rep = run_accountant(period_from=window[0] if window else None,
-                         period_to=window[1] if window else None)
+                         period_to=window[1] if window else None,
+                         data_dir=data_dir)
 
     # A stopped investigation is not the same as an absent one. When the turn
     # budget runs out the report STILL carries every explanation established
@@ -513,8 +627,25 @@ def _investigate(monthly_output: list, window=None) -> dict:
     if rep.error:
         problems.record("running the investigation", rep.error,
                         detail=f"{len(got)} item(s) were explained before it stopped")
+    # A failed investigation is NOT the same as a failed reconciliation. The
+    # engine output is exact and complete; only the MEANING of the residual
+    # items is missing. When the investigator never ran (no key, dead network,
+    # turn-1 auth failure), the items keep their deterministic shape-based
+    # causes ("bank payment with no cashbook entry — confirm") and stay
+    # UNEXPLAINED — the honest state, and exactly what the statement is meant
+    # to show. Refusing the whole run here threw away a complete, verified
+    # engine result because one AI call failed, and was the reason a single
+    # dead key made the entire product dark. The flag below lets the UI say
+    # plainly that no investigation happened, instead of shipping a blank.
     if rep.error and not got:
-        return {"ok": False, "error": rep.error}
+        return {"ok": True, "verdict": rep.verdict, "summary": rep.summary,
+                "complete": False, "incomplete_reason": rep.error,
+                "unavailable": True,
+                "findings": [f.__dict__ for f in (rep.findings or [])],
+                "explanations": [], "attached": 0,
+                "usage": rep.usage, "turns": rep.turns,
+                "unverified": rep.unverified_summary_figures,
+                "coverage": rep.coverage or {}}
 
     # amount -> conclusion, matched back onto the items the engine produced
     # Rulings attach to item ids. Matching on amount meant a ruling landed on
@@ -601,7 +732,7 @@ def recompute_month_metrics(m: dict) -> None:
                    else "MATERIAL" if m["severity"] == "severe" else "REVIEW")
 
 
-def apply_ruling_decisions(result: dict) -> dict:
+def apply_ruling_decisions(result: dict, user_id: int | None = None) -> dict:
     """Overlay the reviewer's verdicts onto a stored run result.
 
     Applied at READ time, in this one place, wherever a result is served. The
@@ -617,7 +748,7 @@ def apply_ruling_decisions(result: dict) -> dict:
     if not result or not result.get("ok"):
         return result
     conn = storage.connect()
-    decisions = storage.ruling_decisions(conn)
+    decisions = storage.ruling_decisions(conn, user_id)
     if not decisions:
         result["review"] = {"decided": 0, "accepted": 0, "rejected": 0}
         return result
@@ -691,7 +822,7 @@ def _severity(unexplained_gross: Decimal, materiality: Decimal, adds_up: bool) -
     return "severe" if unexplained_gross >= materiality else "attention"
 
 
-def run_variance_only() -> dict:
+def run_variance_only(user_id: int | None = None) -> dict:
     """The variance-first reconciliation with no plan and no matching stack —
     just the exact gap and its decomposition. Read-only, so it is the quickest
     way to see the investigator engine's output while testing."""
@@ -700,7 +831,7 @@ def run_variance_only() -> dict:
     from .variance import (EvidenceIndex, explain_year, offsetting_summary,
                            residual_items)
 
-    bundle = _ingest_cached()
+    bundle = _ingest_cached(user_id)
     rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
     periods = sorted({period_key(l.date) for l in bundle.statement_lines if l.date})
     idx = EvidenceIndex(bundle.statement_lines, rows, bundle.adhoc_tables)
@@ -725,7 +856,8 @@ def run_variance_only() -> dict:
 
 
 def run_reconcile(period_from: str | None = None,
-                  period_to: str | None = None) -> dict:
+                  period_to: str | None = None,
+                  user_id: int | None = None) -> dict:
     """Full deterministic run — REFUSES unless a plan is approved. Returns a
     summary dict with both the new month-by-month results AND the legacy
     tieout structure for backward compatibility with the dashboard.
@@ -736,25 +868,48 @@ def run_reconcile(period_from: str | None = None,
     from .anomaly import run_all
     from .batch import salary_section
     from .matching import cashbook_rows, reconcile, check_partition
-    from .report import write_report, default_output_path
+    from .report import write_report
     from .tieout import build_tieout
 
     from . import problems
     problems.clear()          # this run's problems, not a previous run's
 
     conn = storage.connect()
-    row = storage.latest_plan(conn)
+    row = storage.latest_plan(conn, user_id)
     if row is None or not row["approved"]:
         return {"ok": False,
                 "error": "No approved plan. Build a plan, review it, then approve "
                          "it before reconciling."}
 
     # Copy before trimming: the cache is shared and the window mutates.
-    bundle = _ingest_cached()
+    bundle = _ingest_cached(user_id)
+    # Pre-flight gate: name-level errors (duplicate same-month files, missing
+    # core files) block the run — an expensive AI run must not reconcile
+    # against a data folder with known traps. Warnings don't block.
+    pf = getattr(bundle, "preflight", None) or {}
+    if not pf.get("ok", True):
+        errors = [fl for fl in pf.get("flags", []) if fl.get("severity") == "error"]
+        if errors:
+            names = sorted({n for fl in errors for n in fl.get("files", [])})
+            detail = "; ".join(fl["message"] for fl in errors[:4])
+            return {"ok": False,
+                    "error": (f"Pre-flight check failed — {len(errors)} data issue"
+                              f"{'s' if len(errors) != 1 else ''} in the folder "
+                              f"{'that block the run' if names else ''}. "
+                              f"{detail}" + (f" Affected files: {', '.join(names)}"
+                                             if names else ""))}
+    from .log import info, warn
+    info("ingest", "statement %d lines, cashbook %d entries, adhoc %d tables",
+         len(bundle.statement_lines),
+         len(bundle.cashbook.entries) if bundle.cashbook else 0,
+         len(bundle.adhoc_tables))
     if period_from or period_to:
         bundle = _window_safe_bundle(bundle)
-    window = _apply_period_window(bundle, period_from, period_to)
+    window = _apply_period_window(bundle, period_from, period_to, user_id)
     rows = cashbook_rows(bundle.cashbook.entries) if bundle.cashbook else []
+    info("ingest", "window %s -> %s: %d bank lines in scope",
+         window[0] if window else "-", window[1] if window else "-",
+         len(bundle.statement_lines))
 
     # --- The reconciliation: VARIANCE-FIRST ---
     # The gap is bank_net - cashbook_net (exact); reconciling items always sum
@@ -782,6 +937,11 @@ def run_reconcile(period_from: str | None = None,
     vyear = explain_year(bundle.statement_lines, rows, bundle.adhoc_tables,
                          vperiods, index=vidx,
                          bank_opening=bank_open, cashbook_opening=cb_open)
+    info("engine", "closing gap %s | residual net %s gross %s (offsetting %s)",
+         vyear.closing_difference, vyear.residual, vyear.residual_gross,
+         vyear.residual_offsetting)
+    info("engine", "unexplained items %d across %d months",
+         vyear.unexplained_count, len(vyear.months))
 
     # Findings (duplicates, stale items, implausible dates) come from the
     # arithmetic anomaly detectors; the flat match + tie-out are kept only for
@@ -789,8 +949,10 @@ def run_reconcile(period_from: str | None = None,
     result = reconcile(bundle.statement_lines, rows)
     as_of = max((l.date for l in bundle.statement_lines), default=date.today())
     exceptions = run_all(bundle, result, rows, as_of=as_of)
+    info("engine", "flat matches %d | exceptions %d",
+         len(result.matches), len(exceptions))
 
-    run_id = storage.create_run(conn, label="reconcile")
+    run_id = storage.create_run(conn, label="reconcile", user_id=user_id)
     storage.save_bank_lines(conn, run_id, bundle.statement_lines)
     if bundle.cashbook:
         storage.save_cashbook_entries(conn, run_id, bundle.cashbook.entries)
@@ -800,7 +962,8 @@ def run_reconcile(period_from: str | None = None,
     salary = salary_section(bundle)
     tie = build_tieout(bundle, result, rows)
     report_path = write_report(bundle, result, exceptions, rows,
-                               default_output_path(), salary=salary, tieout=tie,
+                               user_output_dir(user_id) / "oyo_reconciliation.xlsx",
+                               salary=salary, tieout=tie,
                                year_summary=None)
 
     # one honest line per month: take the strongest option's verdict
@@ -826,6 +989,10 @@ def run_reconcile(period_from: str | None = None,
             "support_total": str(best["support_total"]),
             "off_by": str(best.get("bulk_off_by") or "0"),
             "pct_matched": str(best.get("pct_matched") or "0"),
+            # how many staff transfers this month's schedule actually paired
+            # against the bank — the payroll tier's work, shown to the reader.
+            "matched_staff": int(best.get("matched_n") or 0),
+            "staff_total": int(best.get("staff_total") or 0),
         })
 
     by_kind: dict[str, int] = {}
@@ -947,13 +1114,14 @@ def run_reconcile(period_from: str | None = None,
         # problem (the statement collapses big groups); it is not a reason to
         # under-report the gap.
         for i in unexplained:
+            category, cause, action, _settled = _classify_unexplained(i)
             recon_items.append({
                 "item_id": i.uid,          # what a ruling attaches to
-                "category": "other", "side": i.side,
+                "category": category, "side": i.side,
                 "date": i.date.isoformat() if i.date else "",
                 "description": i.label, "amount": str(i.contribution),
-                "root_cause": "no explanation yet — needs investigation",
-                "action": "Investigate"})
+                "root_cause": cause,
+                "action": action})
         # 2) explained but low-confidence — a human should glance at these
         # 3) explained and settled — accounted for, nothing to do
         for i in explained:
@@ -1017,6 +1185,23 @@ def run_reconcile(period_from: str | None = None,
         materiality = _materiality(activity, avg_activity)
         severity = _severity(unexplained_gross, materiality, adds_up)
 
+        # The engine EXPLAINS bank lines that the legacy flat matcher never
+        # touches — schedule-documented bulk transfers, payroll staff matches,
+        # rule-classified charges. Those are accounted for, so the honest KPI is
+        # the union: flat-matched OR engine-explained. The old "matched" count
+        # (flat matcher only) understated the work — 14 vs ~200 on real data.
+        engine_bank_rows = {i.row_index for i in m.items
+                            if i.side == "BANK" and i.row_index is not None
+                            and i.reason}
+        accounted_bank = matched_bank_m | engine_bank_rows
+        matched_count = len([i for i in (x.row_index for x in bl)
+                             if i in accounted_bank])
+        unmatched_bank_count = len([x for x in bl
+                                    if x.row_index not in accounted_bank])
+        matched_cb_count = len([x for x in cr if x.row_index in matched_cb])
+        unmatched_cashbook_count = len([x for x in cr
+                                        if x.row_index not in matched_cb])
+
         monthly_output.append({
             "period": m.period,
             # Three rungs, not two. Everything-or-nothing marked every month
@@ -1059,16 +1244,16 @@ def run_reconcile(period_from: str | None = None,
             "adjusted_is_identity": True,
             "unaccounted_plug": str(slack),
             "arithmetic_sound": slack == Decimal("0"),
-            "matched_count": len([i for i in (x.row_index for x in bl) if i in matched_bank]),
-            "unmatched_bank_count": len([x for x in bl if x.row_index not in matched_bank]),
-            "unmatched_cashbook_count": len([x for x in cr if x.row_index not in matched_cb]),
+            "matched_count": matched_count,
+            "unmatched_bank_count": unmatched_bank_count,
+            "unmatched_cashbook_count": unmatched_cashbook_count,
             # Both counts, or the reader gets "-7/0". The statement shows rows
             # PAIRED as (total - unmatched), which goes negative the moment the
             # total is missing — an impossible figure that looked like a maths
             # bug when it was really an unpopulated field.
             "bank_line_count": len(bl),
             "cashbook_line_count": len(cr),
-            "match_rate": _rate(len(bl) + len(cr), len(matched_bank_m) + len(matched_cb_m)),
+            "match_rate": _rate(len(bl) + len(cr), matched_count + matched_cb_count),
             "needs_confirmation_count": len(unexplained),
             "variance_items": rows_out,
             "reconciling_items": recon_items,
@@ -1109,25 +1294,20 @@ def run_reconcile(period_from: str | None = None,
     # whole run: a statement whose items have no causes and no actions is not a
     # reconciliation, and shipping one would be the same error as reporting an
     # empty item list as "the books tie" — a blank that renders as an answer.
-    inv = _investigate(monthly_output, window)
-    if not inv.get("ok"):
-        return {"ok": False,
-                "error": ("The reconciliation was not produced: the "
-                          f"investigation could not run — {inv.get('error')}. "
-                          "The arithmetic succeeded, but a statement with no "
-                          "explanations and no actions is not a reconciliation, "
-                          "so it is refused rather than shipped looking "
-                          "complete."),
-                "stage": "investigation",
-                "problems": problems.summary()}
+    inv = _investigate(monthly_output, window,
+                       data_dir=user_data_dir(user_id))
 
+    info("investigation", "done: %d turns, verdict=%r, %d findings, %d unverified",
+         inv.get("turns", 0), inv.get("verdict", ""),
+         len(inv.get("findings") or []),
+         len(inv.get("unverified") or []))
     out = {
         "ok": True,
         "run_id": run_id,
         "investigation": {k: inv[k] for k in
                           ("verdict", "summary", "findings", "attached",
                            "usage", "turns", "unverified", "coverage",
-                           "complete", "incomplete_reason")
+                           "complete", "incomplete_reason", "unavailable")
                           if k in inv},
         "window": {"from": window[0], "to": window[1]} if window else None,
         # What the chosen window EXCLUDED, stated plainly. Money before the
@@ -1140,7 +1320,15 @@ def run_reconcile(period_from: str | None = None,
         "problems": problems.summary(),
         "variance_first": variance_first,
         "partition_holds": check_partition(result, bundle.statement_lines, rows),
-        "matches": len(result.matches),
+        # Engine-accounted bank lines: flat-matched OR engine-explained
+        # (schedule, payroll, rule). The legacy flat matcher alone understated
+        # the work the engine actually did.
+        "matches": len({i.row_index for m in vyear.months
+                        for i in m.items
+                        if i.side == "BANK" and i.row_index is not None
+                        and i.reason}
+                       | {i for mt in result.matches for i in mt.bank_indexes}),
+        "flat_matches": len(result.matches),
         "exceptions": len(exceptions),
         "salary_lines": salary_lines,
         "salary_months": salary_months,
@@ -1214,18 +1402,23 @@ def run_reconcile(period_from: str | None = None,
     return out
 
 
-def list_runs() -> list[dict]:
-    """Every past run, newest first."""
-    return storage.list_runs(storage.connect())
+def list_runs(user_id: int | None = None) -> list[dict]:
+    """Every past run visible to this user, newest first."""
+    return storage.list_runs(storage.connect(), user_id)
 
 
-def get_run_result(run_id: int) -> dict | None:
-    """The stored summary of one past run (or None if it has none)."""
-    raw = storage.get_run_result(storage.connect(), run_id)
+def get_run_result(run_id: int, user_id: int | None = None) -> dict | None:
+    """The stored summary of one past run (or None if it has none / isn't the
+    caller's). A run owned by another user is treated as not existing."""
+    conn = storage.connect()
+    owner = storage.run_owner(conn, run_id)
+    if owner is not None and user_id is not None and owner != user_id:
+        return None
+    raw = storage.get_run_result(conn, run_id)
     return json.loads(raw) if raw else None
 
 
-def approve_run(run_id: int) -> dict:
+def approve_run(run_id: int, user_id: int | None = None) -> dict:
     """Pin one run as THE approved version.
 
     Runs are immutable versions; approving is the human act that makes one of
@@ -1235,11 +1428,16 @@ def approve_run(run_id: int) -> dict:
     the trail of what was approved when stays intact.
     """
     conn = storage.connect()
+    owner = storage.run_owner(conn, run_id)
+    if owner is not None and user_id is not None and owner != user_id:
+        return {"ok": False, "error": f"Run #{run_id} is not yours to approve."}
     raw = storage.get_run_result(conn, run_id)
     if raw is None:
         return {"ok": False,
                 "error": f"Run #{run_id} has no stored result to approve."}
     with conn:
-        conn.execute("UPDATE runs SET status='reconciled' WHERE status='approved'")
+        conn.execute(
+            "UPDATE runs SET status='reconciled' WHERE status='approved' "
+            "AND (user_id IS NULL OR user_id = ?)", (user_id,))
         conn.execute("UPDATE runs SET status='approved' WHERE id=?", (run_id,))
     return {"ok": True, "approved_run": run_id}

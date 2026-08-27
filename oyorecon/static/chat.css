@@ -293,6 +293,14 @@ ol.steplog li[data-state="fail"] { color: var(--red); }
 }
 .chip .c-rm:hover { color: var(--red); background: var(--red-soft); }
 .chip .c-rm:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+/* Pre-flight badges on chips — same accessibility rule as roles: named in
+   words, colour is a redundant second signal. */
+.chip .pf-badge {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase;
+  border-radius: 999px; padding: 2px 7px; white-space: nowrap;
+}
+.chip .pf-badge.pf-err  { background: var(--red-soft);  color: var(--red); }
+.chip .pf-badge.pf-warn { background: var(--amber-soft); color: var(--amber); }
 .chip.more {
   padding: 5px 12px; cursor: pointer; font: inherit; font-size: 12px;
   font-weight: 600; color: var(--ink2); border-style: dashed;

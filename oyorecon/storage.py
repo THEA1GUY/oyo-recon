@@ -22,11 +22,23 @@ from typing import Optional
 from .config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id           INTEGER PRIMARY KEY,
+    username     TEXT NOT NULL UNIQUE,
+    pass_hash    TEXT NOT NULL,
+    salt         TEXT NOT NULL,
+    display_name TEXT,
+    role         TEXT NOT NULL DEFAULT 'member',   -- member | admin
+    active       INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     label       TEXT,
-    status      TEXT NOT NULL DEFAULT 'open'   -- open | planned | reconciled
+    status      TEXT NOT NULL DEFAULT 'open',  -- open | planned | reconciled
+    user_id     INTEGER REFERENCES users(id)   -- NULL = legacy shared history
 );
 
 CREATE TABLE IF NOT EXISTS bank_line (
@@ -123,17 +135,19 @@ CREATE TABLE IF NOT EXISTS run_result (
 -- reported with every run that relies on it.
 CREATE TABLE IF NOT EXISTS window_decision (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER REFERENCES users(id), -- NULL = legacy shared ruling
     side       TEXT NOT NULL,             -- bank | cashbook
     period     TEXT NOT NULL,             -- YYYY-MM the record is dated in
     decision   TEXT NOT NULL,             -- count | drop
     reason     TEXT NOT NULL DEFAULT '',  -- why the human ruled that way
     decided_by TEXT NOT NULL DEFAULT 'user',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(side, period)
+    UNIQUE(user_id, side, period)
 );
 
 CREATE TABLE IF NOT EXISTS ruling_decision (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER REFERENCES users(id), -- NULL = legacy shared verdict
     -- item_id is the item's stable uid ("2025-03#0042"). amount_key is kept,
     -- nullable, ONLY so a decision recorded before this migration still reads
     -- back — several unrelated items can share an amount, so a NEW decision is
@@ -146,8 +160,8 @@ CREATE TABLE IF NOT EXISTS ruling_decision (
     note       TEXT NOT NULL DEFAULT '',  -- reviewer's reason, if any
     decided_by TEXT NOT NULL DEFAULT 'reviewer',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(item_id, period),
-    UNIQUE(amount_key, period)
+    UNIQUE(user_id, item_id, period),
+    UNIQUE(user_id, amount_key, period)
 );
 
 CREATE INDEX IF NOT EXISTS idx_bankline_run    ON bank_line(run_id, period);
@@ -182,19 +196,22 @@ def _migrate_ruling_decision_item_id(conn) -> None:
     # what a bare ALTER TABLE ADD COLUMN leaves behind, which is itself a fault
     # this migration can produce if it is ever run a second way. Checking the
     # column alone would treat that half-done state as finished and never
-    # rebuild it.
-    if "item_id" in cols and has_unique_index:
+    # rebuild it. user_id is part of the same desired shape: an old table has
+    # the item_id constraint but no user_id column, so the rebuild must still
+    # run.
+    if "item_id" in cols and "user_id" in cols and has_unique_index:
         return
-    has_item_id_col = "item_id" in cols
+    select_cols = ", ".join(
+        c if c in cols else f"NULL AS {c}"
+        for c in ("user_id", "item_id", "amount_key", "period", "decision",
+                  "note", "decided_by", "created_at"))
     rows = conn.execute(
-        ("SELECT item_id, amount_key, period, decision, note, decided_by, "
-         "created_at FROM ruling_decision") if has_item_id_col else
-        ("SELECT NULL AS item_id, amount_key, period, decision, note, "
-         "decided_by, created_at FROM ruling_decision")).fetchall()
+        f"SELECT {select_cols} FROM ruling_decision").fetchall()
     conn.execute("DROP TABLE ruling_decision")
     conn.execute("""
         CREATE TABLE ruling_decision (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER REFERENCES users(id),
             item_id    TEXT,
             amount_key TEXT,
             period     TEXT NOT NULL DEFAULT '',
@@ -202,15 +219,69 @@ def _migrate_ruling_decision_item_id(conn) -> None:
             note       TEXT NOT NULL DEFAULT '',
             decided_by TEXT NOT NULL DEFAULT 'reviewer',
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            UNIQUE(item_id, period),
-            UNIQUE(amount_key, period)
+            UNIQUE(user_id, item_id, period),
+            UNIQUE(user_id, amount_key, period)
         )""")
     conn.executemany(
         "INSERT INTO ruling_decision "
-        "(item_id, amount_key, period, decision, note, decided_by, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        [(r["item_id"], r["amount_key"], r["period"], r["decision"], r["note"],
-          r["decided_by"], r["created_at"]) for r in rows])
+        "(user_id, item_id, amount_key, period, decision, note, decided_by, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        [(r["user_id"], r["item_id"], r["amount_key"], r["period"],
+          r["decision"], r["note"], r["decided_by"], r["created_at"])
+         for r in rows])
+    conn.commit()
+
+
+def _table_has_column(conn, table: str, column: str) -> bool:
+    return column in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_users_and_scoping(conn) -> None:
+    """Add user scoping to an existing single-operator database.
+
+    Fresh databases get the user_id columns straight from SCHEMA. Existing ones
+    need:
+      * runs.user_id — a plain ALTER (no constraint to add),
+      * window_decision rebuilt — its UNIQUE(side, period) must become
+        UNIQUE(user_id, side, period) and SQLite cannot add table-level
+        constraints after the fact.
+    ruling_decision is handled by _migrate_ruling_decision_item_id above, whose
+    rebuild already creates the user_id column. Legacy rows keep user_id NULL,
+    which this codebase treats as shared company history visible to everyone.
+    Idempotent: each step checks the current shape before acting.
+    """
+    if not _table_has_column(conn, "runs", "user_id"):
+        conn.execute("ALTER TABLE runs ADD COLUMN user_id INTEGER REFERENCES users(id)")
+        conn.commit()
+
+    if not _table_has_column(conn, "window_decision", "user_id"):
+        rows = conn.execute(
+            "SELECT side, period, decision, reason, decided_by, created_at "
+            "FROM window_decision").fetchall()
+        conn.execute("DROP TABLE window_decision")
+        conn.execute("""
+            CREATE TABLE window_decision (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER REFERENCES users(id),
+                side       TEXT NOT NULL,
+                period     TEXT NOT NULL,
+                decision   TEXT NOT NULL,
+                reason     TEXT NOT NULL DEFAULT '',
+                decided_by TEXT NOT NULL DEFAULT 'user',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(user_id, side, period)
+            )""")
+        conn.executemany(
+            "INSERT INTO window_decision "
+            "(user_id, side, period, decision, reason, decided_by, created_at) "
+            "VALUES (NULL,?,?,?,?,?,?)",
+            [(r["side"], r["period"], r["decision"], r["reason"],
+              r["decided_by"], r["created_at"]) for r in rows])
+        conn.commit()
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_user ON runs(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_window_user ON window_decision(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ruling_user ON ruling_decision(user_id)")
     conn.commit()
 
 
@@ -228,11 +299,14 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.executescript(SCHEMA)
     _migrate_ruling_decision_item_id(conn)
+    _migrate_users_and_scoping(conn)
     return conn
 
 
-def create_run(conn: sqlite3.Connection, label: str = "") -> int:
-    cur = conn.execute("INSERT INTO runs(label) VALUES (?)", (label,))
+def create_run(conn: sqlite3.Connection, label: str = "",
+               user_id: Optional[int] = None) -> int:
+    cur = conn.execute("INSERT INTO runs(label, user_id) VALUES (?,?)",
+                       (label, user_id))
     conn.commit()
     return cur.lastrowid
 
@@ -319,14 +393,24 @@ def is_plan_approved(conn, plan_id: int) -> bool:
     return bool(row and row["approved"])
 
 
-def latest_plan(conn):
-    """The most recently created plan row (or None)."""
+def latest_plan(conn, user_id: Optional[int] = None):
+    """The most recent plan row visible to this user (or None).
+
+    Legacy rows (runs.user_id IS NULL) are shared company history and visible
+    to everyone; new rows are private to their owner.
+    """
+    if user_id is None:
+        return conn.execute(
+            "SELECT * FROM plan ORDER BY id DESC LIMIT 1").fetchone()
     return conn.execute(
-        "SELECT * FROM plan ORDER BY id DESC LIMIT 1").fetchone()
+        """SELECT p.* FROM plan p JOIN runs r ON r.id = p.run_id
+           WHERE r.user_id IS NULL OR r.user_id = ?
+           ORDER BY p.id DESC LIMIT 1""", (user_id,)).fetchone()
 
 
-def approve_latest_plan(conn, approved_by: str = "user") -> Optional[int]:
-    row = latest_plan(conn)
+def approve_latest_plan(conn, approved_by: str = "user",
+                        user_id: Optional[int] = None) -> Optional[int]:
+    row = latest_plan(conn, user_id)
     if row is None:
         return None
     approve_plan(conn, row["id"], approved_by)
@@ -342,14 +426,30 @@ def save_run_result(conn, run_id: int, result_json: str) -> None:
     conn.commit()
 
 
-def list_runs(conn) -> list[dict]:
-    """Every run, newest first, with whether a viewable result is stored."""
-    rows = conn.execute(
-        """SELECT r.id, r.created_at, r.label, r.status,
-                  EXISTS(SELECT 1 FROM run_result rr WHERE rr.run_id = r.id)
-                      AS has_result
-           FROM runs r ORDER BY r.id DESC""").fetchall()
+def list_runs(conn, user_id: Optional[int] = None) -> list[dict]:
+    """Every run visible to this user, newest first, with whether a viewable
+    result is stored. Legacy rows (user_id NULL) are visible to everyone."""
+    if user_id is None:
+        rows = conn.execute(
+            """SELECT r.id, r.created_at, r.label, r.status,
+                      EXISTS(SELECT 1 FROM run_result rr WHERE rr.run_id = r.id)
+                          AS has_result
+               FROM runs r ORDER BY r.id DESC""").fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT r.id, r.created_at, r.label, r.status,
+                      EXISTS(SELECT 1 FROM run_result rr WHERE rr.run_id = r.id)
+                          AS has_result
+               FROM runs r
+               WHERE r.user_id IS NULL OR r.user_id = ?
+               ORDER BY r.id DESC""", (user_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def run_owner(conn, run_id: int) -> Optional[int]:
+    """The user_id that owns this run (None = legacy/shared, or no such run)."""
+    row = conn.execute("SELECT user_id FROM runs WHERE id=?", (run_id,)).fetchone()
+    return None if row is None else row["user_id"]
 
 
 def get_run_result(conn, run_id: int) -> Optional[str]:
@@ -377,28 +477,32 @@ def save_adhoc_table(conn, run_id: int, table, period: Optional[str] = None) -> 
 # --- rulings on records outside the chosen period ---------------------------
 
 def save_window_decision(conn, side: str, period: str, decision: str,
-                         reason: str = "", decided_by: str = "user") -> None:
+                         reason: str = "", decided_by: str = "user",
+                         user_id: Optional[int] = None) -> None:
     """Record a human's ruling on out-of-period records.
 
     `decision` is 'count' (genuine — roll into the opening) or 'drop' (a data
     error — exclude and leave the opening as the file states). Re-deciding the
-    same side+period replaces the previous ruling, and the timestamp moves with
-    it, so the run always reports the ruling actually in force.
+    same side+period (for the same user) replaces the previous ruling, and the
+    timestamp moves with it, so the run always reports the ruling actually in
+    force.
     """
     if decision not in ("count", "drop"):
         raise ValueError(f"decision must be 'count' or 'drop', got {decision!r}")
     conn.execute(
-        "INSERT INTO window_decision (side, period, decision, reason, decided_by) "
-        "VALUES (?,?,?,?,?) "
-        "ON CONFLICT(side, period) DO UPDATE SET "
+        "INSERT INTO window_decision "
+        "(user_id, side, period, decision, reason, decided_by) "
+        "VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(user_id, side, period) DO UPDATE SET "
         "  decision=excluded.decision, reason=excluded.reason, "
         "  decided_by=excluded.decided_by, created_at=datetime('now')",
-        (side, period, decision, reason, decided_by))
+        (user_id, side, period, decision, reason, decided_by))
     conn.commit()
 
 
 def save_ruling_decision(conn, item_id: str, period: str, decision: str,
-                         note: str = "", decided_by: str = "reviewer") -> None:
+                         note: str = "", decided_by: str = "reviewer",
+                         user_id: Optional[int] = None) -> None:
     """A human's verdict on ONE of the investigator's rulings.
 
     This is the signature the whole design promises: the AI proposes, a person
@@ -416,26 +520,34 @@ def save_ruling_decision(conn, item_id: str, period: str, decision: str,
     if decision not in ("accept", "reject"):
         raise ValueError(f"decision must be 'accept' or 'reject', got {decision!r}")
     conn.execute(
-        "INSERT INTO ruling_decision (item_id, period, decision, note, decided_by) "
-        "VALUES (?,?,?,?,?) "
-        "ON CONFLICT(item_id, period) DO UPDATE SET "
+        "INSERT INTO ruling_decision "
+        "(user_id, item_id, period, decision, note, decided_by) "
+        "VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(user_id, item_id, period) DO UPDATE SET "
         "  decision=excluded.decision, note=excluded.note, "
         "  decided_by=excluded.decided_by, created_at=datetime('now')",
-        (item_id, period, decision, note, decided_by))
+        (user_id, item_id, period, decision, note, decided_by))
     conn.commit()
 
 
-def ruling_decisions(conn) -> dict:
-    """Every reviewer verdict in force, keyed by item_id -> {...}.
+def ruling_decisions(conn, user_id: Optional[int] = None) -> dict:
+    """Every reviewer verdict in force for this user, keyed by item_id -> {...}.
 
     A handful of pre-migration rows may carry only `amount_key` (no item_id) —
     those are returned keyed by that amount, exactly as before, so a decision
     made before this migration is not silently dropped. Every row written from
-    here on has an item_id and is keyed by it.
+    here on has an item_id and is keyed by it. Legacy rows (user_id NULL) are
+    shared history and always included.
     """
-    rows = conn.execute(
-        "SELECT item_id, amount_key, period, decision, note, decided_by, created_at "
-        "FROM ruling_decision").fetchall()
+    if user_id is None:
+        rows = conn.execute(
+            "SELECT item_id, amount_key, period, decision, note, decided_by, created_at "
+            "FROM ruling_decision").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT item_id, amount_key, period, decision, note, decided_by, created_at "
+            "FROM ruling_decision WHERE user_id IS NULL OR user_id = ?",
+            (user_id,)).fetchall()
     out = {}
     for r in rows:
         key = r["item_id"] or r["amount_key"]
@@ -447,9 +559,63 @@ def ruling_decisions(conn) -> dict:
     return out
 
 
-def window_decisions(conn) -> dict:
-    """Every ruling in force, keyed (side, period) -> {decision, reason, ...}."""
-    rows = conn.execute(
-        "SELECT side, period, decision, reason, decided_by, created_at "
-        "FROM window_decision").fetchall()
+def window_decisions(conn, user_id: Optional[int] = None) -> dict:
+    """Every ruling in force for this user, keyed (side, period) -> {...}.
+    Legacy rows (user_id NULL) are shared history and always included."""
+    if user_id is None:
+        rows = conn.execute(
+            "SELECT side, period, decision, reason, decided_by, created_at "
+            "FROM window_decision").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT side, period, decision, reason, decided_by, created_at "
+            "FROM window_decision WHERE user_id IS NULL OR user_id = ?",
+            (user_id,)).fetchall()
     return {(r["side"], r["period"]): dict(r) for r in rows}
+
+
+# --- users -------------------------------------------------------------------
+
+def create_user(conn, username: str, pass_hash: str, salt: str,
+                role: str = "member", display_name: str = "") -> int:
+    """Create a user account. Returns the new id. Raises on duplicate username."""
+    if role not in ("member", "admin"):
+        raise ValueError(f"role must be 'member' or 'admin', got {role!r}")
+    cur = conn.execute(
+        "INSERT INTO users(username, pass_hash, salt, display_name, role) "
+        "VALUES (?,?,?,?,?)",
+        (username, pass_hash, salt, display_name or None, role))
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_user_by_username(conn, username: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM users WHERE username=?",
+                        (username,)).fetchone()
+
+
+def get_user_by_id(conn, user_id: int) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM users WHERE id=?",
+                        (user_id,)).fetchone()
+
+
+def list_users(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, username, display_name, role, active, created_at "
+        "FROM users ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_user_active(conn, user_id: int, active: bool) -> None:
+    conn.execute("UPDATE users SET active=? WHERE id=?", (int(active), user_id))
+    conn.commit()
+
+
+def set_user_password(conn, user_id: int, pass_hash: str, salt: str) -> None:
+    conn.execute("UPDATE users SET pass_hash=?, salt=? WHERE id=?",
+                 (pass_hash, salt, user_id))
+    conn.commit()
+
+
+def user_count(conn) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]

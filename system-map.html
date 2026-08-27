@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OYO Recon — System Map</title>
+<style>
+  :root{
+    --bg:#0c0f14; --panel:#13171e; --panel2:#0e1217; --card:#171c24;
+    --line:#262c35; --line2:#323a45; --ink:#e8edf3; --dim:#9aa4b1; --faint:#5d6671;
+    --data:#5b9cf0; --ctrl:#e0b352; --ai:#b287f0; --store:#4cc274; --util:#7a838f;
+    --src:#ef7fb6; --claude:#d98968; --dark:#ef5a52; --accent:#5b9cf0;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:"Inter","Segoe UI",system-ui,sans-serif;font-size:13px;overflow:hidden;
+    -webkit-font-smoothing:antialiased}
+  #wrap{display:flex;height:100%}
+  #board{position:relative;flex:1;overflow:auto;
+    background:radial-gradient(circle at 1px 1px,#161b22 1px,transparent 0) 0 0/30px 30px,
+    radial-gradient(1400px 700px at 25% -5%,#101620 0%,var(--bg) 65%)}
+  #canvas{position:relative;width:1880px;height:1140px}
+  .stage{position:absolute;top:0;height:100%;display:flex;align-items:flex-start;justify-content:center;
+    padding-top:8px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#39424e;
+    font-weight:700;pointer-events:none;border-left:1px dashed #1a2029}
+  svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .wbase{fill:none;stroke-width:1.8;cursor:pointer;pointer-events:stroke;transition:opacity .18s}
+  .wbase.cut{stroke-dasharray:4 5}
+  .flow{fill:none;stroke-width:2.4;stroke-linecap:round;stroke-dasharray:0.1 14;
+    animation:flow 1.4s linear infinite;pointer-events:none}
+  @keyframes flow{from{stroke-dashoffset:0}to{stroke-dashoffset:-14}}
+  .node{position:absolute;width:178px;min-height:52px;background:linear-gradient(180deg,var(--card),#10151c);
+    border:1px solid var(--line);border-radius:11px;padding:9px 12px;cursor:grab;
+    box-shadow:0 4px 14px #00000055;user-select:none;border-left:3px solid var(--line2);
+    transition:opacity .18s,box-shadow .15s,border-color .15s}
+  .node:hover{box-shadow:0 6px 20px #0009;border-color:#3d4753}
+  .node:active{cursor:grabbing}
+  .node::before,.node::after{content:"";position:absolute;top:50%;width:8px;height:8px;
+    border-radius:50%;background:#39424e;transform:translateY(-50%);border:2px solid var(--panel2)}
+  .node::before{left:-5px} .node::after{right:-5px}
+  .node .t{font-weight:650;font-size:12.5px;line-height:1.15;letter-spacing:.01em}
+  .node .s{color:var(--dim);font-size:10.5px;margin-top:3px;line-height:1.2;font-family:ui-monospace,monospace}
+  .node.dark{opacity:.3} .node.dark::after{background:var(--dark)}
+  .node.faded{opacity:.16}
+  .node.sel{border-color:#fff;box-shadow:0 0 0 1px #fff,0 0 22px #ffffff33,0 6px 20px #0009}
+  .node.pick{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .k-src{border-left-color:var(--src)} .k-data{border-left-color:var(--data)}
+  .k-ctrl{border-left-color:var(--ctrl)} .k-ai{border-left-color:var(--ai)}
+  .k-store{border-left-color:var(--store)} .k-util{border-left-color:var(--util)}
+  .k-entry{border-left-color:#6fb0ef} .k-actor{border-left-color:#cfd6de}
+  .k-claude{border-left-color:var(--claude)}
+
+  #side{width:372px;min-width:372px;background:var(--panel);border-left:1px solid var(--line);
+    display:flex;flex-direction:column;height:100%}
+  .head{padding:15px 18px 10px}
+  .head h1{font-size:14.5px;margin:0;font-weight:700;display:flex;align-items:center;gap:8px}
+  .head p{margin:5px 0 0;color:var(--dim);font-size:11.5px;line-height:1.4}
+  #tools{padding:0 18px 12px;display:flex;flex-wrap:wrap;gap:6px}
+  .btn{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;
+    padding:6px 11px;cursor:pointer;font-size:12px;font-weight:550;transition:.12s}
+  .btn:hover{border-color:var(--line2)}
+  .btn.on{background:var(--accent);border-color:var(--accent);color:#06203f}
+  #tabs{display:flex;gap:0;padding:0 18px;border-bottom:1px solid var(--line)}
+  .tab{flex:1;text-align:center;padding:11px 0 10px;cursor:pointer;font-size:12.5px;font-weight:600;
+    color:var(--dim);border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab.on{color:var(--ink);border-bottom-color:var(--accent)}
+  .panel{flex:1;display:none;flex-direction:column;min-height:0}
+  .panel.on{display:flex}
+
+  #detail{overflow:auto;padding:16px 18px;flex:1}
+  .tag{display:inline-block;font-size:9.5px;letter-spacing:.07em;text-transform:uppercase;
+    padding:3px 9px;border-radius:20px;font-weight:700;margin-bottom:9px}
+  #detail h2{font-size:16px;margin:0 0 3px;letter-spacing:.01em}
+  #detail .file{color:var(--faint);font-size:11px;font-family:ui-monospace,monospace;margin-bottom:11px}
+  #detail .role{color:#c6cf da;color:#c6cfda;font-size:13px;margin-bottom:10px;font-weight:550}
+  #detail p{margin:0 0 10px;line-height:1.55;font-size:12.5px;color:#cdd5de}
+  #detail .kv{font-size:12px;color:var(--dim);margin-top:7px}
+  #detail .kv b{color:var(--ink);font-weight:600}
+  .cutbox{background:#241317;border:1px solid #54262a;border-radius:9px;padding:10px 12px;
+    font-size:12px;line-height:1.5;margin-top:10px;color:#f0c9cb}
+  .cutbox b{color:#ff9a93}
+  .empty{color:var(--dim);font-size:12.5px;line-height:1.6}
+  .empty b{color:var(--ink)}
+  #impact{padding:0 18px 16px;border-top:1px solid var(--line)}
+  #impact .h{font-weight:700;margin:13px 0 7px;font-size:10px;letter-spacing:.06em;
+    text-transform:uppercase;color:var(--dim)}
+  .item{padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--card)}
+  .item b{color:#fff}
+  .item.ok{color:var(--store);border-color:#1e4d33;background:#0f1c15}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  textarea{width:100%;height:96px;background:var(--panel2);color:var(--ink);border:1px solid var(--line);
+    border-radius:8px;font-family:ui-monospace,monospace;font-size:11px;padding:9px;display:none;margin-top:10px}
+
+  /* guide / chat */
+  #guide{flex:1;min-height:0}
+  #chatlog{flex:1;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+  .msg{max-width:90%;padding:9px 12px;border-radius:13px;font-size:12.5px;line-height:1.5}
+  .msg.you{align-self:flex-end;background:var(--accent);color:#06203f;border-bottom-right-radius:4px;font-weight:550}
+  .msg.bot{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px;color:#d7dee6}
+  .msg.bot b{color:#fff} .msg.bot i{color:var(--dim)}
+  .msg.bot code{font-size:10.5px;word-break:break-all;color:var(--dim)}
+  #qchips{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px 4px;border-top:1px solid var(--line)}
+  .qchip{font-size:11px;padding:5px 11px;border:1px solid var(--line);border-radius:20px;
+    cursor:pointer;color:var(--dim);background:var(--card);transition:.12s}
+  .qchip:hover{border-color:var(--accent);color:var(--ink)}
+  #chatbar{display:flex;gap:7px;padding:10px 16px 14px}
+  #chatin{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:9px;color:var(--ink);
+    padding:9px 11px;font-size:12.5px;font-family:inherit;outline:none}
+  #chatin:focus{border-color:var(--accent)}
+  .claudebtn{background:var(--claude);border-color:var(--claude);color:#1f0f08;font-weight:700}
+  #legend{padding:10px 18px;border-top:1px solid var(--line);color:var(--dim);font-size:10.5px;line-height:2}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="board"><div id="canvas"><svg id="wires"></svg></div></div>
+  <div id="side">
+    <div class="head">
+      <h1>🔌 OYO Recon — system map</h1>
+      <p>Click a chip or wire — everything unrelated dims so you can follow it. Drag to rearrange.</p>
+    </div>
+    <div id="tools">
+      <button class="btn on" data-mode="move">✋ Move</button>
+      <button class="btn" data-mode="cut">✂️ Cut</button>
+      <button class="btn" data-mode="wire">➕ Wire</button>
+      <button class="btn" id="reset">↺ Reset</button>
+      <button class="btn" id="export">⬇ Export</button>
+    </div>
+    <div id="tabs">
+      <div class="tab on" data-tab="inspect">🔍 Inspect</div>
+      <div class="tab" data-tab="guide">💬 Map guide</div>
+    </div>
+    <div class="panel on" id="p-inspect">
+      <div id="detail"></div>
+      <div id="impact"></div>
+      <textarea id="dump" readonly></textarea>
+    </div>
+    <div class="panel" id="p-guide">
+      <div id="guide" style="display:flex;flex-direction:column;min-height:0;flex:1">
+        <div id="chatlog"></div>
+        <div id="qchips">
+          <span class="qchip">Explain the whole flow</span>
+          <span class="qchip">What does facts do?</span>
+          <span class="qchip">What breaks if I cut the gate?</span>
+          <span class="qchip">Why can't the AI hallucinate?</span>
+          <span class="qchip">How do I host it?</span>
+        </div>
+        <div id="chatbar">
+          <input id="chatin" placeholder="Ask about the system…" autocomplete="off">
+          <button class="btn" id="chatsend">Send</button>
+        </div>
+        <div style="padding:0 16px 14px">
+          <button class="btn claudebtn" id="chatclaude" style="width:100%">Ask Claude Code (copies context)</button>
+        </div>
+      </div>
+    </div>
+    <div id="legend">
+      <span class="dot" style="background:var(--src)"></span>source &nbsp;
+      <span class="dot" style="background:var(--data)"></span>data &nbsp;
+      <span class="dot" style="background:var(--ctrl)"></span>control &nbsp;
+      <span class="dot" style="background:var(--ai)"></span>AI &nbsp;
+      <span class="dot" style="background:var(--store)"></span>storage &nbsp;
+      <span class="dot" style="background:var(--util)"></span>util &nbsp;
+      <span class="dot" style="background:var(--claude)"></span>Claude Code
+    </div>
+  </div>
+</div>
+<script>
+/*__DATA_START__  (a /circuit-map skill replaces everything between these markers per repo) */
+const STAGES = [
+  {label:"Inputs", x:0,   w:210},
+  {label:"Parse",  x:210, w:230},
+  {label:"Ingest", x:440, w:260},
+  {label:"Reason", x:700, w:250},
+  {label:"Plan",   x:950, w:250},
+  {label:"Decide & reconcile", x:1200, w:250},
+  {label:"Output", x:1450, w:430},
+];
+const NODES = [
+  {id:"user",  t:"You",            s:"browser / terminal", x:30,  y:40,  k:"actor"},
+  {id:"claude",t:"Claude Code",    s:"co-planner (human seat)",x:760,y:100,k:"claude"},
+  {id:"web",   t:"web.py",         s:"FastAPI + SPA /api/*",x:230, y:20,  k:"entry"},
+  {id:"cli",   t:"cli.py",         s:"command line",       x:230, y:96,  k:"entry"},
+  {id:"service",t:"service.py",    s:"shared workflow",    x:440, y:56,  k:"ctrl"},
+  {id:"backup",t:"backup.py",      s:"Supabase zip (opt)", x:230, y:830, k:"store"},
+
+  {id:"f_stmt",t:"Bank statement", s:"*.pdf",              x:25,  y:330, k:"src"},
+  {id:"f_cash",t:"Cashbook",       s:"*cashbook*.xlsx",    x:25,  y:412, k:"src"},
+  {id:"f_adhoc",t:"Payroll files", s:"adhoc/to-bank .xlsx",x:25,  y:494, k:"src"},
+  {id:"money", t:"money.py",       s:"parse_money (Decimal)",x:25,y:620, k:"util"},
+  {id:"dates", t:"dates.py",       s:"parse_date/period_key",x:25,y:700, k:"util"},
+  {id:"config",t:"config.py",      s:"settings (knobs/keys)",x:25,y:790, k:"util"},
+
+  {id:"p_stmt",t:"statement.py",   s:"parse_statement",    x:250, y:330, k:"data"},
+  {id:"p_cash",t:"cashbook.py",    s:"parse_cashbook",     x:250, y:412, k:"data"},
+  {id:"p_adhoc",t:"adhoc.py",      s:"parse_adhoc",        x:250, y:494, k:"data"},
+  {id:"ai_map",t:"ai.map_columns", s:"AI column fallback", x:250, y:606, k:"ai"},
+
+  {id:"ingest",t:"pipeline.ingest",s:"→ IngestBundle",     x:485, y:412, k:"data"},
+  {id:"facts", t:"facts.build_facts",s:"→ Facts (grounded)",x:730,y:412, k:"data"},
+  {id:"batch_try",t:"batch.try_options",s:"salary dry-run",x:730, y:255, k:"data"},
+
+  {id:"ai_an", t:"ai.run_analysis",s:"OpenAI judgment",    x:730, y:606, k:"ai"},
+  {id:"verify",t:"verification.verify",s:"grounds AI nums",x:975, y:606, k:"ai"},
+
+  {id:"plan",  t:"planning.build_plan",s:"→ DraftPlan",    x:975, y:412, k:"data"},
+  {id:"storage",t:"storage.py",    s:"oyorecon.db (SQLite)",x:1230,y:330,k:"store"},
+  {id:"approve",t:"approve gate",  s:"human says OK",      x:1230, y:222, k:"ctrl"},
+
+  {id:"reconcile",t:"matching.reconcile",s:"exact→wide→grouped",x:1230,y:462,k:"data"},
+  {id:"anomaly",t:"anomaly.run_all",s:"→ exceptions",      x:1230, y:606, k:"data"},
+  {id:"tieout",t:"tieout.build_tieout",s:"books vs bank",  x:1480, y:606, k:"data"},
+  {id:"salary",t:"batch.salary_section",s:"payroll tie-out",x:1480,y:462, k:"data"},
+  {id:"report",t:"report.write_report",s:"→ Excel",        x:1480, y:330, k:"data"},
+
+  {id:"accountant",t:"accountant.run",s:"AI agent (tools)",x:940, y:800, k:"ai"},
+];
+const WIRES = [
+  ["f_stmt","p_stmt","the PDF","data","No bank lines parsed — the statement never enters the system."],
+  ["f_cash","p_cash","the cashbook xlsx","data","No cashbook — matching and tie-out have nothing to compare the bank against."],
+  ["f_adhoc","p_adhoc","payroll xlsx","data","No payroll support — salary tie-out and the unpaid-staff worklist vanish."],
+  ["money","p_stmt","exact ₦ rule","util","Statement amounts no longer cleaned to exact kobo — sums/comparisons drift."],
+  ["money","p_cash","exact ₦ rule","util","Cashbook amounts unclean — totals drift, tie-out breaks."],
+  ["money","p_adhoc","exact ₦ rule","util","Payroll totals unclean — salary checks unreliable."],
+  ["dates","p_stmt","date parsing","util","Statement dates unnormalised — date-window matching fails."],
+  ["dates","p_cash","date parsing","util","Cashbook dates unnormalised — period bucketing fails."],
+  ["ai_map","p_adhoc","column mapping","ai","Lose the AI fallback: if OYO renames payroll columns, those sheets fail to parse (exact-label only)."],
+  ["p_stmt","ingest","BankLine[]","data","IngestBundle has no statement lines."],
+  ["p_cash","ingest","CashbookResult","data","IngestBundle has no cashbook."],
+  ["p_adhoc","ingest","AdhocTable[]","data","IngestBundle has no payroll tables."],
+  ["dates","ingest","period_key","util","Periods can't be computed — coverage/months break."],
+  ["ingest","facts","IngestBundle","data","Facts can't be built — the whole plan + AI grounding collapses."],
+  ["ingest","batch_try","adhoc + bank","data","Salary dry-run has no data to try."],
+  ["ingest","reconcile","statement + cashbook rows","data","Reconcile has no records to pair."],
+  ["ingest","anomaly","the bundle","data","Anomaly detectors have no records to scan."],
+  ["ingest","tieout","the bundle","data","No books-vs-bank statement can be built."],
+  ["ingest","salary","adhoc + bank","data","Salary section has no payroll/bank to tie out."],
+  ["facts","plan","deterministic findings","data","Plan loses its deterministic floor (conflicts, sign-flips, coverage)."],
+  ["facts","ai_an","grounded FACTS only","ai","The AI sees nothing it may cite → it can't analyse, and its grounding set is empty."],
+  ["config","ai_an","API key + model","util","No key/model wired → AI is unavailable; the plan degrades to deterministic-only."],
+  ["ai_an","verify","proposed observations","ai","Nothing reaches the verifier — no AI findings flow to the plan."],
+  ["verify","ai_an","retry feedback","ai","No verify→correct loop: ungrounded AI numbers aren't caught and re-asked."],
+  ["verify","plan","verified findings + flags","ai","Plan loses AI findings and the 'unverified' caution flags."],
+  ["batch_try","plan","dry-run evidence","data","Plan loses the per-month salary dry-run table."],
+  ["plan","storage","save_plan (UNAPPROVED)","store","Plan is never persisted — there's nothing to approve."],
+  ["storage","approve","latest_plan","ctrl","The approve step can't find a plan to approve."],
+  ["approve","reconcile","approved=1  (THE GATE)","ctrl","THE approval gate. Reconcile refuses: 'No approved plan…'. Nothing reconciles until a human approves."],
+  ["config","reconcile","windows + thresholds","util","Reconcile loses its tuned date windows (3/30/90 days) & group-size cap."],
+  ["reconcile","anomaly","MatchResult","data","Anomaly layer can't see stale / unmatched items."],
+  ["reconcile","salary","match context","data","Salary view loses reconcile context."],
+  ["reconcile","report","matches / unmatched","data","Report's Matches & Unmatched sheets go empty."],
+  ["reconcile","storage","save_matches","store","Matches aren't archived to the database."],
+  ["anomaly","report","exceptions","data","Report's Exceptions worklist goes empty."],
+  ["anomaly","storage","save_exceptions","store","Exceptions aren't archived."],
+  ["tieout","report","reconciliation statement","data","Report loses its headline books-vs-bank statement."],
+  ["salary","report","payroll tie-out","data","Report loses the Salary sheet + unpaid worklist."],
+  ["report","storage","run_result summary","store","Past runs become unviewable (the archive stays empty)."],
+  ["user","web","HTTP","ctrl","Your browser can't reach the app."],
+  ["user","cli","commands","ctrl","No command-line access."],
+  ["web","service","calls","ctrl","The web API can't drive the workflow."],
+  ["cli","service","calls","ctrl","The CLI can't drive the workflow."],
+  ["service","ingest","settings.data_dir","ctrl","The workflow can't trigger ingest."],
+  ["service","plan","make_plan()","ctrl","No way to build a plan."],
+  ["service","reconcile","run_reconcile()","ctrl","No way to launch a reconcile."],
+  ["web","accountant","/api/ask question","ctrl","The 'ask the accountant' feature is unreachable."],
+  ["web","backup","backup_async","store","Changes aren't backed up (data lost on a hosting restart)."],
+  ["backup","storage","zip db + files","store","No restore-on-boot — ephemeral hosting wipes the records."],
+  ["config","accountant","API key + model","util","The accountant has no OpenAI key/model — it returns a clean error."],
+  ["accountant","ingest","tool: ingest_summary","ai","The accountant can't survey the records."],
+  ["accountant","reconcile","tool: anomalies / search","ai","The accountant can't investigate matches/anomalies."],
+  ["accountant","tieout","tool: recon_statement","ai","The accountant can't read the books-vs-bank gaps."],
+  ["accountant","salary","tool: salary_tieout","ai","The accountant can't tie out payroll."],
+  ["user","claude","you + Claude together","claude","You lose your co-planner."],
+  ["plan","claude","draft plan + its questions","claude","Claude can't see the draft to help you review it or sharpen the questions."],
+  ["claude","plan","your feedback → rebuild","claude","Your replies don't flow back to rebuild the draft (build_plan's feedback)."],
+  ["claude","approve","reviewed → you approve","claude","No human-in-the-loop review before the approval gate."],
+  ["accountant","claude","ask_human(question)","claude","The accountant's ask_human reaches no one to answer."],
+  ["claude","accountant","answer (testimony)","claude","Claude's answers don't return to the accountant (every figure is still re-verified by code)."],
+];
+const INFO = {
+ user:{role:"The operator — you.",file:"(human)",body:"Upload the three record files, read the draft plan, answer its questions, approve it, then run the reconcile and read the report. The system is built around a human deciding — it never auto-acts."},
+ claude:{role:"Your co-planner, in the system's 'human' seat.",file:"(you + Claude Code)",body:"The system already calls on a human in two places: the plan raises QUESTIONS, and the AI accountant can call ask_human mid-investigation. This chip is you, working with Claude Code, filling that seat — reading the draft, sharpening questions, writing the feedback that rebuilds the plan, and answering the accountant. Anything Claude says is treated as TESTIMONY, not proof — the code still re-verifies every figure."},
+ web:{role:"The local web app (FastAPI) + dashboard.",file:"oyorecon/web.py",body:"Serves the single-page dashboard and a thin JSON API (/api/state, /api/plan, /api/reconcile, /api/ask). No maths here — it just calls service.py and the accountant. Has an optional password gate and auto-backup hooks for hosting."},
+ cli:{role:"The command-line entry point.",file:"oyorecon/cli.py",body:"Runs the exact same workflow as the web screen, for terminal use. Both go through service.py so they can never drift apart."},
+ service:{role:"The shared workflow — one path for web AND CLI.",file:"oyorecon/service.py",body:"Holds the four steps in one place: list_inputs → make_plan → approve_plan → run_reconcile. Returns plain data, never prints, so the caller decides how to show it."},
+ backup:{role:"Survival for throwaway hosting.",file:"oyorecon/backup.py",body:"After anything important changes it zips the db + files to Supabase; on boot, if the disk looks wiped, it pulls the last backup back. OFF unless SUPABASE keys are set — and unnecessary on a VPS, where the disk is already permanent."},
+ f_stmt:{role:"The bank statement PDF — the bank's truth.",file:"data/*.pdf",body:"Dropped into the data/ folder. The authoritative record of what actually moved through the account."},
+ f_cash:{role:"The office cashbook — the books' truth.",file:"data/*cashbook*.xlsx",body:"An Excel category matrix: what the office recorded, by category, month by month."},
+ f_adhoc:{role:"Payroll / 'to bank' support files.",file:"data/adhoc*.xlsx",body:"Who was meant to be paid and how much — the checklist the salary tie-out works against."},
+ money:{role:"The exact-money rail.",file:"oyorecon/money.py",body:"parse_money turns '₦33,447,444.29' (and Excel's float dust) into a signed Decimal quantised to the kobo. EVERY amount passes through here. Never float — proven to reproduce the bank's own closing balance to the kobo."},
+ dates:{role:"The date rail.",file:"oyorecon/dates.py",body:"Normalises every source's date format to a real date; period_key buckets a date into its YYYY-MM month. Everything funnels through here so the rest of the system never touches a raw date string."},
+ config:{role:"The settings chip — the machine's knobs.",file:"oyorecon/config.py",body:"One place for paths, the matching windows (3-day tight, 30-day carry-forward, 90-day staleness), the group-size cap, and the AI model/key names. Tuning these tunes the whole machine — this is what you'd adjust per client."},
+ p_stmt:{role:"Reads the bank statement PDF.",file:"oyorecon/parsers/statement.py",body:"Turns the PDF into BankLine rows (date, narration, signed amount, running balance) and pulls the stated opening/closing from the header. Can prove its reading by reproducing the bank's own running balance."},
+ p_cash:{role:"Reads the cashbook matrix.",file:"oyorecon/parsers/cashbook.py",body:"Unpivots the category cells into individual entries and proves the running balance against the book's own checkpoint rows — so a misread is caught, not trusted."},
+ p_adhoc:{role:"Reads the payroll sheets.",file:"oyorecon/parsers/adhoc.py",body:"Maps columns by header label; if OYO's wording changes, it falls back to ai.map_columns and then RE-CHECKS that guess against the real cell values before trusting it."},
+ ai_map:{role:"AI fallback for messy payroll headers.",file:"oyorecon/ai.py · map_columns_ai",body:"When column labels don't match, the AI guesses which column is name/amount/gross/PAYE/net. Only a proposal — the parser verifies it against real values. No API key → skipped, deterministic-only."},
+ ingest:{role:"Finds, classifies & parses everything → one bundle.",file:"oyorecon/pipeline.py · ingest",body:"Globs the data/ folder, classifies each file by name, parses it, and returns one IngestBundle. Deterministic — no AI, no maths beyond parsing. A corrupt file is recorded, never fatal."},
+ facts:{role:"The grounded truth the AI is allowed to see.",file:"oyorecon/facts.py · build_facts",body:"Per-category totals, sign-flips, conflicts, coverage, integrity proofs — and the SET of every legitimate figure. The AI may only cite numbers that appear here. This single rule is why the system can't hallucinate money."},
+ batch_try:{role:"The salary dry-run.",file:"oyorecon/batch.py · try_options",body:"For each month, tries each payroll file against the bank and shows the evidence: does the total match a single bulk transfer, and by how much? Nothing is committed — it's there to inform the human's decision."},
+ ai_an:{role:"The planning AI (OpenAI) — judgment, never arithmetic.",file:"oyorecon/ai.py · run_analysis",body:"Reads the FACTS, proposes discrepancies + questions as JSON, may only quote grounded numbers. Runs a bounded propose→verify→retry loop. No key → the plan is deterministic-only and the app still works."},
+ verify:{role:"The grounding check on the AI.",file:"oyorecon/verification.py · verify",body:"Every number the AI cited must exist in the facts. Ungrounded ones bounce back for a retry, then get flagged 'unverified' — never silently trusted, never dropped. This is the 'code verifies' half of the design."},
+ plan:{role:"Assembles the draft a human reviews.",file:"oyorecon/planning.py · build_plan",body:"Combines deterministic findings (always there), the salary dry-run, verified AI findings, clearly-marked AI suspicions, and questions to answer. Saved to the database UNAPPROVED."},
+ storage:{role:"The system's memory (one SQLite file).",file:"oyorecon/storage.py",body:"Holds runs, parsed lines, the plan + its approval flag, matches, exceptions, and each run's full result. Money stored as exact TEXT, never float. This is what makes past runs viewable."},
+ approve:{role:"The approval gate — the heart of the design.",file:"service.approve_plan + storage",body:"A human (you) must approve the saved plan. Until then, reconcile REFUSES to run. 'AI proposes, code verifies, human decides' — this chip is the 'human decides'."},
+ reconcile:{role:"Pairs bank lines to cashbook rows, in tiers.",file:"oyorecon/matching.py · reconcile",body:"Tight exact (≤3 days) → wide exact (carry-forward ≤30 days) → grouped (N:1 / 1:N subset-sums). Invariant, enforced and tested: every item ends up in exactly one match OR one unmatched list — never both, never neither."},
+ anomaly:{role:"Turns suspicious patterns into review signals.",file:"oyorecon/anomaly.py · run_all",body:"Rules-first: duplicates, reversals, implausible dates, cashbook breaks, stale outstanding. Each carries a 0–100 risk, a plain reason, and blame (SYSTEM / RECORD / UNKNOWN). Signals to review — never accusations, never auto-corrections."},
+ tieout:{role:"The actual reconciliation statement.",file:"oyorecon/tieout.py · build_tieout",body:"Proves books vs bank month by month: opening gap + sum of monthly movements = closing gap. It does NOT pretend they tie — it quantifies every gap honestly so a human can explain each piece."},
+ salary:{role:"The full payroll tie-out for the report.",file:"oyorecon/batch.py · salary_section",body:"Per month: support total vs the closest bulk transfer (and how far off), % of staff matched individually, an honest verdict, and the NAMED list of staff whose payment wasn't found."},
+ report:{role:"The auditable Excel output.",file:"oyorecon/report.py · write_report",body:"Uses LIVE Excel formulas (SUM/COUNTIF), not hard-coded totals, so an auditor can click any number and see how it was derived. Sheets: Reconciliation, Summary, Exceptions, Matches, Unmatched, Salary."},
+ accountant:{role:"The AI accountant — an agentic tool-calling loop.",file:"oyorecon/accountant.py · run_accountant",body:"The model plans, investigates and explains like a forensic accountant — but it CANNOT calculate. Every tool wraps the deterministic code, and every number it reports is checked against what the tools actually emitted. Keeps a full audit trail. (This is the long-running loop that needs a VPS to host.)"},
+};
+/*__DATA_END__*/
+
+const COLOR={data:"--data",ctrl:"--ctrl",ai:"--ai",store:"--store",util:"--util",src:"--src",claude:"--claude",entry:"--data",actor:"--actor"};
+const KLABEL={data:"data",ctrl:"control",ai:"AI",store:"storage",util:"utility",src:"source",claude:"Claude Code",entry:"entry",actor:"actor"};
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const NMAP={}; NODES.forEach(n=>NMAP[n.id]=n);
+const canvas=document.getElementById("canvas"), svg=document.getElementById("wires");
+const pos={}; NODES.forEach(n=>pos[n.id]={x:n.x,y:n.y});
+let wires=WIRES.map((w,i)=>({id:"w"+i,from:w[0],to:w[1],lbl:w[2],kind:w[3],cut:w[4],off:false,added:false}));
+let mode="move", pickFrom=null, sel=null, live=new Set();
+
+// stage bands
+STAGES.forEach(s=>{const d=document.createElement("div");d.className="stage";
+  d.style.left=s.x+"px";d.style.width=s.w+"px";d.textContent=s.label;canvas.appendChild(d);});
+
+function makeNodes(){
+  NODES.forEach(n=>{
+    const d=document.createElement("div");
+    d.className="node k-"+n.k; d.id="n-"+n.id;
+    d.style.left=pos[n.id].x+"px"; d.style.top=pos[n.id].y+"px";
+    d.innerHTML='<div class="t">'+n.t+'</div><div class="s">'+n.s+'</div>';
+    d.addEventListener("mousedown",e=>onNodeDown(e,n.id));
+    canvas.appendChild(d);
+  });
+}
+const nodeEl=id=>document.getElementById("n-"+id);
+function port(id,side){const el=nodeEl(id),x=pos[id].x,y=pos[id].y,w=el.offsetWidth,h=el.offsetHeight;
+  return side==="out"?{x:x+w,y:y+h/2}:{x:x,y:y+h/2};}
+const dPath=(a,b)=>{const dx=Math.max(42,Math.abs(b.x-a.x)*0.5);
+  return "M"+a.x+","+a.y+" C"+(a.x+dx)+","+a.y+" "+(b.x-dx)+","+b.y+" "+b.x+","+b.y;};
+
+function activeSet(){
+  if(!sel)return null;
+  if(sel.t==="node"){const s=new Set([sel.id]);
+    wires.forEach(w=>{if(w.from===sel.id)s.add(w.to);if(w.to===sel.id)s.add(w.from);});return s;}
+  const w=wires.find(x=>x.id===sel.id);return w?new Set([w.from,w.to]):new Set();
+}
+function wireActive(w){ if(!sel)return true;
+  if(sel.t==="wire")return w.id===sel.id;
+  return w.from===sel.id||w.to===sel.id; }
+
+function drawWires(){
+  svg.innerHTML="";
+  wires.forEach(w=>{
+    const a=port(w.from,"out"),b=port(w.to,"in"),d=dPath(a,b),col=css(COLOR[w.kind]||"--data");
+    const act=wireActive(w);
+    const base=document.createElementNS("http://www.w3.org/2000/svg","path");
+    base.setAttribute("d",d); base.setAttribute("class","wbase"+(w.off?" cut":""));
+    base.setAttribute("stroke",col);
+    base.style.opacity = w.off?(act?.45:.06) : (act?(sel?.9:.34):.05);
+    base.style.strokeWidth = (sel&&act)?"3":"1.8";
+    base.addEventListener("click",e=>{e.stopPropagation();onWireClick(w);});
+    svg.appendChild(base);
+    if(!w.off && act && live.has(w.from)){
+      const fl=document.createElementNS("http://www.w3.org/2000/svg","path");
+      fl.setAttribute("d",d); fl.setAttribute("class","flow"); fl.setAttribute("stroke",col);
+      svg.appendChild(fl);
+    }
+  });
+}
+
+const SOURCES=new Set(["user","f_stmt","f_cash","f_adhoc","money","dates","config"]);
+function powered(){
+  const adj={}; NODES.forEach(n=>adj[n.id]=[]);
+  wires.forEach(w=>{if(!w.off)adj[w.from].push(w.to);});
+  const seen=new Set(SOURCES),q=[...SOURCES];
+  while(q.length){const c=q.shift();(adj[c]||[]).forEach(t=>{if(!seen.has(t)){seen.add(t);q.push(t);}});}
+  return seen;
+}
+function refresh(){
+  live=powered(); drawWires();
+  const aset=activeSet();
+  NODES.forEach(n=>{const el=nodeEl(n.id);
+    el.classList.toggle("dark",!live.has(n.id));
+    el.classList.toggle("faded",!!aset&&!aset.has(n.id));
+    el.classList.toggle("sel",sel&&sel.t==="node"&&sel.id===n.id);});
+  renderDetail(); renderImpact();
+}
+
+function renderDetail(){
+  const el=document.getElementById("detail");
+  if(!sel){el.innerHTML='<div class="empty">👆 <b>Click any chip</b> to read what that script does — '+
+    'or <b>any wire</b> to see what flows through it and what breaks if it\'s cut. '+
+    'Everything unrelated dims so you can follow one path at a time.<br><br>'+
+    'The travelling dots are data moving in its real direction.</div>';return;}
+  if(sel.t==="node"){
+    const n=NMAP[sel.id],i=INFO[sel.id]||{role:"",file:"",body:""},col=css(COLOR[n.k]||"--data");
+    el.innerHTML='<span class="tag" style="background:'+col+'22;color:'+col+'">'+(KLABEL[n.k]||n.k)+'</span>'+
+      '<h2>'+n.t+'</h2><div class="file">'+i.file+'</div>'+
+      '<div class="role">'+i.role+'</div><p>'+i.body+'</p>';
+  }else{
+    const w=wires.find(x=>x.id===sel.id);if(!w)return;const col=css(COLOR[w.kind]||"--data");
+    el.innerHTML='<span class="tag" style="background:'+col+'22;color:'+col+'">'+(KLABEL[w.kind]||w.kind)+' wire</span>'+
+      '<h2>'+NMAP[w.from].t+' → '+NMAP[w.to].t+'</h2>'+
+      '<div class="kv"><b>Carries:</b> '+w.lbl+'</div>'+
+      '<div class="kv"><b>Status:</b> '+(w.off?'✂️ cut':(w.added?'➕ added (not in real code)':'connected'))+'</div>'+
+      '<div class="cutbox"><b>If cut →</b> '+w.cut+'</div>'+
+      '<div class="kv" style="margin-top:10px">Switch to ✂️ Cut, then click the wire to sever / restore it.</div>';
+  }
+}
+function renderImpact(){
+  const el=document.getElementById("impact");
+  const cutW=wires.filter(w=>w.off),addW=wires.filter(w=>w.added),dark=NODES.filter(n=>!live.has(n.id)).map(n=>n.t);
+  let h="";
+  if(!cutW.length&&!addW.length)h+='<div class="h">Status</div><div class="item ok">✓ Original wiring — everything is powered and flowing.</div>';
+  if(cutW.length){h+='<div class="h">✂️ Cut wires</div>';
+    cutW.forEach(w=>h+='<div class="item"><b>'+NMAP[w.from].t+' → '+NMAP[w.to].t+'</b><br>'+w.cut+'</div>');}
+  if(addW.length){h+='<div class="h">➕ New wires</div>';
+    addW.forEach(w=>h+='<div class="item"><b>'+NMAP[w.from].t+' → '+NMAP[w.to].t+'</b><br><span style="color:var(--dim)">Not in the real code. Export &amp; send to Claude Code.</span></div>');}
+  if(dark.length)h+='<div class="h">⚠ Unpowered</div><div class="item"><span class="dot" style="background:var(--dark)"></span>'+dark.join(", ")+'</div>';
+  el.innerHTML=h;
+}
+
+// interaction
+let drag=null;
+function onNodeDown(e,id){
+  if(mode==="wire"){e.preventDefault();
+    if(!pickFrom){pickFrom=id;nodeEl(id).classList.add("pick");}
+    else{if(pickFrom!==id&&!wires.some(w=>w.from===pickFrom&&w.to===id))
+        wires.push({id:"w"+Date.now(),from:pickFrom,to:id,lbl:"new",kind:"data",cut:"(new wire — describe its intent)",off:false,added:true});
+      nodeEl(pickFrom).classList.remove("pick");pickFrom=null;refresh();}return;}
+  drag={id,sx:e.clientX,sy:e.clientY,ox:pos[id].x,oy:pos[id].y,moved:false};e.preventDefault();
+}
+window.addEventListener("mousemove",e=>{if(!drag)return;
+  if(Math.abs(e.clientX-drag.sx)+Math.abs(e.clientY-drag.sy)>4)drag.moved=true;
+  pos[drag.id].x=Math.max(0,drag.ox+(e.clientX-drag.sx));pos[drag.id].y=Math.max(0,drag.oy+(e.clientY-drag.sy));
+  const el=nodeEl(drag.id);el.style.left=pos[drag.id].x+"px";el.style.top=pos[drag.id].y+"px";drawWires();});
+window.addEventListener("mouseup",()=>{if(drag&&!drag.moved){sel={t:"node",id:drag.id};refresh();}drag=null;});
+function onWireClick(w){if(mode==="cut")w.off=!w.off;sel={t:"wire",id:w.id};refresh();}
+document.getElementById("board").addEventListener("click",e=>{
+  if(e.target.id==="board"||e.target.id==="canvas"||e.target.id==="wires"){sel=null;refresh();}});
+document.addEventListener("keydown",e=>{if(e.key==="Delete"&&sel&&sel.t==="wire"){
+  const w=wires.find(x=>x.id===sel.id);if(w&&w.added)wires=wires.filter(x=>x.id!==sel.id);else if(w)w.off=true;
+  sel=null;refresh();}});
+
+// toolbar + tabs
+document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{
+  mode=b.dataset.mode;
+  document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("on",x===b));
+  if(pickFrom){nodeEl(pickFrom).classList.remove("pick");pickFrom=null;}}));
+document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>{
+  document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x===t));
+  document.getElementById("p-inspect").classList.toggle("on",t.dataset.tab==="inspect");
+  document.getElementById("p-guide").classList.toggle("on",t.dataset.tab==="guide");}));
+document.getElementById("reset").onclick=()=>{
+  wires=WIRES.map((w,i)=>({id:"w"+i,from:w[0],to:w[1],lbl:w[2],kind:w[3],cut:w[4],off:false,added:false}));
+  sel=null;document.getElementById("dump").style.display="none";refresh();};
+document.getElementById("export").onclick=()=>{
+  const out={cut_wires:wires.filter(w=>w.off&&!w.added).map(w=>w.from+" -> "+w.to),
+             added_wires:wires.filter(w=>w.added).map(w=>w.from+" -> "+w.to),
+             note:"Paste to Claude Code to analyse what this rewiring would do."};
+  const ta=document.getElementById("dump");ta.style.display="block";ta.value=JSON.stringify(out,null,2);ta.select();};
+
+// chatbot
+const chatLog=document.getElementById("chatlog"),chatIn=document.getElementById("chatin");
+function say(who,html){const d=document.createElement("div");d.className="msg "+who;d.innerHTML=html;
+  chatLog.appendChild(d);chatLog.scrollTop=chatLog.scrollHeight;}
+function selectNode(id){sel={t:"node",id};refresh();}
+const NIDX=NODES.map(n=>({n,words:(n.id+" "+n.t+" "+n.s).toLowerCase()}));
+function findNode(q){let best=null,score=0;NIDX.forEach(({n,words})=>{let s=0;
+  q.split(/\W+/).forEach(t=>{if(t.length>2&&words.includes(t))s+=t.length;});
+  if(s>score){score=s;best=n;}});return score>=3?best:null;}
+function flowText(){return "Here's the journey of your data, left → right:<br>"+
+ "1️⃣ Three files drop in (bank PDF, cashbook, payroll).<br>"+
+ "2️⃣ Parsers read them; <b>money.py</b> & <b>dates.py</b> clean every figure and date.<br>"+
+ "3️⃣ <b>ingest</b> bundles it; <b>facts</b> computes the grounded truth.<br>"+
+ "4️⃣ The <b>AI</b> reads only the facts and proposes findings; <b>verify</b> re-checks every number.<br>"+
+ "5️⃣ <b>build_plan</b> assembles a draft → saved <i>unapproved</i>.<br>"+
+ "6️⃣ You (with Claude) review and <b>approve</b> — the gate.<br>"+
+ "7️⃣ <b>reconcile</b> matches bank ↔ books; <b>anomaly</b>, <b>tieout</b> & <b>salary</b> add checks.<br>"+
+ "8️⃣ <b>report</b> writes the Excel; everything archives to the <b>database</b>.";}
+const FAQ=[
+ {k:["hallucinate","made up","invent","fake number","made-up","wrong number"],a:"It can't — because of one wire: <b>facts → ai.run_analysis</b>. The AI only sees the FACTS chip (numbers pre-computed by code) and may only quote figures that appear there. Everything it cites is re-checked by <b>verification.verify</b>; ungrounded numbers are stamped 'unverified' and never trusted."},
+ {k:["gate","approve","approval","sign off","sign-off"],a:"The <b>approve gate</b> is the heart of the design: reconcile REFUSES to run until a human approves the saved plan. Try ✂️ Cut on the <b>approve → reconcile</b> wire and watch the reconcile half go dark."},
+ {k:["host","deploy","vps","server","go54","online","cloud","publish"],a:"Host it on a small go54 Linux VPS — the C2 plan (2GB RAM) is the value pick. Full steps are in <b>deploy/DEPLOY-GO54.md</b>. It needs a VPS, not shared hosting, because the AI accountant's investigation can run for minutes."},
+ {k:["claude","co-planner","human seat","questioning","co planner"],a:"The <b>Claude Code</b> chip is you + Claude in the system's 'human seat' — the plan's questions and the accountant's ask_human. Anything Claude says is testimony, not proof; code re-verifies every figure."},
+ {k:["flow","how does it work","whole thing","overview","everything","journey","pipeline","walk me"],a:flowText()},
+];
+function answer(q){q=(q||"").trim();if(!q)return;say("you",q);const lq=q.toLowerCase();
+  if(/break|cut|remove|disconnect|happens if|what if/.test(lq)){const n=findNode(lq);
+    if(n){const outs=wires.filter(w=>w.from===n.id&&!w.added);let h="If <b>"+n.t+"</b> is disconnected:<br>";
+      if(outs.length)outs.forEach(w=>h+="• cut → <b>"+NMAP[w.to].t+"</b>: "+w.cut+"<br>");
+      else h+="It's an end-point — cutting its inputs leaves it nothing to do.";say("bot",h);selectNode(n.id);return;}}
+  for(const f of FAQ){if(f.k.some(k=>lq.includes(k))){say("bot",f.a);return;}}
+  const n=findNode(lq);
+  if(n){const i=INFO[n.id]||{};say("bot","<b>"+n.t+"</b> — "+(i.role||"")+"<br>"+(i.body||""));selectNode(n.id);return;}
+  say("bot","That's one for the real Claude Code. Tap <b>Ask Claude Code</b> — I'll copy your question and the current wiring to your clipboard so you can paste it to Claude Code for a full answer.");}
+chatIn.addEventListener("keydown",e=>{if(e.key==="Enter"){answer(chatIn.value);chatIn.value="";}});
+document.getElementById("chatsend").onclick=()=>{answer(chatIn.value);chatIn.value="";};
+document.getElementById("chatclaude").onclick=()=>{
+  const q=chatIn.value.trim()||"(my question about the system)";
+  const cut=wires.filter(w=>w.off&&!w.added).map(w=>w.from+"→"+w.to);
+  const add=wires.filter(w=>w.added).map(w=>w.from+"→"+w.to);
+  const out="About the OYO Recon system map — "+q+(cut.length?"\nCut wires: "+cut.join(", "):"")+(add.length?"\nAdded wires: "+add.join(", "):"");
+  const ok=()=>say("bot","📋 Copied your question"+((cut.length||add.length)?" + current wiring":"")+" to the clipboard. Paste it into Claude Code.");
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(out).then(ok,()=>say("bot","Paste this to Claude Code:<br><code>"+out.replace(/</g,"&lt;").replace(/\n/g,"<br>")+"</code>"));
+  else say("bot","Paste this to Claude Code:<br><code>"+out.replace(/</g,"&lt;").replace(/\n/g,"<br>")+"</code>");
+  chatIn.value="";};
+document.querySelectorAll(".qchip").forEach(c=>c.addEventListener("click",()=>answer(c.textContent)));
+
+makeNodes();refresh();
+say("bot","👋 Hi! I'm the map guide. Ask me <i>“what does facts do?”</i> or <i>“what breaks if I cut the gate?”</i> — or tap a suggestion. For deep questions, use <b>Ask Claude Code</b>.");
+</script>
+</body>
+</html>

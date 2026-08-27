@@ -2,9 +2,17 @@
 .env
 .env.*
 *.key
+.oyorecon_secret
 
 # --- Backed-up real data (moved aside for a clean-start demo) ---
 _data_backup/
+
+# --- Generated synthetic test database (regenerable via python -m oyorecon.synthetic_db) ---
+synthetic/
+oyorecon_synthetic.db
+
+# --- brain memory store (MCP persistence; not reconciliation input) ---
+.brain/
 
 # --- Real data (contains PII: staff names, bank account numbers) ---
 # NEVER commit the real statements/cashbooks/payroll.
@@ -18,6 +26,11 @@ output/
 *.db
 *.sqlite
 *.sqlite3
+
+# datasets/ holds the swap_data library. `real/` is PII — never commit it.
+# (The generated synthetic set is reproducible, so its files aren't committed
+# either; the folder structure + manifest notes are what matter.)
+datasets/real/
 
 # --- Python ---
 .venv/
@@ -33,6 +46,22 @@ __pycache__/
 _spike_*.py
 _inspect.py
 _jan_both.py
+
+# --- Agent / tooling state (not app code) ---
+.claude/
+.commandcode/
+.playwright-mcp/
+.mcp.json
+
+# --- Logs, screenshots, scratch notes ---
+*.log
+web.log
+web_err.log
+synthetic_web*.log
+convo-*.png
+_t.txt
+scratch/
+
 
 # --- OS / editor ---
 .DS_Store

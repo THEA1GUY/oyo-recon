@@ -19,30 +19,39 @@ def _client():
 def _tmp_output(monkeypatch, tmp_path):
     monkeypatch.setattr(web, "settings",
                         dataclasses.replace(web.settings, output_dir=tmp_path))
-    # storage.py holds its OWN reference to the settings singleton
-    # (`from .config import settings`), so patching web.settings never
-    # touched it — every test using this fixture was writing real
-    # ruling_decision / run / plan rows into production's oyorecon.db.
-    # Confirmed live: a test's payload ("-100.00", period 2025-03) turned up
-    # in the real database, timestamped to the exact second the suite ran.
+    # storage.py AND service.py hold their OWN references to the settings
+    # singleton (`from .config import settings`), so patching web.settings
+    # alone never touched them — tests were writing real rows into
+    # production's oyorecon.db. Patch all three so every test is hermetic.
     monkeypatch.setattr(storage, "settings",
                         dataclasses.replace(storage.settings,
                                             db_path=tmp_path / "test.db"))
+    monkeypatch.setattr(service, "settings",
+                        dataclasses.replace(service.settings,
+                                            db_path=tmp_path / "test.db",
+                                            data_dir=tmp_path / "data",
+                                            output_dir=tmp_path))
+    # the session secret lives next to the app, not inside a test tmp dir
+    import oyorecon.auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_SECRET_FILE", tmp_path / ".oyorecon_secret")
 
 
 def _patch_state(monkeypatch, plan=None):
-    monkeypatch.setattr(service, "list_inputs", lambda: {
-        "statement_file": "S.pdf", "statement_present": True,
-        "cashbook_present": True, "cashbook_file": "C.xlsx",
-        "adhoc_files": [], "unknown_files": []})
+    monkeypatch.setattr(service, "list_inputs",
+                        lambda user_id=None: {
+                            "statement_file": "S.pdf", "statement_present": True,
+                            "cashbook_present": True, "cashbook_file": "C.xlsx",
+                            "adhoc_files": [], "unknown_files": []})
     monkeypatch.setattr(service, "plan_status",
-                        lambda: plan or {"exists": False, "approved": False,
-                                         "plan_id": None})
+                        lambda user_id=None: plan or {"exists": False,
+                                                      "approved": False,
+                                                      "plan_id": None})
 
 
 # ---- the shell and static assets ---------------------------------------------
 
-def test_home_serves_the_app_shell():
+def test_home_serves_the_app_shell(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     r = _client().get("/")
     assert r.status_code == 200
     # The front door is the conversation now; assert on what must always be
@@ -58,7 +67,8 @@ def test_static_assets_are_served_locally():
     assert "OYO Recon" in c.get("/static/app.js").text[:2000]
 
 
-def test_unknown_static_name_is_not_served():
+def test_unknown_static_name_is_not_served(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     r = _client().get("/static/secrets.txt", follow_redirects=False)
     assert r.status_code == 303          # bounced home, nothing leaked
 
@@ -101,8 +111,7 @@ def _wait_bg(client, tries=100):
 def _reset_bg():
     from oyorecon import web as w
     with w._BG_LOCK:
-        w._BG.update(state="idle", error=None, started_at=None,
-                     finished_at=None, window=None)
+        w._BG.clear()
 
 
 def test_reconcile_refusal_passes_through_and_is_not_cached(monkeypatch, tmp_path):
@@ -186,37 +195,53 @@ def test_plan_reply_reaches_the_builder(monkeypatch, tmp_path):
     assert seen["feedback"] == "focus on March"
 
 
-def test_approve_without_plan_is_an_error(monkeypatch):
+def test_approve_without_plan_is_an_error(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.setattr(service, "approve_plan",
-                        lambda: {"plan_id": None, "approved": False})
+                        lambda user_id=None: {"plan_id": None, "approved": False})
     out = _client().post("/api/approve").json()
     assert out["ok"] is False and "No plan" in out["error"]
 
 
-# ---- the password gate -----------------------------------------------------------
+# ---- the account gate -----------------------------------------------------------
 
-def test_no_password_means_open_local_use(monkeypatch):
+def _add_user(tmp_path, username="admin", password="s3cret", role="admin"):
+    from oyorecon import auth
+    conn = storage.connect(tmp_path / "test.db")
+    pass_hash, salt = auth.hash_password(password)
+    return storage.create_user(conn, username, pass_hash, salt, role=role)
+
+
+def _login(c, username="admin", password="s3cret"):
+    return c.post("/login", data={"username": username, "password": password},
+                  follow_redirects=False)
+
+
+def test_no_accounts_means_open_local_use(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
     assert _client().get("/", follow_redirects=False).status_code == 200
 
 
-def test_no_password_refuses_anything_arriving_over_a_network(monkeypatch):
-    """Unset password is tolerated on this machine and NOWHERE else.
+def test_no_accounts_refuses_anything_arriving_over_a_network(monkeypatch, tmp_path):
+    """No accounts is tolerated on this machine and NOWHERE else.
 
-    The gate used to be documented as mandatory for a hosted deploy but was not
-    enforced, so a .env that lost one line would have served real bank records
-    to the internet. A forwarding header means the request came through a proxy,
-    which is precisely the deployment that must never be treated as trusted.
+    A forwarding header means the request came through a proxy, which is
+    precisely the deployment that must never be treated as trusted — with no
+    user accounts on a remote box there is nobody to hold accountable, so
+    remote access is refused outright.
     """
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
     r = _client().get("/", headers={"X-Forwarded-For": "203.0.113.9"},
                       follow_redirects=False)
     assert r.status_code == 503
-    assert "OYORECON_PASSWORD" in r.json()["error"]
+    assert "no user accounts" in r.json()["error"].lower()
 
 
-def test_password_locks_pages_and_api(monkeypatch):
-    monkeypatch.setenv("OYORECON_PASSWORD", "s3cret")
+def test_accounts_lock_pages_and_api(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _add_user(tmp_path)
     c = _client()
     r = c.get("/", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/login"
@@ -226,16 +251,27 @@ def test_password_locks_pages_and_api(monkeypatch):
     assert c.get("/static/app.css").status_code == 200
 
 
-def test_wrong_password_rejected_right_password_grants_session(monkeypatch):
-    monkeypatch.setenv("OYORECON_PASSWORD", "s3cret")
+def test_wrong_password_rejected_right_password_grants_session(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     _patch_state(monkeypatch)
+    _add_user(tmp_path)
     c = _client()
-    assert c.post("/login", data={"password": "nope"}).status_code == 401
-    r = c.post("/login", data={"password": "s3cret"}, follow_redirects=False)
+    assert _login(c, password="nope").status_code == 401
+    r = _login(c, password="s3cret")
     assert r.status_code == 303
     # the session cookie now opens everything
     assert c.get("/", follow_redirects=False).status_code == 200
     assert c.get("/api/state").status_code == 200
+
+
+def test_logout_clears_the_session(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _add_user(tmp_path)
+    c = _client()
+    assert _login(c).status_code == 303
+    assert c.get("/", follow_redirects=False).status_code == 200
+    c.post("/logout", follow_redirects=False)
+    assert c.get("/", follow_redirects=False).status_code == 303
 
 
 # ---- backup / restore (survive ephemeral hosting) ---------------------------------
@@ -272,14 +308,16 @@ def test_backup_is_off_without_supabase_env(monkeypatch):
 
 # ---- the run archive ------------------------------------------------------------
 
-def test_runs_archive_lists_and_serves_past_results(monkeypatch):
-    monkeypatch.setattr(service, "list_runs", lambda: [
+def test_runs_archive_lists_and_serves_past_results(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    monkeypatch.setattr(service, "list_runs", lambda user_id=None: [
         {"id": 15, "created_at": "2026-06-12 11:00:00", "label": "reconcile",
          "status": "reconciled", "has_result": 1},
         {"id": 14, "created_at": "2026-06-12 10:00:00", "label": "reconcile",
          "status": "reconciled", "has_result": 0}])
     monkeypatch.setattr(service, "get_run_result",
-                        lambda rid: {"ok": True, "run_id": rid} if rid == 15 else None)
+                        lambda rid, user_id=None: {"ok": True, "run_id": rid}
+                        if rid == 15 else None)
     c = _client()
     runs = c.get("/api/runs").json()["runs"]
     assert [r["id"] for r in runs] == [15, 14]
@@ -302,9 +340,10 @@ def test_run_result_roundtrip_through_sqlite(tmp_path):
 # ---- /api/remove ---------------------------------------------------------------
 
 def test_remove_deletes_a_data_file(monkeypatch, tmp_path):
-    monkeypatch.setattr(web, "settings",
-                        dataclasses.replace(web.settings, data_dir=tmp_path))
-    f = tmp_path / "CASHBOOK.xlsx"
+    _tmp_output(monkeypatch, tmp_path)
+    data_dir = service.settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    f = data_dir / "CASHBOOK.xlsx"
     f.write_text("x")
     out = _client().post("/api/remove", json={"name": "CASHBOOK.xlsx"}).json()
     assert out["ok"] is True
@@ -312,9 +351,10 @@ def test_remove_deletes_a_data_file(monkeypatch, tmp_path):
 
 
 def test_remove_rejects_paths_outside_the_data_folder(monkeypatch, tmp_path):
-    monkeypatch.setattr(web, "settings",
-                        dataclasses.replace(web.settings, data_dir=tmp_path))
-    secret = tmp_path.parent / "secret.txt"
+    _tmp_output(monkeypatch, tmp_path)
+    data_dir = service.settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    secret = data_dir.parent / "secret.txt"
     secret.write_text("x")
     out = _client().post("/api/remove", json={"name": "../secret.txt"}).json()
     assert out["ok"] is False
@@ -323,7 +363,8 @@ def test_remove_rejects_paths_outside_the_data_folder(monkeypatch, tmp_path):
 
 # ---- /api/ask -------------------------------------------------------------------
 
-def test_ask_returns_checked_answer_with_trail(monkeypatch):
+def test_ask_returns_checked_answer_with_trail(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     from oyorecon import accountant
     rep = accountant.AccountantReport(
         verdict="ANSWERED", summary="the closing gap is ₦30,590,523.20",
@@ -338,7 +379,8 @@ def test_ask_returns_checked_answer_with_trail(monkeypatch):
     assert out["trail"] == ["reconciliation_statement"]
 
 
-def test_ask_flags_unproven_figures(monkeypatch):
+def test_ask_flags_unproven_figures(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     from oyorecon import accountant
     rep = accountant.AccountantReport(
         verdict="ANSWERED", summary="the gap is ₦7,777,777.77", finished=True,
@@ -349,15 +391,17 @@ def test_ask_flags_unproven_figures(monkeypatch):
     assert out["unverified"] == ["7777777.77"]
 
 
-def test_ask_with_empty_question_is_rejected():
+def test_ask_with_empty_question_is_rejected(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     out = _client().post("/api/ask", json={"question": "  "}).json()
     assert out["ok"] is False
 
 
-def test_config_reports_effective_settings(monkeypatch):
-    # No password -> the loopback testclient passes the gate, as in every other
+def test_config_reports_effective_settings(monkeypatch, tmp_path):
+    # No accounts -> the loopback testclient passes the gate, as in every other
     # test here. The point is the SHAPE: the config is reported, and the
     # password itself is never in it (only whether one is set).
+    _tmp_output(monkeypatch, tmp_path)
     monkeypatch.delenv("OYORECON_PASSWORD", raising=False)
     out = _client().get("/api/config").json()
     # env-agnostic: assert the SHAPE, not the ambient password state. The
@@ -403,7 +447,8 @@ def test_ruling_refuses_a_bare_amount_as_item_id(monkeypatch, tmp_path):
     assert r["ok"] is False   # `amount` alone is no longer accepted at all
 
 
-def test_spa_client_routes_serve_the_shell():
+def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
     c = _client()
     for path in ("/settings", "/item/2025-01/-12064915.44"):
         resp = c.get(path)
@@ -411,10 +456,10 @@ def test_spa_client_routes_serve_the_shell():
         assert "<div class=\"app\">" in resp.text
 
 
-def test_login_next_only_accepts_same_origin_paths(monkeypatch):
+def test_login_next_only_accepts_same_origin_paths(monkeypatch, tmp_path):
     # The post-login redirect must never become an open redirect: an absolute
     # or protocol-relative URL is dropped in favour of "/".
-    monkeypatch.setenv("OYORECON_PASSWORD", "pw")
+    _tmp_output(monkeypatch, tmp_path)
     from oyorecon import web as w
     # a good relative path is echoed into the form
     html = w._login_html("/report")
@@ -422,3 +467,66 @@ def test_login_next_only_accepts_same_origin_paths(monkeypatch):
     # an open-redirect attempt is neutralised
     for bad in ("//evil.com", "https://evil.com", "javascript:alert(1)"):
         assert f'value="{bad}"' not in w._login_html(bad)
+
+
+# ---- /api/models (the model picker) ------------------------------------------
+
+def _tmp_runtime(monkeypatch, tmp_path):
+    """Point the runtime model store at a temp file so the picker tests never
+    write the real (gitignored) output/ and never hit the network."""
+    import oyorecon.ai as ai_mod
+    import oyorecon.config as cfg_mod
+    f = tmp_path / "_ai_runtime.json"
+    monkeypatch.setattr(cfg_mod, "AI_RUNTIME_FILE", f)
+    # list_models hits the provider over the network — stub it with a catalog
+    # so the GET contract is tested without a key or internet.
+    monkeypatch.setattr(ai_mod, "list_models", lambda: {
+        "ok": True, "provider": "openrouter",
+        "models": [
+            {"id": "openrouter/auto", "name": "OpenRouter Auto",
+             "prompt_price": "0"},
+            {"id": "anthropic/claude-sonnet-5", "name": "Claude Sonnet 5",
+             "prompt_price": "3"},
+            {"id": "openai/gpt-4o", "name": "GPT-4o", "prompt_price": "2.5"},
+        ], "error": None})
+
+
+def test_models_get_returns_catalog(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _tmp_runtime(monkeypatch, tmp_path)
+    out = _client().get("/api/models").json()
+    assert out["ok"] is True and out["provider"] == "openrouter"
+    ids = [m["id"] for m in out["models"]]
+    assert "openrouter/auto" in ids and "anthropic/claude-sonnet-5" in ids
+    assert all(isinstance(m.get("name"), str) for m in out["models"])
+
+
+def test_models_get_degrades_without_key(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _tmp_runtime(monkeypatch, tmp_path)
+    from oyorecon import ai as ai_mod
+    monkeypatch.setattr(ai_mod, "list_models", lambda: {
+        "ok": False, "models": [], "provider": "openai",
+        "error": "No API key set."})
+    out = _client().get("/api/models").json()
+    assert out["ok"] is False and out["models"] == []
+    assert "No API key" in out["error"]
+
+
+def test_models_post_saves_and_clears_pick(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    _tmp_runtime(monkeypatch, tmp_path)
+    import oyorecon.config as cfg_mod
+    c = _client()
+    # save a pick
+    r = c.post("/api/models", json={"role": "accountant",
+                                    "model": "anthropic/claude-sonnet-5"}).json()
+    assert r["ok"] is True
+    assert cfg_mod.runtime_model("accountant") == "anthropic/claude-sonnet-5"
+    # clearing with a blank model removes it
+    r = c.post("/api/models", json={"role": "accountant", "model": ""}).json()
+    assert r["ok"] is True
+    assert cfg_mod.runtime_model("accountant") is None
+    # bad roles are refused
+    r = c.post("/api/models", json={"role": "not-a-role", "model": "x"}).json()
+    assert r["ok"] is False

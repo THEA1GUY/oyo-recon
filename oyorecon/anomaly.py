@@ -6,7 +6,9 @@ UNKNOWN = needs a human). These are *signals to review*, never accusations and
 never auto-corrections.
 
 Detectors (all proven against the real OYO data in spikes):
-  * duplicate / double payments   (e.g. CIPAN RETREAT paid twice)
+  * duplicate / double payments   (e.g. CIPAN RETREAT paid twice, bank-side;
+                                  and the same payment posted twice in the
+                                  cashbook, e.g. a '(DUP)' row)
   * reversals & multi-reversals   (e.g. LEO-IMPERIAL ₦6.698M reversed 3x)
   * cashbook balance breaks       (checksum + running-balance mismatches)
   * stale outstanding items       (unmatched far too long to still be "timing")
@@ -40,7 +42,11 @@ def _risk_from_amount(amount: Decimal) -> int:
 
 
 def _norm_payee(narration: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^A-Z ]", "", narration.upper())).strip()
+    s = re.sub(r"\s+", " ", re.sub(r"[^A-Z ]", "", narration.upper())).strip()
+    # A '(DUP)' marker is a label on the duplicate, not part of the payee's
+    # name — remove it so "SUNRISE REPAIRS" and "SUNRISE REPAIRS DUP" group
+    # together as the same event posted twice.
+    return re.sub(r"\bDUP\b", "", s).strip()
 
 
 def detect_duplicate_payments(
@@ -62,6 +68,62 @@ def detect_duplicate_payments(
             detail=f"{format_naira(amt)} x{len(members)} on {d} to '{payee}'",
             attribution="RECORD", period=period_key(d)))
     return out
+
+
+def detect_duplicate_cashbook_rows(
+    cb_rows, min_amount: Decimal = Decimal("20000"),
+    window_days: int = 7,
+) -> list[ExceptionRecord]:
+    """Same value + same payee posted twice within a short window = double count.
+
+    The books posting the identical payment twice (e.g. a maintenance row on
+    the 20th and again on the 21st with '(DUP)') is a double count — the mirror
+    of the bank-side duplicate detector, and the class the synthetic dataset
+    plants every month. The window, not same-day: a keeper who notices on the
+    next morning posts the duplicate on the 21st, while a legitimate recurring
+    vendor payment is a month apart and stays outside the gate.
+
+    Members are clustered by date BEFORE spanning: the same vendor may post the
+    same amount twice in February and again in December (two separate duplicate
+    events), and collapsing all four into one group would span the whole year
+    and hide both. A cluster is a run of dates with no gap wider than the
+    window; each cluster with 2+ members is reported separately.
+    """
+    groups: dict[tuple, list] = defaultdict(list)
+    for r in cb_rows:
+        if r.date is None or r.total is None:
+            continue
+        if r.total < 0 and abs(r.total) >= min_amount:
+            groups[(r.total, _norm_payee(r.description)[:44])].append(r)
+    out = []
+    for (amt, desc), members in groups.items():
+        ordered = sorted((m for m in members if m.date), key=lambda m: m.date)
+        if len(ordered) < 2:
+            continue
+        # split into clusters of consecutive dates (gap <= window)
+        cluster = [ordered[0]]
+        for m in ordered[1:]:
+            if (m.date - cluster[-1].date).days <= window_days:
+                cluster.append(m)
+            else:
+                _emit_dup_cluster(out, amt, desc, cluster, window_days)
+                cluster = [m]
+        _emit_dup_cluster(out, amt, desc, cluster, window_days)
+    return out
+
+
+def _emit_dup_cluster(out, amt, desc, cluster, window_days) -> None:
+    if len(cluster) < 2:
+        return
+    ds = [m.date for m in cluster]
+    risk = min(100, _risk_from_amount(amt) + 10 * (len(cluster) - 1))
+    out.append(ExceptionRecord(
+        kind="DUPLICATE", risk_score=risk,
+        reason_code=f"{len(cluster)} identical cashbook postings within "
+                    f"{window_days} days",
+        detail=f"{format_naira(amt)} x{len(cluster)} on "
+               f"{min(ds)}–{max(ds)} '{(desc or '')[:40]}'",
+        attribution="RECORD", period=period_key(max(ds))))
 
 
 def detect_reversals(bank_lines: list[BankLine]) -> list[ExceptionRecord]:
@@ -248,6 +310,7 @@ def run_all(bundle, match_result, cb_rows, as_of: date) -> list[ExceptionRecord]
     from .matching import stale_outstanding
     exceptions: list[ExceptionRecord] = []
     exceptions += detect_duplicate_payments(bundle.statement_lines)
+    exceptions += detect_duplicate_cashbook_rows(cb_rows)
     exceptions += detect_reversals(bundle.statement_lines)
     exceptions += detect_implausible_dates(bundle)
     if bundle.cashbook:

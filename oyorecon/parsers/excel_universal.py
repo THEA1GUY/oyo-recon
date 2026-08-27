@@ -148,9 +148,9 @@ def detect_schema_ai(grid: list[list]) -> Optional[FileSchema]:
         return None
 
     try:
-        from openai import OpenAI
-        client = OpenAI(api_key=os.getenv(settings.ai.api_key_env))
-        model = os.getenv("OPENAI_MODEL", settings.ai.fast_model)
+        from oyorecon.ai import _client, fast_model
+        client = _client()
+        model = fast_model()
 
         preview = _grid_preview(grid, max_rows=20)
         # Also include the last few rows (might have closing balance)
@@ -356,10 +356,14 @@ def schema_to_bank_lines(grid: list[list], schema: FileSchema) -> list[BankLine]
             if remark:
                 narration = f"{desc} [{remark}]"
 
-        # Fee/reversal detection
+        # Fee/reversal detection. SAME list as parsers/statement.py (PDF) and
+        # statement_xlsx.py — a fee must be treated identically no matter which
+        # format delivered it. "MAINTENANCE" alone is deliberately NOT here: a
+        # real payment to a maintenance company is not a fee.
         n_upper = narration.upper()
-        _FEE_KW = ("COMM", "VAT", "LEVY", "SMS ALERT", "BANK CHARGE",
-                    "MAINTENANCE", "STAMP DUTY", "COT", "SERVICE CHARGE")
+        _FEE_KW = ("COMM", "VAT", "MONEY TRANSFER LEVY", "SMS ALERT", "REV COMM",
+                   "REV VAT", "BANK CHARGE", "MAINTENANCE CHARGE", "STAMP DUTY",
+                   "COT", "SERVICE CHARGE")
         import re
         is_fee = any(k in n_upper for k in _FEE_KW)
         is_rev = bool(re.match(r"^\s*(?:REV|REVERSAL)\b", narration, re.IGNORECASE))
