@@ -28,20 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Decode hex SSH key into workspace
+      - name: Decode hex SSH key
         run: |
-          echo -n "${{ secrets.DROPLET_SSH_KEY }}" | tr -d ' \r\n' | xxd -r -p > droplet_key
-          chmod 600 droplet_key
-          test -s droplet_key && echo "Key decoded ($(wc -c < droplet_key) bytes)"
-      # The workspace is mounted into the appleboy action container, so a
-      # key file written here is visible to it via key_path.
-      - name: Deploy to Droplet
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.DROPLET_HOST }}
-          username: root
-          key_path: ${{ github.workspace }}/droplet_key
-          script: |
+          mkdir -p ~/.ssh
+          echo -n "${{ secrets.DROPLET_SSH_KEY }}" | tr -d ' \r\n' | xxd -r -p > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H ${{ secrets.DROPLET_HOST }} >> ~/.ssh/known_hosts 2>/dev/null || true
+          test -s ~/.ssh/id_deploy && echo "Key OK"
+      - name: Deploy to Droplet (pull + restart)
+        run: |
+          ssh -i ~/.ssh/id_deploy root@${{ secrets.DROPLET_HOST }} "
             set -e
             cd /opt/oyo-recon
             sudo -u oyorecon git pull --ff-only
@@ -49,3 +45,4 @@ jobs:
             sudo systemctl restart oyorecon
             sleep 3
             sudo systemctl is-active oyorecon
+          "
