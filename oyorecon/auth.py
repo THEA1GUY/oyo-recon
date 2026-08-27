@@ -48,8 +48,8 @@ def server_secret() -> bytes:
     the file is the durable home; losing it only invalidates old cookies.
     """
     if _SECRET_FILE.exists():
-        data = _SECRET_FILE.read_bytes().strip()
-        if data:
+        data = _SECRET_FILE.read_bytes()
+        if len(data) >= 32:
             return data
     data = os.urandom(32)
     _SECRET_FILE.write_bytes(data)
