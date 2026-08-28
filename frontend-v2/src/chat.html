@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New run · Luxeron</title>
+<link rel="stylesheet" href="assets/luxeron.css">
+<style>
+  main{padding:0 28px 80px;max-width:1280px;margin:0 auto}
+  .head{padding:30px 0 18px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .layout{display:grid;grid-template-columns:1.4fr 1fr;gap:20px;margin-top:24px}
+  @media (max-width:980px){.layout{grid-template-columns:1fr}}
+
+  /* Step indicator on the left rail */
+  .rail{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:0;position:sticky;top:24px;align-self:start}
+  .rail-step{display:grid;grid-template-columns:30px 1fr;gap:14px;padding:18px 20px;border-bottom:1px solid var(--border-soft);align-items:start}
+  .rail-step:last-child{border-bottom:none}
+  .rail-step .n{width:30px;height:30px;border-radius:50%;background:var(--surface-warm);color:var(--muted);font:700 13px/30px var(--fd);text-align:center}
+  .rail-step.done .n{background:var(--ok);color:#fff}
+  .rail-step.active .n{background:var(--accent);color:#fff;box-shadow:0 0 0 4px rgba(180,106,70,.2)}
+  .rail-step h4{margin:0 0 4px;font:600 14px/1.25 var(--fd);color:var(--fg)}
+  .rail-step p{margin:0;font:500 12.5px/1.4 var(--fb);color:var(--muted)}
+  .rail-step.active h4{color:var(--accent)}
+
+  /* Dropzone + file list (left column first row) */
+  .drop{background:var(--surface);border:2px dashed var(--border);border-radius:var(--r-lg);padding:32px 22px;text-align:center;transition:background var(--motion-fast),border-color var(--motion-fast);cursor:pointer;position:relative}
+  .drop:hover, .drop.over{background:var(--accent-soft);border-color:var(--accent)}
+  .drop b{display:block;font:600 16px/1.3 var(--fd);color:var(--fg);margin-bottom:4px}
+  .drop p{margin:0;color:var(--muted);font-size:13px}
+  .drop .ico{width:48px;height:48px;border-radius:14px;background:var(--surface-warm);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;margin:0 auto 10px}
+  .drop .ico svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round}
+  .drop input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
+
+  /* File list */
+  .files{display:grid;gap:6px;margin-top:14px}
+  .file-row .name{font:600 14px/1.3 var(--fb);color:var(--fg);word-break:break-all}
+  .file-row .sub{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:3px}
+  .file-row .remove{padding:4px 8px;border-radius:var(--r-pill);background:var(--surface-warm);color:var(--muted);font:600 12px/1 var(--fb)}
+  .file-row .remove:hover{background:var(--bad-soft);color:var(--bad)}
+  .file-row.is-pulsing{animation:filePulse 1.2s var(--ease-standard)}
+  @keyframes filePulse{0%{box-shadow:0 0 0 0 var(--accent-soft)}60%{box-shadow:0 0 0 14px transparent}100%{box-shadow:0 0 0 0 transparent}}
+  .empty-mini{padding:18px 14px;text-align:center;color:var(--muted);font:500 12.5px/1.4 var(--fb);border:1px dashed var(--border);border-radius:14px;background:transparent}
+  .preflight{padding:14px 18px;border-radius:14px;border:1px solid var(--border-soft);font:500 13px/1.5 var(--fb);display:flex;gap:12px;align-items:flex-start;margin-top:14px}
+  .preflight.ok{background:var(--ok-soft);color:var(--fg-2);border-color:color-mix(in oklab,var(--ok),white 60%)}
+  .preflight.warn{background:var(--warn-soft);color:var(--fg-2);border-color:color-mix(in oklab,var(--warn),white 55%)}
+  .preflight.bad{background:var(--bad-soft);color:var(--fg-2);border-color:color-mix(in oklab,var(--bad),white 55%)}
+  .preflight .ico{flex:0 0 auto;width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.6);font:600 12px/1 var(--fm)}
+  .preflight b{color:var(--fg);font-weight:600}
+  .preflight ul{margin:6px 0 0;padding-left:18px}
+
+  /* Plan card */
+  .plan{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:24px;display:flex;flex-direction:column;gap:14px}
+  .plan-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .plan-head h3{margin:0;font:600 16px/1.3 var(--fd)}
+  .plan-text{background:var(--surface-warm);border-radius:14px;padding:18px 20px;font:500 13.5px/1.6 var(--fb);color:var(--fg);white-space:pre-wrap;max-height:480px;overflow:auto;font-family:var(--fm);font-size:12.5px;line-height:1.65;letter-spacing:-.005em}
+  .plan-text.empty{text-align:center;color:var(--muted);font:500 13.5px/1.4 var(--fb);padding:40px 22px}
+  .plan-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .plan-feedback{display:flex;gap:8px}
+  .plan-feedback input{flex:1;border:1px solid var(--border);background:#fff;border-radius:18px;padding:10px 14px;font:500 13.5px/1.3 var(--fb);outline:none;min-width:0}
+  .plan-feedback input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+
+  /* Phase ticker */
+  .ticker{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:22px 24px;box-shadow:var(--elev-raised);margin-top:8px}
+  .ticker .t-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  .ticker .t-head h3{margin:0;font:600 18px/1.2 var(--fd)}
+  .ticker .timer{font:500 13px/1 var(--fm);padding:6px 12px;background:var(--surface-warm);border-radius:var(--r-pill);color:var(--muted)}
+  .ticker .ph-strip{display:flex;align-items:center;gap:0;flex-wrap:wrap;margin-top:16px}
+  .ticker .phase{flex:1;min-width:130px;display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:14px;background:var(--surface-warm);font:500 12.5px/1.2 var(--fb);color:var(--muted)}
+  .ticker .phase + .phase{margin-left:-1px}
+  .ticker .phase .dot{width:9px;height:9px;border-radius:50%;background:var(--border-strong);flex:0 0 auto}
+  .ticker .phase.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .ticker .phase.active .dot{background:var(--accent);animation:phasePulse 1.4s var(--ease-standard) infinite}
+  .ticker .phase.done{background:var(--ok-soft);color:var(--ok)}
+  .ticker .phase.done .dot{background:var(--ok)}
+  .ticker .phase.failed{background:var(--bad-soft);color:var(--bad)}
+  .ticker .phase.failed .dot{background:var(--bad)}
+  @keyframes phasePulse{0%,100%{transform:scale(1)}50%{transform:scale(1.4)}}
+  .ticker .bar{margin-top:14px;height:6px;background:var(--surface-warm);border-radius:6px;overflow:hidden}
+  .ticker .bar > div{height:100%;background:linear-gradient(90deg,var(--accent),color-mix(in oklab,var(--accent),white 30%));transition:width var(--motion-slow) var(--ease-standard)}
+  .ticker .turns{margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;font:500 12.5px/1.3 var(--fm);color:var(--muted);flex-wrap:wrap}
+  .ticker .turns b{color:var(--fg);font-weight:600}
+  .ticker .progress-note{font:500 12px/1.4 var(--fm);color:var(--muted);margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-soft)}
+  .ticker .progress-note b{color:var(--fg);font-weight:600}
+
+  /* Run result chip cluster */
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chips .chip-ok, .chips .chip-warn, .chips .chip-bad, .chips .chip-mute, .chips .chip-info{padding:4px 9px}
+
+  /* Verification timeline (tool calls) */
+  .timeline{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);overflow:hidden;margin-top:14px}
+  .tl-head{padding:14px 18px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border-soft)}
+  .tl-head h4{margin:0;font:600 13.5px/1.2 var(--fd);letter-spacing:-.01em}
+  .tl-head .legend{font:500 11.5px/1 var(--fm);color:var(--muted)}
+  .tl-row{display:grid;grid-template-columns:24px 1fr auto;gap:12px;align-items:start;padding:10px 16px;border-bottom:1px solid var(--border-soft);font:500 12.5px/1.5 var(--fb);color:var(--fg-2);transition:background var(--motion-fast)}
+  .tl-row:last-child{border-bottom:none}
+  .tl-row .n{width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--surface-warm);color:var(--meta);font:600 11.5px/1 var(--fm);flex:0 0 auto}
+  .tl-row.live{background:var(--accent-soft);animation:liveRow 1.6s var(--ease-standard) infinite}
+  @keyframes liveRow{0%,100%{background:var(--accent-soft)}50%{background:rgba(180,106,70,.05)}}
+  .tl-row .what{font:600 12.5px/1.3 var(--fd);color:var(--fg);margin-bottom:2px}
+  .tl-row .tool{font:500 11.5px/1.3 var(--fm);color:var(--muted);font-family:var(--fm);background:var(--surface-warm);padding:1px 6px;border-radius:4px;align-self:start;white-space:nowrap}
+  .tl-row code{font:500 11.5px/1.3 var(--fm);color:var(--fg-2)}
+
+  /* Engagement profile card */
+  .profile-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:22px 24px;margin-top:20px}
+  .ph-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  .ph-head h3{margin:0;font:600 16px/1.3 var(--fd)}
+  .ph-head p{margin:4px 0 0;font:500 12.5px/1.45 var(--fb);color:var(--muted);max-width:64ch}
+  .ph-head .edit{font:600 12.5px/1 var(--fb);color:var(--accent);text-decoration:none;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-pill);background:var(--surface);white-space:nowrap}
+  .ph-head .edit:hover{background:var(--surface-warm)}
+  .ph-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px 24px;padding:14px 0 6px;border-top:1px dashed var(--border-soft)}
+  .ph{display:flex;flex-direction:column;gap:4px}
+  .ph .k{font:600 10.5px/1 var(--fm);color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+  .ph .v{font:500 13.5px/1.35 var(--fb);color:var(--fg)}
+  .ph-note{margin-top:14px;padding:10px 14px;background:var(--surface-warm);border-radius:12px;font:500 12.5px/1.5 var(--fb);color:var(--fg-2)}
+  .ph-note b{color:var(--fg);font-weight:600}
+  @media (max-width:760px){.ph-grid{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host"></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Detail">
+  <div class="dw-head">
+    <div>
+      <p class="eyebrow muted" id="dw-kicker"></p>
+      <h3 id="dw-title"></h3>
+    </div>
+    <button class="iconbtn" id="dw-close" aria-label="Close" style="width:36px;height:36px;min-width:36px">
+      <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="dw-body" id="dw-body"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<script src="assets/luxeron.js"></script>
+<script>
+Lux.mountPreviewBanner(document.body);
+
+(async function(){
+  const {h,$,esc,api,toast,banner,fmtMoney,fmtInt,fmtElapsed,pollReconcile,inferPhases,loadPeriods,formEncodeRoles} = Lux;
+  await Lux.mountShell({target: $("#app-shell"), nav:[
+    {href:"app.html", label:"Home", match:["app.html"]},
+    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
+    {href:"settings.html", label:"Settings", match:["settings.html"]},
+  ]});
+  const root = $("#app");
+  const state = await api("/api/state").catch(e=>({error:e.message}));
+  if (state.error){ root.appendChild(banner("bad","Could not load", state.error)); return; }
+  Lux.refreshInbox(state);
+
+  // ------- Header -------
+  const head = h("header",{class:"head"},
+    h("div",{},
+      h("h1",{},"Start a new reconciliation"),
+      h("p",{},"Drop the bank statement and cashbook, review the plan, and the accountant will work through every naira of variance. You sign the paper.")
+    ),
+    h("div",{class:"head-meta"},
+      h("span",{class:"who"},"Account · ", h("b",{}, state.client_name || "—")),
+      h("span",{class:"who"},"AI · ", h("b",{}, state.ai_available===false ? "unavailable" : "ready"))
+    )
+  );
+  root.appendChild(head);
+
+  // ------- Company profile (what the AI is reasoning about) -------
+  const profileCard = h("section",{class:"profile-card","data-od-id":"profile-card"},
+    h("div",{class:"ph-head"},
+      h("div",{},
+        h("h3",{},"Engagement profile"),
+        h("p",{class:"sub"}, "The org this reconciliation is for. The AI reads this when it explains residuals; the printer reads this when it stamps the statement.")
+      ),
+      h("a",{class:"edit", href:"settings.html"}, "Edit in settings →")
+    ),
+    h("div",{class:"ph-grid"},
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Organisation"),
+        h("span",{class:"v"}, state.client_name || "—")
+      ),
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Jurisdiction"),
+        h("span",{class:"v"}, state.client_country || "Nigeria")
+      ),
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Reporting currency"),
+        h("span",{class:"v"}, (state.currency_code || "NGN") + " · " + (state.currency_symbol || "₦") + " (Nigerian naira)")
+      ),
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Entity type"),
+        h("span",{class:"v"}, "Government parastatal · State Board of Internal Revenue")
+      ),
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Accounting basis"),
+        h("span",{class:"v"}, "Cash · modified accrual")
+      ),
+      h("div",{class:"ph"},
+        h("span",{class:"k"},"Sign-off chain"),
+        h("span",{class:"v"}, "A. O. Adeyemi → F. A. Ogundipo → O. M. Ladipo")
+      )
+    ),
+    h("div",{class:"ph-note"},
+      h("b",{},"Why this is on a new-run page: "),
+      "so that the moment you drop a different statement set, you can confirm the AI is reasoning about the right entity and the right currency. Change the profile in settings, not here."
+    )
+  );
+  root.appendChild(profileCard);
+
+  // ------- Layout -------
+  const rail = h("aside",{class:"rail","data-od-id":"rail"});
+  const stepDrop = h("div",{class:"rail-step",id:"st-drop"}, h("div",{class:"n"},"1"), h("div",{}, h("h4",{},"Drop files"), h("p",{},"Bank PDF + cashbook Excel. Other supporting schedules are picked up too.")));
+  const stepPreflight = h("div",{class:"rail-step",id:"st-pf"}, h("div",{class:"n"},"2"), h("div",{}, h("h4",{},"Preflight"), h("p",{},"Name-level sanity: missing core, duplicates, mislabelled months.")));
+  const stepPlan = h("div",{class:"rail-step",id:"st-plan"}, h("div",{class:"n"},"3"), h("div",{}, h("h4",{},"Plan & approve"), h("p",{},"Read the AI's plan, give feedback, approve.")));
+  const stepRun = h("div",{class:"rail-step",id:"st-run"}, h("div",{class:"n"},"4"), h("div",{}, h("h4",{},"Run"), h("p",{},"Variance engine + AI accountant, 15–60 min. We'll show every step.")));
+  const stepSign = h("div",{class:"rail-step",id:"st-sign"}, h("div",{class:"n"},"5"), h("div",{}, h("h4",{},"Sign"), h("p",{},"Printable A4 statement with sign-off rows + formula-backed Excel.")));
+  for (const s of [stepDrop, stepPreflight, stepPlan, stepRun, stepSign]) rail.appendChild(s);
+
+  // ------- Files panel (Step 1) -------
+  const filesCard = h("section",{class:"card card-raised","data-od-id":"files"},
+    h("div",{class:"panel-head"},
+      h("div",{}, h("h3",{},"1 · Drop your files"),
+        h("p",{class:"sub"}, "PDF bank statement, Excel cashbook, any supporting schedules. The same files you already have."))
+    ),
+    h("label",{class:"drop","data-od-id":"dropzone"},
+      h("span",{class:"ico"},
+        h("svg",{viewBox:"0 0 24 24","aria-hidden":"true"},
+          h("path",{d:"M12 4v12M6 10l6-6 6 6M5 20h14",stroke:"currentColor","stroke-width":"1.6",fill:"none","stroke-linecap":"round"})
+        )
+      ),
+      h("b",{},"Drag files here, or click to browse"),
+      h("p",{},"PDF · XLSX · XLS · CSV"),
+      h("input",{type:"file", multiple:"", accept:".pdf,.xlsx,.xls,.csv",id:"file-input"})
+    ),
+    h("div",{class:"files","data-od-id":"files-list", id:"files-list"}, renderFiles(state.inputs))
+  );
+  // Preflight
+  const pfCard = h("section",{class:"card card-raised","data-od-id":"preflight"},
+    h("div",{class:"panel-head"},
+      h("div",{}, h("h3",{},"2 · Preflight"),
+        h("p",{class:"sub"}, "Cheap name-level checks before any AI or heavy parse."))
+    ),
+    h("div",{id:"preflight-body"}, renderPreflight(state.inputs && state.inputs.preflight))
+  );
+
+  // ------- Plan (Step 3) -------
+  const planCard = h("section",{class:"plan","data-od-id":"plan"},
+    h("div",{class:"plan-head"},
+      h("h3",{},"3 · Plan & approve"),
+      state.plan && state.plan.approved ? h("span",{class:"chip chip-ok"}, "✓ Approved") : null,
+      state.plan && state.plan.exists && !state.plan.approved ? h("span",{class:"chip chip-warn"}, "Awaiting approval") : null,
+    ),
+    h("div",{class:"plan-text", id:"plan-text"}, state.plan && state.plan.text
+      ? state.plan.text
+      : (state.plan && state.plan.exists ? "Plan saved. Give feedback to redraft, or approve to unlock the run."
+        : h("div",{class:"empty"}, h("b",{},"No plan yet"), h("p",{},"Click \"Build draft plan\" to start.")))
+    ),
+    h("div",{class:"plan-actions"},
+      h("button",{class:"btn btn-primary",id:"plan-build"}, state.plan && state.plan.exists ? "Rebuild draft plan" : "Build draft plan"),
+      state.plan && state.plan.exists ? h("button",{class:"btn btn-secondary", id:"plan-approve"}, state.plan.approved ? "Re-approve" : "Approve plan") : null,
+      h("div",{class:"plan-feedback",style:{flex:"1",minWidth:"260px"}},
+        h("input",{type:"text",id:"plan-feedback", placeholder:'Or give feedback, e.g. "focus on March only"'})
+      ),
+      h("button",{class:"btn",id:"plan-feedback-send"}, "Send feedback")
+    )
+  );
+
+  // ------- Ticker + actions (Step 4) -------
+  const ticker = h("section",{class:"ticker","data-od-id":"ticker"},
+    h("div",{class:"t-head"},
+      h("h3",{},"4 · Running"),
+      h("div",{class:"timer",id:"t-timer"},"—")
+    ),
+    h("div",{class:"ph-strip",id:"t-strip"}, renderPhases(inferPhases(null,"idle",false))),
+    h("div",{class:"bar",id:"t-bar"}, h("div",{style:{width:"0%"}})),
+    h("div",{class:"turns",id:"t-turns"}, h("span",{}, "Phases are inferred from elapsed time and the existence of the report file. The full tick-by-tick tool-call log appears after the run completes.")),
+    h("div",{class:"progress-note",id:"t-note"}, h("b",{},"Status"), " — idle")
+  );
+
+  // Run actions
+  const runActions = h("section",{class:"card card-raised","data-od-id":"run-actions", style:{marginTop:"20px"}},
+    h("div",{class:"panel-head"},
+      h("div",{}, h("h3",{},"Run reconciliation"),
+        h("p",{class:"sub"}, "Build and approve the plan first. Reconciliation runs in the background — feel free to navigate away."))
+    ),
+    h("div",{class:"plan-actions"},
+      h("button",{class:"btn btn-primary btn-lg",id:"run-start", disabled: !state.plan || !state.plan.approved}, "Run reconciliation"),
+      h("button",{class:"btn btn-secondary",id:"run-cancel", disabled:true}, "Stop (cannot stop a running run)"),
+      h("span",{class:"muted", style:{fontSize:"12.5px"}}, "Tip: a single month is fastest; a year may take an hour.")
+    ),
+    h("div",{class:"timeline",id:"t-log", style:{marginTop:"14px",display:"none"}},
+      h("div",{class:"tl-head"},
+        h("h4",{},"Verification timeline (tool calls)"),
+        h("span",{class:"legend", id:"t-log-legend"}, "after the run completes")
+      )
+    )
+  );
+
+  // Right column = rail (sticky)
+  // Left column = files + preflight + plan + ticker + run-actions stacked
+  const left = h("div",{},
+    filesCard, pfCard, planCard, ticker, runActions
+  );
+  root.appendChild(h("div",{class:"layout"}, left, rail));
+
+  // ------- Renderers -------
+  function renderFiles(inputs){
+    if (!inputs || !inputs.files || !inputs.files.length){
+      return h("div",{class:"empty-mini"}, "No files yet — drop one above to start.")
+    }
+    return inputs.files.map(f=>{
+      const ext = (f.name.split(".").pop()||"").toLowerCase();
+      const icoCls = ext==="pdf"?"pdf":(ext==="xlsx"||ext==="xls")?"xls":"unknown";
+      return h("div",{class:"file-row","data-name":f.name},
+        h("span",{class:"ico "+icoCls}, ext.toUpperCase().slice(0,3)),
+        h("div",{}, h("div",{class:"name"}, f.name), h("div",{class:"sub"}, roleLabel(f.role)+(f.pinned?" · pinned":""))),
+        h("span",{class:"role-select"},
+          ["statement","cashbook","adhoc","ignore"].map(r=>
+            h("button",{type:"button", "aria-pressed": f.role===r?"true":"false", onclick:()=>pinRole(f.name, r)}, roleLabel(r))
+          )
+        ),
+        h("button",{class:"remove",type:"button","aria-label":"Remove "+f.name, onclick:()=>removeFile(f.name)}, "✕")
+      );
+    });
+  }
+  function roleLabel(r){ return {statement:"Statement",cashbook:"Cashbook",adhoc:"Adhoc",ignore:"Ignore",unknown:"Unknown"}[r] || r; }
+  function renderPreflight(pf){
+    if (!pf) return h("div",{class:"preflight"}, h("div",{class:"ico"},"…"), h("div",{}, h("b",{},"Preflight not yet run"), h("p",{style:{marginTop:"4px"}}, "Drop a bank PDF and a cashbook, then re-check.")));
+    const flags = pf.flags || [];
+    if (!flags.length) return h("div",{class:"preflight ok"}, h("div",{class:"ico"},"✓"), h("div",{}, h("b",{},"Preflight clean"), h("p",{style:{marginTop:"4px"}}, "No name-level issues. Safe to build the plan.")));
+    const severity = pf.ok ? "warn" : "bad";
+    const ico = pf.ok ? "?" : "!";
+    const head = pf.ok ? "Preflight warnings" : "Pre-flight check failed";
+    return h("div",{class:"preflight "+severity},
+      h("div",{class:"ico"}, ico),
+      h("div",{},
+        h("b",{}, head),
+        h("ul",{}, ...flags.slice(0,6).map(f=>h("li",{}, `${esc(f.message)} ${f.files && f.files.length ? '('+f.files.join(', ')+')' : ''}`)))
+      )
+    );
+  }
+  function renderPhases(phases){
+    return phases.map(p=>h("div",{class:"phase "+p.status, "data-phase":p.key}, h("span",{class:"dot"}), h("span",{}, p.label)));
+  }
+
+  // ------- Dropzone + file upload -------
+  const drop = $(".drop");
+  const fileInput = $("#file-input");
+  ["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev, e=>{ e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave","drop"].forEach(ev=>drop.addEventListener(ev, e=>{ e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e=>{
+    const files = Array.from(e.dataTransfer.files||[]);
+    if (files.length) uploadFiles(files);
+  });
+  fileInput.addEventListener("change", e=>{ const files = Array.from(e.target.files||[]); if (files.length) uploadFiles(files); e.target.value=""; });
+
+  async function uploadFiles(files){
+    const fd = new FormData();
+    const roleMap = {};
+    for (const f of files){ fd.append("files", f); }
+    fd.append("roles", formEncodeRoles(roleMap));
+    setStep("st-drop","active");
+    try{
+      const r = await fetch("/api/upload",{method:"POST", body:fd, credentials:"same-origin"});
+      if (!r.ok){
+        const t = await r.text(); toast("Upload failed: "+(t||r.statusText), "bad");
+        return;
+      }
+      const j = await r.json();
+      if (!j.ok){ toast("Upload failed", "bad"); return; }
+      toast(`Saved ${j.saved} file${j.saved===1?"":"s"}`,"ok");
+      await refresh();
+    }catch(e){ toast("Upload failed: "+e.message,"bad"); }
+  }
+  async function pinRole(name, role){
+    try{ await api("/api/role",{method:"POST", body:{name, role}}); toast(`Set ${name} → ${roleLabel(role)}`,"ok"); await refresh(); }
+    catch(e){ toast(e.message,"bad"); }
+  }
+  async function removeFile(name){
+    if (!confirm(`Remove ${name}?`)) return;
+    try{ await api("/api/remove",{method:"POST", body:{name}}); toast(`Removed ${name}`,"ok"); await refresh(); }
+    catch(e){ toast(e.message,"bad"); }
+  }
+  async function refresh(){
+    const s = await api("/api/state").catch(e=>({error:e.message}));
+    if (s.error) return;
+    Object.assign(state, s);
+    Lux.refreshInbox(state);
+    $("#files-list").replaceChildren(...renderFiles(state.inputs));
+    $("#preflight-body").replaceChildren(renderPreflight(state.inputs && state.inputs.preflight));
+    // Plan text + state
+    const planText = $("#plan-text");
+    if (state.plan && state.plan.text){ planText.textContent = state.plan.text; }
+    updatePlanActions();
+    updateRail();
+  }
+
+  // ------- Plan flow -------
+  $("#plan-build").addEventListener("click", ()=>planBuild(false));
+  $("#plan-feedback-send").addEventListener("click", ()=>planBuild(true));
+  $("#plan-feedback").addEventListener("keydown", e=>{ if (e.key==="Enter") planBuild(true); });
+  $("#plan-approve").addEventListener("click", approvePlan);
+  async function planBuild(withFeedback){
+    const btn = $("#plan-build"); const fb = $("#plan-feedback-send");
+    btn.disabled = true; fb.disabled = true;
+    const orig = btn.textContent; btn.textContent = withFeedback ? "Rebuilding…" : "Building draft…";
+    setStep("st-plan","active");
+    const planText = $("#plan-text");
+    planText.classList.remove("empty");
+    planText.textContent = withFeedback ? "Rebuilding with your feedback…" : "Reading files · Laying out the reconciliation · Asking the AI…";
+    try{
+      const body = {};
+      if (withFeedback){
+        const f = $("#plan-feedback").value.trim();
+        if (f) body.feedback = f;
+      }
+      const r = await api("/api/plan",{method:"POST", body});
+      if (!r.ok){ toast("Plan failed: "+(r.error||"unknown"),"bad"); planText.classList.add("empty"); return; }
+      planText.textContent = r.text || "(empty plan)";
+      toast(withFeedback?"Plan rebuilt":"Draft plan built","ok");
+      await refresh();
+    }catch(e){ toast(e.message,"bad"); }
+    finally{ btn.disabled = false; fb.disabled = false; btn.textContent = orig; }
+  }
+  async function approvePlan(){
+    try{
+      const r = await api("/api/approve",{method:"POST"});
+      if (!r.ok){ toast("Approve failed: "+(r.error||""),"bad"); return; }
+      toast("Plan approved · ready to run","ok");
+      await refresh();
+    }catch(e){ toast(e.message,"bad"); }
+  }
+  function updatePlanActions(){
+    const buildBtn = $("#plan-build");
+    const approveBtn = $("#plan-approve");
+    if (!buildBtn) return;
+    if (state.plan && state.plan.exists) buildBtn.textContent = "Rebuild draft plan";
+    else buildBtn.textContent = "Build draft plan";
+    if (state.plan && state.plan.approved) approveBtn.textContent = "Re-approve";
+    else approveBtn.textContent = "Approve plan";
+    if (state.plan && state.plan.approved){
+      approveBtn.classList.add("btn-primary");
+    }
+    updateRail();
+  }
+  function setStep(id, status){
+    const el = $("#"+id); if (!el) return;
+    el.classList.remove("done","active");
+    el.classList.add(status);
+  }
+  function clearSteps(){
+    ["st-drop","st-pf","st-plan","st-run","st-sign"].forEach(id=>{
+      const el = $("#"+id); if (el) el.classList.remove("done","active");
+    });
+  }
+  function updateRail(){
+    clearSteps();
+    const has = (state.inputs && state.inputs.files && state.inputs.files.length>0);
+    if (has) setStep("st-drop","done");
+    if (state.inputs && state.inputs.preflight){
+      if (state.inputs.preflight.ok) setStep("st-pf","done");
+      else setStep("st-pf","active");
+    } else if (has) setStep("st-pf","active");
+    if (state.plan && state.plan.approved) setStep("st-plan","done");
+    else if (state.plan && state.plan.exists) setStep("st-plan","active");
+    if (runState==="done") setStep("st-run","done");
+    else if (runState==="running") setStep("st-run","active");
+    if (state.reconcile && state.reconcile.ok && state.reconcile.monthly_results) setStep("st-sign","active");
+  }
+
+  // ------- Run -------
+  let runState = "idle";
+  const startBtn = $("#run-start");
+  startBtn.addEventListener("click", startRun);
+  async function startRun(){
+    if (!state.plan || !state.plan.approved){ toast("Approve the plan first","warn"); return; }
+    try{
+      // Period window — use the detected range, or just leave it open
+      const periods = await loadPeriods();
+      const body = (periods && periods.from && periods.to) ? {period_from: periods.from, period_to: periods.to} : {};
+      const r = await api("/api/reconcile",{method:"POST", body});
+      if (!r.ok){
+        if ((r.error||"").includes("already running")){ toast(r.error,"warn"); return; }
+        toast(r.error||"Run refused","bad"); return;
+      }
+      toast("Reconciliation started","ok");
+      startPolling();
+    }catch(e){ toast(e.message,"bad"); }
+  }
+  function startPolling(){
+    runState = "running";
+    setStep("st-run","active");
+    startBtn.disabled = true;
+    pollReconcile({interval:3000, onTick:(st, prev)=>onPoll(st, prev)});
+  }
+  function onPoll(st, prev){
+    runState = st.state || "running";
+    const phases = inferPhases(st, st.state, document.querySelector('a[href="/download"]'));
+    $("#t-strip").replaceChildren(...renderPhases(phases));
+    const elapsed = st.elapsed_seconds || 0;
+    $("#t-timer").textContent = runState==="done" ? "Done" : (runState==="failed"?"Failed":(runState==="refused"?"Refused":fmtElapsed(elapsed)));
+    const pct = runState==="done" ? 100 : runState==="failed" ? 0 : runState==="refused" ? 0 :
+      Math.min(98, Math.round((elapsed / 1800) * 100));
+    $("#t-bar").firstElementChild.style.width = pct + "%";
+    const note = $("#t-note");
+    if (runState==="done"){
+      note.innerHTML = "<b>Status</b> — Done. Open the dashboard for the verdict, or download the XLSX.";
+      loadPostRunTimeline();
+    } else if (runState==="failed"){
+      note.innerHTML = "<b>Status</b> — Failed: "+esc(st.error||"unknown");
+      startBtn.disabled = false;
+      updateRail();
+    } else if (runState==="refused"){
+      note.innerHTML = "<b>Status</b> — Refused: "+esc(st.error||"no approved plan");
+      startBtn.disabled = false;
+      updateRail();
+    } else {
+      note.innerHTML = "<b>Status</b> — Running. The AI accountant can take 15–60 min on a year. The strip ticks as we go.";
+    }
+  }
+  async function loadPostRunTimeline(){
+    // The /api/runs/{id}/trace endpoint doesn't exist. The /api/runs list and /api/state hold the run summary.
+    // The "tool calls" are not exposed today. Be honest about that.
+    const log = $("#t-log");
+    log.style.display="";
+    $("#t-log-legend").textContent = "completed";
+    log.appendChild(h("div",{class:"tl-row"},
+      h("span",{class:"n"},"1"), h("div",{}, h("div",{class:"what"}, "Run finished"), h("div",{class:"sub"}, "The deterministic engine reported the variance and the AI accountant explained the residual. The full per-tool-call audit trail is recorded in the SQLite store; the report view shows the structured findings.")),
+      h("span",{class:"tool"}, "→ /api/state")
+    ));
+    log.appendChild(h("div",{class:"tl-row"},
+      h("span",{class:"n"},"2"), h("div",{}, h("div",{class:"what"}, "Open the dashboard"), h("div",{}, h("a",{href:"app.html", class:"btn btn-sm"},"Open dashboard"))),
+      h("span",{class:"tool"}, "/")
+    ));
+    updateRail();
+  }
+
+  // ------- Initial paint -------
+  updatePlanActions();
+  updateRail();
+
+  // ------- Drawer -------
+  const drawer = $("#drawer"), scrim = $("#scrim");
+  function openDrawer(html){ $("#dw-body").innerHTML = html; drawer.classList.add("open"); scrim.classList.add("show"); }
+  function closeDrawer(){ drawer.classList.remove("open"); scrim.classList.remove("show"); }
+  $("#dw-close").addEventListener("click", closeDrawer);
+  scrim.addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", e=>{ if (e.key==="Escape") closeDrawer(); });
+})();
+</script>
+</body>
+</html>

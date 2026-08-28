@@ -70,3 +70,6 @@ Thumbs.db
 .idea/
 scratch/
 *.db.bak*
+
+frontend-v2/src/desktop.ini
+

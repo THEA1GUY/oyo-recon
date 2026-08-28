@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run history · Luxeron</title>
+<link rel="stylesheet" href="assets/luxeron.css">
+<style>
+  main{padding:0 28px 80px;max-width:1280px;margin:0 auto}
+  .head{padding:30px 0 18px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .head .head-meta{display:flex;align-items:center;gap:10px}
+
+  .seg{display:inline-flex;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-pill);padding:4px;margin-top:18px}
+  .seg button{padding:7px 12px;border-radius:var(--r-pill);font:500 13px/1 var(--fb);color:var(--muted)}
+  .seg button:hover{color:var(--fg)}
+  .seg button[aria-pressed="true"]{background:var(--fg);color:var(--surface)}
+
+  .search{margin-left:auto;display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-pill);padding:8px 14px;min-width:240px}
+  .search input{appearance:none;background:none;border:none;outline:none;font:500 14px/1.2 var(--fb);color:var(--fg);width:100%;padding:0}
+  .search svg{width:16px;height:16px;stroke:var(--muted);stroke-width:1.6;fill:none}
+
+  .summary{margin:14px 0 0;display:flex;flex-wrap:wrap;gap:6px 22px;padding:0;list-style:none;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .summary b{color:var(--fg);font-weight:600}
+
+  .year{margin:34px 0 0}
+  .year h2{margin:0 0 4px;font:600 22px/1.2 var(--fd);letter-spacing:-.01em}
+  .year .y-meta{margin:0 0 12px;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .year .y-meta b{color:var(--fg);font-weight:600}
+
+  .table{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);overflow:hidden}
+  table{width:100%;border-collapse:collapse}
+  th{font:600 11px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:14px 16px;background:var(--surface-warm);border-bottom:1px solid var(--border)}
+  th.n,td.n{text-align:right}
+  td{padding:14px 16px;border-bottom:1px solid var(--border-soft);vertical-align:middle}
+  tr.row{cursor:pointer;transition:background var(--motion-fast)}
+  tr.row:hover{background:var(--surface-warm)}
+  tr.row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+  tr.row:last-child td{border-bottom:none}
+  .run-id{font:600 13px/1.3 var(--fm);color:var(--fg)}
+  .run-id small{font:500 11.5px/1.3 var(--fm);color:var(--muted);display:block;margin-top:3px;font-weight:500}
+  .attr{font:500 12px/1.5 var(--fm);white-space:nowrap}
+  .attr .rec{color:var(--bad);font-weight:600}
+  .attr .sys{color:var(--warn);font-weight:600}
+  .attr .sep{color:var(--border);padding:0 4px}
+  .go{font:600 12.5px/1 var(--fb);white-space:nowrap;color:var(--muted)}
+  tr.row:hover .go{color:var(--accent)}
+  .ok{color:var(--ok);font-weight:650}
+  .bad{color:var(--bad);font-weight:650}
+  .warn{color:var(--warn);font-weight:650}
+  .archived{color:var(--muted)}
+  .empty-row{padding:30px 18px;text-align:center;color:var(--muted);font:500 13.5px/1.4 var(--fb)}
+  .empty-row b{color:var(--fg);font-weight:600;display:block;margin-bottom:4px}
+  @media (max-width:760px){
+    thead{display:none}
+    tr.row{display:block;padding:14px 16px;border-bottom:1px solid var(--border-soft)}
+    tr.row td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border:none;padding:4px 0}
+    tr.row td::before{content:attr(data-th);font:600 10.5px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);flex:0 0 auto}
+    tr.row td:last-child{display:block;text-align:right;padding-top:8px}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host"></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Run detail">
+  <div class="dw-head">
+    <div>
+      <p class="eyebrow muted" id="dw-kicker"></p>
+      <h3 id="dw-title"></h3>
+    </div>
+    <button class="iconbtn" id="dw-close" aria-label="Close" style="width:36px;height:36px;min-width:36px">
+      <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="dw-body" id="dw-body"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<script src="assets/luxeron.js"></script>
+<script>
+Lux.mountPreviewBanner(document.body);
+
+(async function(){
+  const {h,$,esc,api,toast,banner,fmtMoney} = Lux;
+  try {
+  await Lux.mountShell({target: $("#app-shell"), nav:[
+    {href:"app.html", label:"Home", match:["app.html"]},
+    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
+    {href:"settings.html", label:"Settings", match:["settings.html"]},
+  ]});
+  const root = $("#app");
+  const state = await api("/api/state").catch(e=>({error:e.message}));
+  if (state.error){ root.appendChild(banner("bad","Could not load", state.error)); return; }
+  Lux.refreshInbox(state);
+
+  // Header
+  root.appendChild(h("header",{class:"head"},
+    h("div",{},
+      h("h1",{},"Run history"),
+      h("p",{},"Every reconciliation run, every fiscal year. Click a row to see what was found, ruled, and signed.")
+    ),
+    h("div",{class:"head-meta"},
+      h("a",{class:"btn btn-primary", href:"chat.html"}, "+ New run")
+    )
+  ));
+
+  // Pull runs (returns {runs:[{run_id, label, started_at, finished_at, ...}]})
+  const runs = await api("/api/runs").catch(e=>({runs:[], error:e.message}));
+  if (runs.error){ root.appendChild(banner("bad","Could not load runs", runs.error)); return; }
+
+  // Filter row
+  let fYear="all", fStatus="all", q="";
+  const filterRow = h("div",{style:{display:"flex",alignItems:"center",gap:"14px",flexWrap:"wrap",marginTop:"20px"}},
+    h("div",{class:"seg", role:"group","aria-label":"Year"},
+      ...["all","2026","2025","2024"].map(y=>h("button",{type:"button", "data-kind":"year", "aria-pressed":fYear===y?"true":"false", onclick:()=>{fYear=y;updateSegs();apply();}}, y==="all"?"All":y))
+    ),
+    h("div",{class:"seg", role:"group","aria-label":"Status"},
+      ...["all","certified","review","draft","archived"].map(s=>h("button",{type:"button", "data-kind":"status", "aria-pressed":fStatus===s?"true":"false", onclick:()=>{fStatus=s;updateSegs();apply();}}, s==="all"?"All":s.charAt(0).toUpperCase()+s.slice(1)))
+    ),
+    h("label",{class:"search", "aria-label":"Search"},
+      h("svg",{viewBox:"0 0 16 16","aria-hidden":"true"}, h("circle",{cx:"7",cy:"7",r:"4.5",stroke:"currentColor","stroke-width":"1.6",fill:"none"}), h("path",{d:"M10.5 10.5 14 14",stroke:"currentColor","stroke-width":"1.6",fill:"none"})),
+      h("input",{type:"search", id:"q", placeholder:"Search ref, period…", oninput:e=>{q=e.target.value.toLowerCase();apply();}})
+    )
+  );
+  root.appendChild(filterRow);
+  const summary = h("ul",{class:"summary","data-od-id":"summary"},
+    h("li",{}, h("b",{id:"c-total"},"0"), " runs in view"),
+    h("li",{}, h("b",{id:"c-cert"},"0"), " certified"),
+    h("li",{}, h("b",{id:"c-open"},"0"), " open"),
+    h("li",{}, h("b",{id:"c-draft"},"0"), " drafts")
+  );
+  root.appendChild(summary);
+
+  // Build per-year sections
+  const yearsHolder = h("div",{});
+  root.appendChild(yearsHolder);
+  const emptyAll = h("div",{class:"empty", id:"empty-all", style:{display:"none",marginTop:"24px"}},
+    h("b",{},"No runs match"),
+    h("p",{},"Try clearing the search or pick a different year.")
+  );
+
+  root.appendChild(emptyAll);
+
+  function updateSegs(){
+    filterRow.querySelectorAll("[aria-pressed]").forEach(b=>b.setAttribute("aria-pressed","false"));
+    filterRow.querySelectorAll("button").forEach(b=>{
+      const t = b.textContent.trim();
+      const isAll = t === "All";
+      // The two segs share the "All" label; match the right one by data-kind.
+      const kind = b.dataset.kind;
+      if (kind === "year"){
+        if ((fYear==="all" && isAll) || t===fYear) b.setAttribute("aria-pressed","true");
+      } else if (kind === "status"){
+        if ((fStatus==="all" && isAll) || t.toLowerCase()===fStatus) b.setAttribute("aria-pressed","true");
+      }
+    });
+  }
+  function yOf(s){
+    if (!s) return "—";
+    const m = String(s).match(/(\d{4})/); return m?m[1]:"—";
+  }
+  function statusOf(r){
+    const s = String(r.label||"").toLowerCase();
+    if (r.approved) return "certified";
+    if (s.includes("plan")) return "draft";
+    return "review";
+  }
+  function apply(){
+    const list = (runs.runs||[]).filter(r=>{
+      const y = yOf(r.run_id||"");
+      const st = statusOf(r);
+      if (fYear!=="all" && y!==fYear) return false;
+      if (fStatus!=="all" && st!==fStatus) return false;
+      if (q && !String(r.run_id||"").toLowerCase().includes(q)) return false;
+      return true;
+    });
+    renderYears(list);
+    document.getElementById("c-total").textContent = list.length;
+    document.getElementById("c-cert").textContent = list.filter(r=>statusOf(r)==="certified").length;
+    document.getElementById("c-open").textContent = list.filter(r=>statusOf(r)==="review").length;
+    document.getElementById("c-draft").textContent = list.filter(r=>statusOf(r)==="draft").length;
+    emptyAll.style.display = list.length===0?"":"none";
+  }
+  function renderYears(list){
+    yearsHolder.innerHTML = "";
+    const groups = {};
+    for (const r of list){
+      const y = yOf(r.run_id||"");
+      (groups[y] = groups[y] || []).push(r);
+    }
+    Object.keys(groups).sort().reverse().forEach(y=>{
+      const yh = h("section",{class:"year","data-year":y});
+      yh.appendChild(h("h2",{}, y));
+      const counts = countStatus(groups[y]);
+      yh.appendChild(h("p",{class:"y-meta"}, `${groups[y].length} runs · ${counts.cert} certified · ${counts.review} open · ${counts.draft} drafts`));
+      const wrap = h("div",{class:"table"});
+      const tbl = h("table");
+      tbl.appendChild(h("thead",{}, h("tr",{},
+        h("th",{},"Run"), h("th",{class:"n"},"Bank close"), h("th",{class:"n"},"Cashbook"), h("th",{class:"n"},"Diff"), h("th",{},"Status"), h("th",{},"Attribution"), h("th",{},"Last update"), h("th",{})
+      )));
+      const tbody = h("tbody",{});
+      for (const r of groups[y]){
+        const st = statusOf(r);
+        const tr = h("tr",{class:"row", tabindex:"0", "data-run":r.run_id, "aria-label":`Open ${r.run_id}`},
+          h("td",{data-th:"Run"}, h("span",{class:"run-id"}, r.run_id||"—", h("small",{}, "label: "+(r.label||"—")))),
+          h("td",{class:"n", data-th:"Bank"}, r.bank_closing!=null ? fmtMoney(r.bank_closing) : "—"),
+          h("td",{class:"n", data-th:"Cash"}, r.cashbook_closing!=null ? fmtMoney(r.cashbook_closing) : "—"),
+          h("td",{class:"n", data-th:"Diff"},
+            r.unexplained_gross!=null
+              ? h("span",{class: r.unexplained_gross>0?"bad": r.unexplained_gross===0?"ok":"archived"}, r.unexplained_gross>0?fmtMoney(r.unexplained_gross):(r.unexplained_gross===0?"₦0.00":"archived"))
+              : "—"
+          ),
+          h("td",{data-th:"Status"},
+            h("span",{class:"chip chip-"+(st==="certified"?"ok":st==="review"?"bad":"mute")}, st==="certified"?"✓ Tied":st==="review"?"▲ Review":st)
+          ),
+          h("td",{data-th:"Attribution"}, renderAttr(r.attribution)),
+          h("td",{class:"n", data-th:"Updated"}, r.finished_at || r.started_at || "—"),
+          h("td",{}, h("span",{class:"go"}, "Open →"))
+        );
+        tr.addEventListener("click", ()=>openRun(r.run_id));
+        tr.addEventListener("keydown", e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); openRun(r.run_id); } });
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      yh.appendChild(wrap);
+      yearsHolder.appendChild(yh);
+    });
+  }
+  function countStatus(list){
+    const c = {cert:0,review:0,draft:0};
+    for (const r of list){ const s = statusOf(r); if (c[s]!=null) c[s]++; }
+    return {cert:c.certified||c.cert, review:c.review, draft:c.draft};
+  }
+  function renderAttr(a){
+    if (!a) return h("span",{class:"attr", style:{color:"var(--muted)"}}, "—");
+    const sys = a.system||0, rec = a.record||0;
+    if (!sys && !rec) return h("span",{class:"attr", style:{color:"var(--muted)"}}, "—");
+    const parts = [];
+    if (sys) parts.push(h("span",{class:"sys"}, sys+" system"));
+    if (sys && rec) parts.push(h("span",{class:"sep"}, " · "));
+    if (rec) parts.push(h("span",{class:"rec"}, rec+" record"));
+    return h("span",{class:"attr"}, ...parts);
+  }
+  apply();
+  updateSegs();
+
+  // ------- Run drawer -------
+  const drawer = $("#drawer"), scrim = $("#scrim");
+  function openDrawer(html){ $("#dw-body").innerHTML = html; drawer.classList.add("open"); scrim.classList.add("show"); }
+  function closeDrawer(){ drawer.classList.remove("open"); scrim.classList.remove("show"); }
+  $("#dw-close").addEventListener("click", closeDrawer);
+  scrim.addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", e=>{ if (e.key==="Escape") closeDrawer(); });
+
+  async function openRun(id){
+    $("#dw-kicker").textContent = "Run "+id;
+    $("#dw-title").textContent = "Loading…";
+    openDrawer("<div class='skeleton skeleton-line lg' style='margin:14px 0'></div><div class='skeleton skeleton-line' style='width:80%'></div><div class='skeleton skeleton-line'></div>");
+    try{
+      const r = await api("/api/runs/"+id);
+      if (!r || !r.ok){ $("#dw-title").textContent = "Run "+id; $("#dw-body").innerHTML = "<div class='empty-row'><b>No stored result</b>This run exists in the register but has no cached result to show.</div>"; return; }
+      renderRun(r);
+    }catch(e){
+      $("#dw-title").textContent = "Run "+id;
+      $("#dw-body").innerHTML = "<div class='empty-row'><b>Couldn't load</b>"+esc(e.message)+"</div>";
+    }
+  }
+  function renderRun(r){
+    const months = r.monthly_results || [];
+    const totUn = months.reduce((s,m)=>s+Number(m.unexplained_gross||0),0);
+    const verdict = r.verdict || "—";
+    const status = r.status || "—";
+    const review = r.review || {decided:0,accepted:0,rejected:0};
+    const head = h("div",{},
+      h("p",{class:"eyebrow muted", style:{marginBottom:"4px"}}, r.run_id || "Run"),
+      h("h3",{style:{margin:"0 0 8px"}}, "Reconciliation · "+status),
+      h("p",{style:{margin:"0 0 12px",font:"500 12.5px/1.5 var(--fb)",color:"var(--fg-2)"}}, esc(r.summary||"(no summary)")),
+      h("div",{style:{display:"flex",flexWrap:"wrap",gap:"8px"}},
+        h("span",{class:"chip chip-"+(verdict==="RECONCILED"?"ok":verdict==="RECONCILED_WITH_EXCEPTIONS"?"warn":"bad")}, verdict.replace(/_/g," ").toLowerCase()),
+        h("span",{class:"chip chip-info"}, months.length+" months"),
+        h("span",{class:"chip "+(totUn>0?"chip-bad":"chip-ok")}, "Unresolved "+fmtMoney(totUn)),
+        h("span",{class:"chip chip-mute"}, review.decided+" reviewed ("+review.accepted+" acc, "+review.rejected+" rej)")
+      )
+    );
+    const monthsTable = months.length ? h("table",{style:{width:"100%",borderCollapse:"collapse"}},
+      h("thead",{}, h("tr",{},
+        h("th",{style:{textAlign:"left",padding:"10px 12px",background:"var(--surface-warm)",font:"600 10.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}},"Month"),
+        h("th",{style:{textAlign:"right",padding:"10px 12px",background:"var(--surface-warm)",font:"600 10.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}},"Bank close"),
+        h("th",{style:{textAlign:"right",padding:"10px 12px",background:"var(--surface-warm)",font:"600 10.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}},"Diff"),
+        h("th",{style:{textAlign:"left",padding:"10px 12px",background:"var(--surface-warm)",font:"600 10.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}},"Status"),
+        h("th",{style:{padding:"10px 12px",background:"var(--surface-warm)"}},"")
+      )),
+      h("tbody",{}, ...months.slice(0,12).map(m=>h("tr",{},
+        h("td",{style:{padding:"10px 12px"}}, h("a",{href:"month-statement.html?month="+m.period, style:{fontWeight:600}}, m.period)),
+        h("td",{style:{padding:"10px 12px",textAlign:"right",font:"500 13px/1.2 var(--fm)",fontVariantNumeric:"tabular-nums"}}, fmtMoney(m.bank_closing)),
+        h("td",{style:{padding:"10px 12px",textAlign:"right",font:"600 13px/1.2 var(--fm)",color:Number(m.unexplained_gross)>0?"var(--bad)":"var(--ok)",fontVariantNumeric:"tabular-nums"}}, fmtMoney(m.unexplained_gross)),
+        h("td",{style:{padding:"10px 12px"}}, h("span",{class:"chip chip-"+(m.status==="RECONCILED"?"ok":m.severity==="material"?"bad":"warn")}, m.status||"—")),
+        h("td",{style:{padding:"10px 12px"}}, h("a",{href:"month-statement.html?month="+m.period, class:"btn btn-sm"}, "Open"))
+      )))
+    ) : h("div",{class:"empty-row"}, h("b",{},"No monthly results"), "This run may have stopped before any month completed.");
+
+    const findings = r.findings || [];
+    const findingsList = findings.length ? h("div",{},
+      h("h4",{style:{margin:"16px 0 8px",font:"600 14px/1.2 var(--fd)"}}, "Findings ("+findings.length+")"),
+      ...findings.slice(0,20).map(f=>h("div",{class:"ruling", style:{marginBottom:"6px"}},
+        h("div",{},
+          h("div",{class:"label"}, f.title||"—"),
+          h("div",{class:"ref"}, f.severity||""),
+          h("div",{class:"root"}, esc(f.detail||"")),
+        ),
+        h("div",{class:"amount"}, f.amount!=null?fmtMoney(f.amount):"")
+      ))
+    ) : null;
+
+    const actions = h("div",{style:{display:"flex",gap:"8px",marginTop:"16px"}},
+      h("a",{class:"btn btn-primary", href:"month-statement.html?month="+(months[0]?.period || "")}, "Open "+((months[0]?.period)||"first month")),
+      h("a",{class:"btn btn-secondary", href:"#","title":"Live download is served by the FastAPI backend at /download"}, "Download XLSX")
+    );
+
+    $("#dw-title").textContent = r.run_id || "Run";
+    $("#dw-body").replaceChildren(head, monthsTable, findingsList, actions);
+  }
+  } catch (e) {
+    const root2 = $("#app");
+    if (root2) root2.appendChild(banner("bad","Run history failed to render", e && e.message || String(e)));
+    console.error("[runs-history]", e);
+  }
+})();
+</script>
+</body>
+</html>

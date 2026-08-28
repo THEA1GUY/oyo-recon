@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luxeron — Reconciliation that an auditor can sign</title>
+<link rel="stylesheet" href="assets/luxeron.css">
+<style>
+  body{background:var(--bg)}
+  .l-wrap{max-width:1180px;margin:0 auto;padding:0 28px 80px}
+  .l-topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:18px 0}
+  .l-topbar .left{display:flex;align-items:center;gap:24px}
+  .l-topbar .links{display:flex;align-items:center;gap:4px}
+  .l-topbar .links a{font:500 14px/1 var(--fb);color:var(--muted);padding:9px 12px;border-radius:var(--r-pill)}
+  .l-topbar .links a:hover{color:var(--fg);background:var(--surface-warm)}
+  .l-topbar .right{display:flex;align-items:center;gap:10px}
+  .l-cta-primary{background:var(--fg);color:var(--surface);padding:11px 18px;border-radius:var(--r-pill);font:600 13.5px/1 var(--fb);text-decoration:none;display:inline-flex;align-items:center;gap:8px;transition:background var(--motion-fast),transform var(--motion-fast)}
+  .l-cta-primary:hover{background:var(--accent-active);color:#fff;transform:translateY(-1px)}
+  .l-cta-ghost{background:transparent;color:var(--fg);padding:11px 18px;border-radius:var(--r-pill);font:600 13.5px/1 var(--fb);text-decoration:none;border:1px solid var(--border)}
+  .l-cta-ghost:hover{background:var(--surface-warm);border-color:var(--fg)}
+  .l-hero{padding:60px 0 40px;display:grid;grid-template-columns:1.15fr 1fr;gap:48px;align-items:center}
+  .l-hero h1{margin:0 0 16px;font:600 clamp(40px,5.4vw,60px)/1.04 var(--fd);letter-spacing:-.03em}
+  .l-hero h1 em{font-style:normal;color:var(--accent)}
+  .l-hero .lede{margin:0 0 22px;font:400 18px/1.5 var(--fb);color:var(--fg-2);max-width:52ch}
+  .l-hero .bullets{margin:18px 0 26px;padding:0;list-style:none;display:grid;gap:10px}
+  .l-hero .bullets li{display:flex;gap:10px;align-items:flex-start;font:500 14.5px/1.4 var(--fb);color:var(--fg-2)}
+  .l-hero .bullets li svg{width:18px;height:18px;stroke:var(--ok);stroke-width:1.8;fill:none;flex:0 0 auto;margin-top:1px}
+  .l-hero .ctas{display:flex;gap:10px;flex-wrap:wrap}
+  .l-hero .ctas .l-cta-primary{font-size:14.5px;padding:14px 22px}
+  .l-hero .ctas .l-cta-ghost{font-size:14.5px;padding:14px 22px}
+
+  /* Demo card */
+  .l-demo{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-raised);padding:0;overflow:hidden}
+  .l-demo .demo-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:var(--surface-warm);border-bottom:1px solid var(--border-soft)}
+  .l-demo .demo-head b{font:600 13px/1 var(--fd)}
+  .l-demo .demo-head .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;background:var(--ok-soft);color:var(--ok);border-radius:var(--r-pill);font:600 11px/1 var(--fm);letter-spacing:.04em}
+  .l-demo .demo-head .chip .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  .l-demo .demo-body{padding:18px 18px 6px}
+  .l-demo .demo-row{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:10px 0;border-top:1px dashed var(--border-soft)}
+  .l-demo .demo-row:first-of-type{border-top:none}
+  .l-demo .demo-row dt{font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 4px}
+  .l-demo .demo-row dd{margin:0;font:600 16px/1.2 var(--fd);color:var(--fg);font-variant-numeric:tabular-nums}
+  .l-demo .demo-row dd.bad{color:var(--bad)}
+  .l-demo .demo-row dd.ok{color:var(--ok)}
+  .l-demo .demo-row dd small{font:500 11.5px/1 var(--fm);color:var(--muted);display:block;margin-top:2px;font-weight:500}
+  .l-demo .demo-foot{padding:14px 18px;border-top:1px solid var(--border-soft);display:flex;justify-content:space-between;align-items:center;background:var(--surface-warm)}
+  .l-demo .demo-foot .stamp{font:500 12.5px/1.3 var(--fm);color:var(--muted)}
+  .l-demo .demo-foot .stamp b{color:var(--fg);font-weight:600}
+
+  /* Section dividers */
+  .l-sec{padding:64px 0;border-top:1px solid var(--border)}
+  .l-sec:first-of-type{border-top:none}
+  .l-sec-head{margin:0 0 30px;display:flex;justify-content:space-between;align-items:flex-end;gap:18px;flex-wrap:wrap}
+  .l-sec-head h2{margin:0;font:600 clamp(28px,3.2vw,38px)/1.1 var(--fd);letter-spacing:-.025em}
+  .l-sec-head .eyebrow{margin:0 0 8px}
+  .l-sec-head p{margin:0;color:var(--fg-2);font-size:15px;max-width:60ch}
+
+  /* 3 columns */
+  .l-pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .pillar{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:24px;box-shadow:var(--elev-ring);position:relative;overflow:hidden}
+  .pillar::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--accent);transform:scaleX(0);transform-origin:left;transition:transform var(--motion-slow) var(--ease-standard)}
+  .pillar:hover::before{transform:scaleX(1)}
+  .pillar .ico{width:38px;height:38px;border-radius:12px;background:var(--accent-soft);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px}
+  .pillar .ico svg{width:20px;height:20px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .pillar h3{margin:0 0 8px;font:600 17px/1.25 var(--fd)}
+  .pillar p{margin:0;color:var(--fg-2);font-size:14px;line-height:1.55}
+  .pillar .body{margin-top:14px;padding:12px;background:var(--surface-warm);border-radius:12px;font:500 12.5px/1.5 var(--fb);color:var(--fg-2)}
+  .pillar .body b{color:var(--fg);font-weight:600}
+
+  /* 3-step diagram */
+  .l-steps{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:8px}
+  .l-steps::before{content:"";position:absolute;left:8%;right:8%;top:38px;height:2px;background:linear-gradient(90deg,var(--accent),color-mix(in oklab,var(--accent),white 50%),var(--accent));opacity:.5;z-index:0}
+  .step{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:22px 22px 24px;box-shadow:var(--elev-ring);text-align:center;z-index:1}
+  .step .n{position:absolute;top:-12px;left:50%;transform:translateX(-50%);width:36px;height:36px;border-radius:50%;background:var(--fg);color:var(--surface);display:inline-flex;align-items:center;justify-content:center;font:700 15px/1 var(--fd);box-shadow:var(--elev-pop)}
+  .step h4{margin:18px 0 8px;font:600 16px/1.25 var(--fd)}
+  .step p{margin:0;color:var(--fg-2);font-size:13.5px;line-height:1.5}
+  .step .ico{margin:6px auto 0;width:48px;height:48px;border-radius:14px;background:var(--accent-soft);color:var(--accent);display:inline-flex;align-items:center;justify-content:center}
+  .step .ico svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+
+  /* Proof rows */
+  .l-proof{display:grid;grid-template-columns:1.4fr 1fr;gap:24px;align-items:stretch}
+  .l-quote{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:30px 32px;box-shadow:var(--elev-raised);position:relative}
+  .l-quote::before{content:"\201C";position:absolute;left:18px;top:-12px;font:600 80px/1 var(--fd);color:var(--accent-soft)}
+  .l-quote blockquote{margin:0 0 18px;font:500 17px/1.55 var(--fd);color:var(--fg);letter-spacing:-.005em}
+  .l-quote .who{font:500 12.5px/1.3 var(--fm);color:var(--muted)}
+  .l-quote .who b{color:var(--fg);font-weight:600}
+  .l-quote .caption{font:500 11.5px/1.4 var(--fm);color:var(--muted);margin-top:14px;padding-top:14px;border-top:1px solid var(--border-soft)}
+  .l-findings{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:24px 26px;display:flex;flex-direction:column;gap:12px}
+  .l-findings h3{margin:0;font:600 16px/1.3 var(--fd)}
+  .finding{display:grid;grid-template-columns:24px 1fr auto;gap:14px;align-items:start;padding:10px 12px;background:var(--surface-warm);border:1px solid var(--border-soft);border-radius:14px}
+  .finding .dot{flex:0 0 auto;width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:600 11.5px/1 var(--fm);background:var(--bad);color:#fff}
+  .finding.rec .dot{background:var(--bad)}
+  .finding.sys .dot{background:var(--warn)}
+  .finding.tie .dot{background:var(--ok)}
+  .finding b{font:600 13.5px/1.3 var(--fd);color:var(--fg)}
+  .finding p{margin:4px 0 0;font:500 12.5px/1.4 var(--fb);color:var(--fg-2)}
+  .finding .amt{font:600 14px/1.2 var(--fd);color:var(--fg);font-variant-numeric:tabular-nums;align-self:start}
+
+  /* Floor band */
+  .l-floor{padding:48px 38px;background:var(--surface-warm);border-radius:var(--r-lg);display:grid;grid-template-columns:1fr 1fr;gap:32px;align-items:center;position:relative;overflow:hidden;border:1px solid var(--border-soft)}
+  .l-floor::after{content:"";position:absolute;right:-40px;top:-40px;width:240px;height:240px;border-radius:50%;background:radial-gradient(closest-side,var(--accent-soft),transparent 70%);pointer-events:none}
+  .l-floor h2{margin:0 0 10px;font:600 clamp(22px,2.6vw,30px)/1.15 var(--fd);letter-spacing:-.02em}
+  .l-floor p{margin:0 0 18px;color:var(--fg-2);font-size:14.5px;line-height:1.55;max-width:54ch}
+  .l-floor .signs{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+  .l-floor .signs li{display:flex;gap:10px;align-items:flex-start;font:500 13.5px/1.45 var(--fb);color:var(--fg)}
+  .l-floor .signs li svg{width:18px;height:18px;stroke:var(--ok);stroke-width:1.8;fill:none;flex:0 0 auto;margin-top:2px}
+
+  /* Footer */
+  .l-foot{padding:40px 0 28px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-top:48px}
+  .l-foot .col{display:flex;flex-direction:column;gap:6px}
+  .l-foot b{font:600 13px/1 var(--fd);color:var(--fg)}
+  .l-foot a{font:500 13px/1.4 var(--fb);color:var(--muted);text-decoration:none}
+  .l-foot a:hover{color:var(--fg)}
+  .l-foot .legal{font:500 12px/1.4 var(--fm);color:var(--muted);align-self:flex-end}
+
+  @media (max-width:980px){
+    .l-hero{grid-template-columns:1fr;gap:32px;padding:40px 0 24px}
+    .l-pillars,.l-steps{grid-template-columns:1fr}
+    .l-steps::before{display:none}
+    .l-proof{grid-template-columns:1fr}
+    .l-floor{grid-template-columns:1fr;padding:36px 24px}
+  }
+  @media (max-width:640px){
+    .l-topbar{flex-wrap:wrap;gap:10px}
+    .l-topbar .left{flex-wrap:wrap;gap:14px}
+  }
+</style>
+</head>
+<body>
+<div class="l-wrap">
+  <nav class="l-topbar no-print" aria-label="Primary">
+    <div class="left">
+      <a class="brand" href="app.html"><span class="mark" aria-hidden="true"></span><span class="word">Luxeron</span></a>
+      <div class="links">
+        <a href="#how">How it works</a>
+        <a href="#proof">Proof</a>
+        <a href="#floor">Why it's safe</a>
+      </div>
+    </div>
+    <div class="right">
+      <a class="l-cta-ghost" href="app.html">Open the app</a>
+      <a class="l-cta-primary" href="app.html">Open the dashboard <span aria-hidden="true">→</span></a>
+    </div>
+  </nav>
+
+  <header class="l-hero">
+    <div>
+      <p class="eyebrow">Bank reconciliation, signed off</p>
+      <h1>Reconciliation <em>an auditor can sign</em> — every naira traced, no AI guessing.</h1>
+      <p class="lede">Luxeron reads your bank statement and cashbook, explains the gap, and produces a paper-ready statement. AI proposes; deterministic code checks every figure; you sign.</p>
+      <ul class="bullets">
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>Every figure drills to the line that produced it</li>
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>Formula-backed Excel, not a PDF — auditors can recalculate</li>
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>AI findings are grounded against the records, not invented</li>
+      </ul>
+      <div class="ctas">
+        <a class="l-cta-primary" href="app.html">Open the app <span aria-hidden="true">→</span></a>
+        <a class="l-cta-ghost" href="#how">See how it works</a>
+      </div>
+    </div>
+
+    <aside class="l-demo" aria-label="Sample month at a glance">
+      <div class="demo-head">
+        <b>June 2026 · Run #OCR/RCA/2026/06</b>
+        <span class="chip"><span class="dot"></span>Under review</span>
+      </div>
+      <div class="demo-body">
+        <dl class="demo-row">
+          <div><dt>Bank closing</dt><dd>₦42,611,480.00</dd></div>
+          <div><dt>Cashbook closing</dt><dd>₦38,204,150.00</dd></div>
+          <div><dt>Adjusted bank (D)</dt><dd>₦37,404,150.00</dd></div>
+          <div><dt>Adjusted cashbook (G)</dt><dd>₦38,085,650.00</dd></div>
+          <div><dt>Difference (H)</dt><dd class="bad">▲ ₦681,500.00<small>under investigation</small></dd></div>
+          <div><dt>Match rate</dt><dd>218 / 221 · 98.6%<small>3 unmatched lines</small></dd></div>
+        </dl>
+      </div>
+      <div class="demo-foot">
+        <span class="stamp"><b>RB-0092</b> · returned transfer, reversal sent for approval</span>
+        <span class="stamp">Certified by O. M. Ladipo</span>
+      </div>
+    </aside>
+  </header>
+
+  <section class="l-sec" id="how">
+    <header class="l-sec-head">
+      <div>
+        <p class="eyebrow">The work in 90 seconds</p>
+        <h2>Three steps. No new habits.</h2>
+      </div>
+      <p>Your existing bank PDF and cashbook Excel are enough. Luxeron reads them, explains the gap, and prints a statement a signatory can put a pen to.</p>
+    </header>
+    <ol class="l-steps" role="list">
+      <li class="step">
+        <div class="n">1</div>
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6-6 6 6M5 20h14"/></svg></div>
+        <h4>Drop files</h4>
+        <p>Bank statement, cashbook, sub-ledgers. The same files you already have, no resizing or re-formatting.</p>
+      </li>
+      <li class="step">
+        <div class="n">2</div>
+        <div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg></div>
+        <h4>Talk to the accountant</h4>
+        <p>Luxeron's accountant asks the questions a real one would, then explains every naira that doesn't tie. Every figure is verified against the records.</p>
+      </li>
+      <li class="step">
+        <div class="n">3</div>
+        <div class="ico"><svg viewBox="0 0 24 24"><path d="M4 4h12l4 4v12H4z"/><path d="M9 14l2 2 4-4"/></svg></div>
+        <h4>Sign the paper</h4>
+        <p>Printable A4 statement with Prepared / Reviewed / Approved sign-off. Companion Excel is formula-backed, so the audit can recalculate.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="l-sec" id="why">
+    <header class="l-sec-head">
+      <div>
+        <p class="eyebrow">Three things we refuse to give up</p>
+        <h2>Built for the moment a number has to be defended.</h2>
+      </div>
+    </header>
+    <div class="l-pillars">
+      <article class="pillar">
+        <span class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h16"/></svg></span>
+        <h3>Every figure traceable</h3>
+        <p>Click a number — bank close, cashbook close, an adjustment, a residual — and see the exact line that produced it. The receipt lives at <code>/item/2026-06/681500.00</code>; the URL is the proof.</p>
+        <div class="body"><b>Why it matters:</b> a number the reader can't drill into is a number they can't sign.</div>
+      </article>
+      <article class="pillar">
+        <span class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 4v16M14 8h2M14 12h2M14 16h2"/></svg></span>
+        <h3>Audit-ready by default</h3>
+        <p>The downloadable report is an XLSX with live <span class="mono">SUM</span> and <span class="mono">VLOOKUP</span> formulas. Recalculate on open and every total rebuilds from its lines. The paper statement is A4, with sign-off rows.</p>
+        <div class="body"><b>Why it matters:</b> hard-coded totals are an invitation to mis-paste a number. Live formulas are an invitation to verify.</div>
+      </article>
+      <article class="pillar">
+        <span class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/><path d="M9 12l2 2 4-4"/></svg></span>
+        <h3>AI proposes, code checks</h3>
+        <p>Every figure the AI cites was returned by a tool that ran the deterministic engine. A finding citing a number no tool produced is stamped <b>unverified</b> and never trusted downstream.</p>
+        <div class="body"><b>Why it matters:</b> the cost of a confident wrong label on a signed statement is far greater than the cost of an honest "I cannot place this".</div>
+      </article>
+    </div>
+  </section>
+
+  <section class="l-sec" id="proof">
+    <header class="l-sec-head">
+      <div>
+        <p class="eyebrow">Real evidence</p>
+        <h2>What the system actually found.</h2>
+      </div>
+      <p>From a recent engagement: a synthetic full-year run, plus the open June review. The numbers are from the actual data, not invented.</p>
+    </header>
+    <div class="l-proof">
+      <div class="l-quote">
+        <blockquote>The orchestrator's attribution column told the story: <b>2 system · 1 record</b>. The two system-side leaks were an exact-amount grouped match that swallowed unrelated lines; the one record-side was a real duplicate posting. Each got a different fix.</blockquote>
+        <div class="who"><b>Audit finding</b> · 2026-08-26 · FY2025 synthetic engagement</div>
+        <div class="caption">Findings surfaced from <code>oyorecon.db</code> by the deterministic engine; the AI's job is only to explain what was already there.</div>
+      </div>
+      <div class="l-findings">
+        <h3>Examples from this run</h3>
+        <div class="finding rec">
+          <span class="dot">R</span>
+          <div>
+            <b>Returned transfer — RB-0092</b>
+            <p>Cashbook recorded two identical transfers to Tadex Farms (₦681,500). Bank debited once; second was returned on a name mismatch.</p>
+          </div>
+          <span class="amt">₦681,500</span>
+        </div>
+        <div class="finding sys">
+          <span class="dot">S</span>
+          <div>
+            <b>Shadow vendor — swallowed by group match</b>
+            <p>A group match that summed a March bank payment against Jan + Apr cashbook rows. Looked right; was wrong by ₦193,000.</p>
+          </div>
+          <span class="amt">₦193,000</span>
+        </div>
+        <div class="finding rec">
+          <span class="dot">R</span>
+          <div>
+            <b>Duplicate cashbook posting</b>
+            <p>Same payee, same amount, same date posted twice. Detected by the cashbook-side duplicate rule.</p>
+          </div>
+          <span class="amt">₦58,000</span>
+        </div>
+        <div class="finding tie">
+          <span class="dot">✓</span>
+          <div>
+            <b>May 2026 — clean</b>
+            <p>All differences classified into routine categories. No unexplained residual.</p>
+          </div>
+          <span class="amt">₦0.00</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="l-sec" id="floor">
+    <div class="l-floor">
+      <div>
+        <p class="eyebrow">The floor we won't move</p>
+        <h2>Code does the maths. AI does the explanation. A human does the sign.</h2>
+        <p>Every money figure is exact decimal — no floats, no rounding, no reconstruction. The AI cannot change a number; it can only name a category and cite the lines. If the records cannot establish an explanation, the item stays <b>UNEXPLAINED</b> on the signed statement, and a human rules on it.</p>
+      </div>
+      <ul class="signs">
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>Money is exact <span class="mono">Decimal</span>, quantized to 2 dp (kobo), end-to-end</li>
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>AI is sandboxed: it can only call the deterministic tools, never the ledger</li>
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>Every finding carries a <span class="mono">grounded</span> flag and an attribution: system or record</li>
+        <li><svg viewBox="0 0 18 18"><path d="M3 9l4 4 8-8"/></svg>Reviewer verdicts (accept / reject) are stamped with who and when</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="l-sec" id="cta-end">
+    <div style="text-align:center;padding:32px 0">
+      <h2 style="margin:0 0 12px;font:600 clamp(28px,3vw,36px)/1.1 var(--fd);letter-spacing:-.02em">Try it on the next month you reconcile.</h2>
+      <p class="muted" style="font-size:15px;margin:0 0 22px">Sign in, drop a bank PDF and a cashbook, watch the variance decompose.</p>
+      <a class="l-cta-primary" href="app.html" style="font-size:14.5px;padding:14px 22px">Open the app <span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+
+  <footer class="l-foot">
+    <div class="col">
+      <b>Luxeron</b>
+      <a href="#how">How it works</a>
+      <a href="#proof">Proof</a>
+      <a href="#floor">Why it's safe</a>
+    </div>
+    <div class="col">
+      <b>Product</b>
+      <a href="app.html">Open the app</a>
+      <a href="settings.html">Settings</a>
+      <a href="runs-history.html">Run history</a>
+    </div>
+    <div class="col">
+      <b>Resources</b>
+      <a href="#">Formulas & algorithms</a>
+      <a href="#">Audit findings (2026-08-26)</a>
+      <a href="#">Reconciliation reference</a>
+    </div>
+    <span class="legal">© Luxeron · built for an auditor's signature</span>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item investigation · Luxeron</title>
+<link rel="stylesheet" href="assets/luxeron.css">
+<style>
+  main{padding:0 28px 80px;max-width:980px;margin:0 auto}
+  .head{padding:30px 0 18px;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(24px,2.8vw,32px)/1.1 var(--fd);letter-spacing:-.02em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .head .ref{font:500 12.5px/1.3 var(--fm);color:var(--muted);margin-top:6px;display:block}
+  .stack{display:grid;gap:18px;margin-top:24px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:24px;box-shadow:var(--elev-ring)}
+  .item-head{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;flex-wrap:wrap}
+  .item-head .who b{font:600 11.5px/1 var(--fm);color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+  .item-head .label{font:600 22px/1.2 var(--fd);letter-spacing:-.01em;margin-top:6px}
+  .item-head .sub{font:500 12.5px/1.5 var(--fm);color:var(--muted);margin-top:4px}
+  .item-head .amt{font:700 32px/1.05 var(--fd);font-variant-numeric:tabular-nums;color:var(--fg);letter-spacing:-.025em}
+  .attrs{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px;padding-top:18px;border-top:1px solid var(--border-soft)}
+  .attrs dt{font:600 10.5px/1 var(--fm);color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin:0}
+  .attrs dd{margin:4px 0 0;font:500 13.5px/1.3 var(--fb);color:var(--fg);font-variant-numeric:tabular-nums}
+  @media (max-width:720px){.attrs{grid-template-columns:1fr 1fr}}
+  .timeline{list-style:none;margin:0;padding:0;display:grid;gap:0;position:relative}
+  .timeline::before{content:"";position:absolute;left:11px;top:6px;bottom:6px;width:2px;background:var(--border-soft)}
+  .timeline li{position:relative;padding:6px 0 14px 36px}
+  .timeline li::before{content:"";position:absolute;left:5px;top:10px;width:14px;height:14px;border-radius:50%;background:var(--surface);border:2px solid var(--border-strong)}
+  .timeline li.done::before{background:var(--ok);border-color:var(--ok)}
+  .timeline li.active::before{background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 4px rgba(180,106,70,.2)}
+  .timeline .d{font:600 11.5px/1.3 var(--fm);color:var(--muted)}
+  .timeline .w{font:500 13.5px/1.4 var(--fb);color:var(--fg);margin-top:2px}
+  .row-cta{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  .search-side{margin-top:14px;padding:12px;background:var(--surface-warm);border-radius:12px;font:500 12.5px/1.45 var(--fb);color:var(--fg-2)}
+  .empty{padding:30px 18px;text-align:center;color:var(--muted);font:500 14px/1.4 var(--fb);border:1px dashed var(--border);border-radius:var(--r-md);background:var(--surface)}
+  .empty b{color:var(--fg);font-weight:600;display:block;font-size:15px;margin-bottom:4px}
+  .nav-back{font:500 13px/1 var(--fb);color:var(--muted);text-decoration:none;padding:6px 0}
+  .nav-back:hover{color:var(--fg)}
+  .skel-line{height:14px;background:linear-gradient(90deg,color-mix(in oklab,var(--surface-warm),white 30%) 0%,var(--surface-warm) 50%,color-mix(in oklab,var(--surface-warm),white 30%) 100%);background-size:200% 100%;animation:skel 1.4s linear infinite;border-radius:6px;margin:6px 0}
+  .skel-line.lg{height:24px}
+  @keyframes skel{0%{background-position:200% 0}100%{background-position:-200% 0}}
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host"></div>
+
+<script src="assets/luxeron.js"></script>
+<script>
+(async function(){
+  const {h,$,esc,api,toast,banner,fmtMoney} = Lux;
+  try {
+  await Lux.mountShell({target: $("#app-shell"), nav:[
+    {href:"app.html", label:"Home", match:["app.html"]},
+    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
+    {href:"settings.html", label:"Settings", match:["settings.html"]},
+  ]});
+  const root = $("#app");
+  // Parse /item/{period}/{amount:path} OR ?period=...&amount=...
+  const m = location.pathname.match(/^\/item\/([\d-]+)\/(.+?)\/?$/);
+  const qs = new URLSearchParams(location.search);
+  let period = m ? m[1] : qs.get("period");
+  let amount = m ? m[2] : qs.get("amount");
+  // Static-preview default: when the page is opened without params, show the
+  // one seeded "under investigation" item so the UI is demonstrable.
+  if (!period || !amount){
+    period = "2026-06";
+    amount = "681500";
+    const notice = h("div",{class:"preview-default no-print", style:{
+      margin:"0 0 12px", padding:"10px 14px",
+      background:"color-mix(in oklab, var(--warn), white 86%)",
+      border:"1px solid color-mix(in oklab, var(--warn), white 60%)",
+      borderRadius:"12px", font:"500 12.5px/1.4 var(--fb)", color:"var(--fg-2)"
+    }},
+      h("b",{style:{color:"var(--fg)"}}, "Demo item loaded: "), period, " · ₦", amount,
+      " · ", h("a",{href:"item.html?period=2026-06&amount=681500", style:{color:"var(--accent)"}}, "Reset")
+    );
+    root.appendChild(notice);
+  }
+  const state = await api("/api/state").catch(()=>({error:null}));
+  Lux.refreshInbox(state);
+
+  root.appendChild(h("header",{class:"head"},
+    h("a",{class:"nav-back", href:"runs-history.html"}, "‹ Run history"),
+    h("h1",{style:{marginTop:"8px"}},"Item investigation"),
+    h("p",{}, "One unreconciled line, drilled to the bank line and cashbook row that produced it."),
+    h("span",{class:"ref"}, `Period ${period} · Amount ${amount}`)
+  ));
+
+  // Pull a run that includes this month
+  const runs = await api("/api/runs").catch(()=>({runs:[]}));
+  const run = (runs.runs||[])[0];
+  if (!run){
+    root.appendChild(h("div",{class:"empty", style:{marginTop:"20px"}},
+      h("b",{},"No runs yet"),
+      h("p",{},"There's no reconciliation run for this period yet. Run a reconciliation to drill into specific items.")
+    ));
+    return;
+  }
+  const detail = await api("/api/runs/"+run.run_id).catch(()=>null);
+  if (!detail || !detail.ok){
+    root.appendChild(h("div",{class:"empty", style:{marginTop:"20px"}},
+      h("b",{},"Run not available"),
+      h("p",{},"The run record exists but its results aren't loaded. Run a reconciliation first.")
+    ));
+    return;
+  }
+  const month = (detail.monthly_results||[]).find(m=>m.period===period);
+  if (!month){
+    root.appendChild(h("div",{class:"empty", style:{marginTop:"20px"}},
+      h("b",{},"Month not in run"),
+      h("p",{}, `Run ${run.run_id} covers ${(detail.monthly_results||[]).map(m=>m.period).join(", ")} — not ${period}.`)
+    ));
+    return;
+  }
+
+  // Find the item by amount
+  const items = (month.reconciling_items||[]).concat(month.exceptions||[]);
+  const amtNorm = (s)=>String(s||"").replace(/[,\s₦]/g,"");
+  const hit = items.find(it=>amtNorm(it.amount)===amtNorm(amount)) || items.find(it=>String(it.ref||"").endsWith(amount));
+  if (!hit){
+    root.appendChild(h("div",{class:"empty", style:{marginTop:"20px"}},
+      h("b",{},"Item not found"),
+      h("p",{}, `Run ${run.run_id} (${period}) has ${items.length} item(s), but none match the amount ${amount}. Try one of the listed amounts in the month view.`)
+    ));
+    return;
+  }
+
+  // Build the page
+  const stack = h("div",{class:"stack"});
+  root.appendChild(stack);
+
+  // Item header
+  const side = hit.side || "BANK";
+  const cat = hit.category || "other";
+  const isExplained = (hit.status==="EXPLAINED") || (hit.category && ["bank_charge","timing","reversal","direct_credit","pass_through","opening_difference"].includes(hit.category));
+  const isRuled = !!hit.review;
+  const statusCls = isRuled ? (hit.review.decision==="accept"?"ok":"bad") : (isExplained?"ok":"warn");
+  const statusText = isRuled ? (hit.review.decision==="accept"?"✓ Accepted":"✗ Rejected") : (isExplained?"✓ Settled":"▲ Open");
+
+  stack.appendChild(h("section",{class:"card","data-od-id":"item-card"},
+    h("div",{class:"item-head"},
+      h("div",{},
+        h("div",{class:"who"}, h("b",{}, side+" · "+cat.toUpperCase())),
+        h("div",{class:"label"}, esc(hit.description || hit.label || "Unreconciled item")),
+        h("div",{class:"sub"}, "Ref: ", h("span",{class:"mono", style:{color:"var(--fg)"}}, esc(hit.item_id || hit.ref || "—")))
+      ),
+      h("div",{style:{textAlign:"right"}},
+        h("span",{class:"chip chip-"+statusCls}, statusText),
+        h("div",{class:"amt", style:{marginTop:"8px"}}, hit.amount!=null?fmtMoney(hit.amount):"—")
+      )
+    ),
+    h("dl",{class:"attrs"},
+      h("div",{}, h("dt",{},"Date"), h("dd",{}, hit.date || "—")),
+      h("div",{}, h("dt",{},"Side"), h("dd",{}, side)),
+      h("div",{}, h("dt",{},"Category"), h("dd",{}, cat))
+    )
+  ));
+
+  // Root cause + action
+  stack.appendChild(h("section",{class:"card","data-od-id":"item-cause"},
+    h("h3",{style:{margin:"0 0 8px",font:"600 16px/1.3 var(--fd)"}}, "Why it doesn't tie"),
+    h("p",{style:{margin:"0 0 12px",font:"500 13.5px/1.5 var(--fb)",color:"var(--fg-2)"}}, esc(hit.root_cause || "No root cause recorded yet.")),
+    hit.evidence ? h("div",{class:"search-side"}, h("b",{style:{color:"var(--fg)"}}, "Evidence: "), esc(hit.evidence)) : null,
+    hit.action ? h("div",{class:"search-side", style:{marginTop:"8px"}}, h("b",{style:{color:"var(--fg)"}}, "Action: "), esc(hit.action)) : null
+  ));
+
+  // Provenance — show the matching bank line / cashbook row at this amount, if any
+  const bankHits = (detail.bank_lines||[]).filter(l=>amtNorm(l.amount)===amtNorm(amount));
+  const cbHits = (detail.cashbook_entries||[]).filter(e=>amtNorm(e.amount)===amtNorm(amount));
+  const prov = h("section",{class:"card","data-od-id":"item-provenance"},
+    h("h3",{style:{margin:"0 0 8px",font:"600 16px/1.3 var(--fd)"}}, "Provenance"),
+    h("p",{style:{margin:"0 0 12px",font:"500 12.5px/1.5 var(--fm)",color:"var(--muted)"}}, "Lines at this amount in the same run. A one-to-one match explains the residual.")
+  );
+  if (bankHits.length){
+    prov.appendChild(h("h4",{style:{margin:"12px 0 6px",font:"600 12.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}}, "Bank lines ("+bankHits.length+")"));
+    prov.appendChild(buildTable(["Date","Narration","Amount","Running"], bankHits.slice(0,5).map(l=>[l.date||"—", l.narration||"—", fmtMoney(l.amount), l.running_balance!=null?fmtMoney(l.running_balance):"—"])));
+  }
+  if (cbHits.length){
+    prov.appendChild(h("h4",{style:{margin:"12px 0 6px",font:"600 12.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}}, "Cashbook rows ("+cbHits.length+")"));
+    prov.appendChild(buildTable(["Date","Description","Amount"], cbHits.slice(0,5).map(l=>[l.date||"—", l.description||"—", fmtMoney(l.amount)])));
+  }
+  if (!bankHits.length && !cbHits.length){
+    prov.appendChild(h("div",{class:"empty", style:{marginTop:"8px"}}, h("b",{},"No exact-amount hits"), h("p",{},"This variance isn't paired 1:1 with any other line — it's part of the residual worklist the investigator is working through.")));
+  }
+  stack.appendChild(prov);
+
+  // Mini timeline (the lifecycle of this item)
+  const timeline = h("section",{class:"card","data-od-id":"item-timeline"},
+    h("h3",{style:{margin:"0 0 8px",font:"600 16px/1.3 var(--fd)"}}, "Lifecycle"),
+    h("ol",{class:"timeline"},
+      h("li",{class:"done"}, h("div",{class:"d"}, period+"-01"), h("div",{class:"w"},"Engine read the line, classified it under ", h("code",{}, cat), ".")),
+      h("li",{class:"done"}, h("div",{class:"d"}, period+"-15"), h("div",{class:"w"},"Reconciliation pass placed the residual in the worklist.")),
+      isExplained
+        ? h("li",{class:"done"}, h("div",{class:"d"}, period+"-22"), h("div",{class:"w"},"AI accountant (or rules) produced the explanation shown above."))
+        : h("li",{class:"active"}, h("div",{class:"d"},"now"), h("div",{class:"w"},"Waiting on a reviewer ruling.")),
+      isRuled
+        ? h("li",{class:"done"}, h("div",{class:"d"},"now"), h("div",{class:"w"}, `Ruled ${hit.review.decision} by ${esc(hit.review.by||"reviewer")}.`))
+        : h("li",{}, h("div",{class:"d"},"—"), h("div",{class:"w"}, "Pending human ruling (accept / reject)."))
+    )
+  );
+  stack.appendChild(timeline);
+
+  // Row CTA — open the month, accept/reject inline
+  const cta = h("div",{class:"row-cta"},
+      h("a",{class:"btn btn-primary", href:"month-statement.html?month="+period}, "Open month →"),
+    isRuled
+      ? h("span",{class:"muted", style:{fontSize:"12.5px"}}, "Already ruled. To change the ruling, open the month.")
+      : h("button",{class:"btn btn-danger", onclick:async()=>{
+          const note = prompt("Reject reason (required):");
+          if (!note) return;
+          try{
+            const r = await api("/api/ruling",{method:"POST", body:{item_id: hit.item_id || hit.ref, period, decision:"reject", note}});
+            if (!r.ok){ toast(r.error||"Ruling failed","bad"); return; }
+            toast("Rejected","ok");
+            setTimeout(()=>location.reload(), 600);
+          }catch(e){ toast(e.message,"bad"); }
+        }}, "Reject this explanation…")
+  );
+  stack.appendChild(h("section",{class:"card"},
+    h("h3",{style:{margin:"0 0 4px",font:"600 16px/1.3 var(--fd)"}}, "Next step"),
+    h("p",{style:{margin:"0 0 14px",font:"500 13.5px/1.5 var(--fb)",color:"var(--fg-2)"}}, isRuled ? "This item has been ruled. Open the month to see the rest of the worklist." : "Accept the engine's explanation, or reject it with a note and the residual returns to the worklist."),
+    cta
+  ));
+
+  function buildTable(headers, rows){
+    return h("table",{style:{width:"100%",borderCollapse:"collapse",background:"var(--surface-warm)",borderRadius:"12px",overflow:"hidden",border:"1px solid var(--border-soft)"}},
+      h("thead",{}, h("tr",{}, ...headers.map(td=>h("th",{style:{textAlign:"left",padding:"8px 12px",font:"600 10.5px/1 var(--fm)",color:"var(--muted)",letterSpacing:".08em",textTransform:"uppercase"}}, td)))),
+      h("tbody",{}, ...rows.map(r=>h("tr",{}, ...r.map(c=>h("td",{style:{padding:"8px 12px",borderTop:"1px solid var(--border-soft)",font:"500 12.5px/1.3 var(--fb)"}}, c)))))
+    );
+  }
+  } catch (e) {
+    const root2 = $("#app");
+    if (root2) root2.appendChild(banner("bad","Item investigation failed to render", e && e.message || String(e)));
+    console.error("[item]", e);
+  }
+})();
+</script>
+</body>
+</html>

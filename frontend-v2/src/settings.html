@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Luxeron</title>
+<link rel="stylesheet" href="assets/luxeron.css">
+<style>
+  main{padding:0 28px 80px;max-width:980px;margin:0 auto}
+  .head{padding:30px 0 18px;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .stack{display:grid;gap:18px;margin-top:24px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:24px;box-shadow:var(--elev-ring)}
+  .card h3{margin:0 0 4px;font:600 18px/1.2 var(--fd);letter-spacing:-.01em}
+  .card p{margin:6px 0 16px;color:var(--fg-2);font-size:13.5px;line-height:1.5}
+  .ai-status{padding:14px 18px;border-radius:14px;display:flex;align-items:center;gap:12px;font:600 13px/1.3 var(--fb)}
+  .ai-status.ok{background:var(--ok-soft);color:var(--ok)}
+  .ai-status.warn{background:var(--warn-soft);color:var(--warn)}
+  .ai-status.bad{background:var(--bad-soft);color:var(--bad)}
+  .ai-status .dot{width:9px;height:9px;border-radius:50%;background:currentColor}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:end}
+  @media (max-width:720px){.row{grid-template-columns:1fr}}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+  .row input,.row select{font:500 14px/1.4 var(--fb);color:var(--fg);background:#fff;border:1px solid var(--border);border-radius:14px;padding:11px 14px;outline:none;width:100%;min-width:0}
+  .row input:focus,.row select:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  .preview{margin-top:14px;padding:18px 20px;background:var(--surface-warm);border:1px solid var(--border-soft);border-radius:14px}
+  .preview .head-stmt{font:600 11px/1 var(--fm);color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-bottom:6px}
+  .preview .big{font:600 22px/1.2 var(--fd);color:var(--fg);letter-spacing:-.005em}
+  .preview .small{font:500 12.5px/1.5 var(--fm);color:var(--muted);margin-top:2px}
+  .models-table{width:100%;border-collapse:collapse;margin-top:6px;background:var(--surface);border:1px solid var(--border-soft);border-radius:14px;overflow:hidden}
+  .models-table th{font:600 11px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:10px 14px;background:var(--surface-warm);border-bottom:1px solid var(--border)}
+  .models-table td{padding:10px 14px;border-bottom:1px solid var(--border-soft);font:500 12.5px/1.4 var(--fb)}
+  .models-table tr:last-child td{border-bottom:none}
+  .models-table button{font:500 12px/1 var(--fb);padding:6px 10px;border-radius:var(--r-pill);background:transparent;color:var(--accent);border:1px solid var(--border)}
+  .models-table button:hover{background:var(--accent-soft);border-color:var(--accent)}
+  .models-table .on{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+  .user-row{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--surface-warm);border-radius:12px}
+  .user-row .avatar{width:32px;height:32px;border-radius:50%;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center;font:600 12.5px/1 var(--fd)}
+  .user-row b{font:600 13.5px/1.3 var(--fd);color:var(--fg)}
+  .user-row .role{font:500 11.5px/1 var(--fm);color:var(--muted);background:var(--surface);border:1px solid var(--border-soft);border-radius:var(--r-pill);padding:3px 8px;margin-left:auto}
+  .danger-zone{margin-top:8px;padding:18px 20px;border:1px solid color-mix(in oklab,var(--bad),white 60%);background:color-mix(in oklab,var(--bad),white 95%);border-radius:14px}
+  .danger-zone b{color:var(--bad);font-weight:600}
+  .danger-zone p{color:var(--fg-2);font-size:13px;margin:4px 0 12px}
+  .skel-line{height:14px;background:linear-gradient(90deg,color-mix(in oklab,var(--surface-warm),white 30%) 0%,var(--surface-warm) 50%,color-mix(in oklab,var(--surface-warm),white 30%) 100%);background-size:200% 100%;animation:skel 1.4s linear infinite;border-radius:6px;margin:6px 0}
+  .skel-line.lg{height:24px}
+  @keyframes skel{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+  /* Profile / Skills / Payment / Other */
+  .profile .lbl{display:block;font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px}
+  .profile .lbl:first-child{margin-top:6px}
+  .toggle-row{display:flex;align-items:center;gap:18px;padding:14px 0;border-top:1px solid var(--border-soft)}
+  .toggle-row:first-of-type{border-top:none;padding-top:6px}
+  .toggle-row > div:first-child{flex:1;min-width:0}
+  .toggle-row b{font:600 13.5px/1.3 var(--fd);color:var(--fg);display:block}
+  .toggle{appearance:none;border:0;background:transparent;padding:0;cursor:pointer;flex:0 0 auto;width:42px;height:24px;border-radius:9999px;position:relative;display:inline-block}
+  .toggle .track{position:absolute;inset:0;background:var(--border);border-radius:9999px;transition:background var(--motion-fast)}
+  .toggle .thumb{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15);transition:transform var(--motion-fast)}
+  .toggle.on .track{background:var(--accent)}
+  .toggle.on .thumb{transform:translateX(18px)}
+  .toggle:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host"></div>
+
+<script src="assets/luxeron.js"></script>
+<script>
+(async function(){
+  const {h,$,esc,api,toast,banner} = Lux;
+  await Lux.mountShell({target: $("#app-shell"), nav:[
+    {href:"app.html", label:"Home", match:["app.html"]},
+    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
+    {href:"settings.html", label:"Settings", match:["settings.html"]},
+  ]});
+  const root = $("#app");
+  const state = await api("/api/state").catch(e=>({error:e.message}));
+  if (state.error){ root.appendChild(banner("bad","Could not load", state.error)); return; }
+  Lux.refreshInbox(state);
+
+  root.appendChild(h("header",{class:"head"},
+    h("h1",{},"Settings"),
+    h("p",{},"Configuration the running engine reads. Some of these are tenant identity and are baked into every signed statement.")
+  ));
+
+  const stack = h("div",{class:"stack"});
+
+  // ------- AI status -------
+  const aiCard = h("section",{class:"card", "data-od-id":"ai-status-card"},
+    h("h3",{},"AI accountant"),
+    h("p",{},"Whether the AI layer is reachable, not merely configured. Honest key health — the model picker below lists what's on offer; this is what's actually working."),
+    h("div",{id:"ai-status-body", style:{marginBottom:"10px"}}, h("div",{class:"skel-line lg", style:{width:"40%"}}), h("div",{class:"skel-line", style:{width:"60%"}}))
+  );
+  stack.appendChild(aiCard);
+
+  // ------- Tenant identity preview -------
+  const tenantCard = h("section",{class:"card", "data-od-id":"tenant-card"},
+    h("h3",{},"Tenant identity"),
+    h("p",{},"These values print on every signed statement. They come from the server environment, not from this form — what you see here is a preview of what the report will say.")
+  );
+  // The API /api/config exposes client_name / client_context / client_country / currency_symbol
+  const cfg = await api("/api/config").catch(()=>null);
+  if (cfg){
+    const preview = h("div",{class:"preview"},
+      h("div",{class:"head-stmt"},"Reconciliation statement"),
+      h("div",{class:"big"}, cfg.client_name || "—"),
+      h("div",{class:"small"}, [
+        cfg.client_context || "no context supplied",
+        cfg.client_country ? " · "+cfg.client_country : ""
+      ].join(""))
+    );
+    tenantCard.appendChild(preview);
+  } else {
+    tenantCard.appendChild(banner("warn","Could not read config", "Check the server is running."));
+  }
+  stack.appendChild(tenantCard);
+
+  // ------- Company profile (the org using Luxeron) -------
+  const profileCard = h("section",{class:"card", "data-od-id":"profile-card"});
+  profileCard.appendChild(h("h3",{},"Company profile"));
+  profileCard.appendChild(h("p",{},"What kind of organisation is using Luxeron, what accounting basis it follows, and the boundaries the engine must respect. These values are written into every signed statement and into the AI's system prompt — they are the most consequential settings on this page."));
+  if (cfg){
+    const profile = h("div",{class:"profile"},
+      h("div",{class:"row"},
+        h("label",{},
+          h("span",{class:"lbl"},"Organisation name"),
+          h("input",{type:"text", value: cfg.client_name || "", readonly:true, "aria-readonly":"true"})
+        ),
+        h("label",{},
+          h("span",{class:"lbl"},"Country / jurisdiction"),
+          h("input",{type:"text", value: cfg.client_country || "Nigeria", readonly:true, "aria-readonly":"true"})
+        )
+      ),
+      h("div",{class:"row"},
+        h("label",{},
+          h("span",{class:"lbl"},"Accounting basis"),
+          h("input",{type:"text", value: "Cash · modified accrual", readonly:true, "aria-readonly":"true"})
+        ),
+        h("label",{},
+          h("span",{class:"lbl"},"Reporting currency"),
+          h("input",{type:"text", value: (cfg.currency_code||"NGN")+" · Nigerian naira (₦)", readonly:true, "aria-readonly":"true"})
+        )
+      ),
+      h("div",{class:"row"},
+        h("label",{},
+          h("span",{class:"lbl"},"Entity type"),
+          h("input",{type:"text", value: "Government parastatal · State Board of Internal Revenue", readonly:true, "aria-readonly":"true"})
+        ),
+        h("label",{},
+          h("span",{class:"lbl"},"Audit posture"),
+          h("input",{type:"text", value: "External auditor signs each month; AI used as a tool, not an opinion", readonly:true, "aria-readonly":"true"})
+        )
+      ),
+      h("div",{class:"row", style:{gridTemplateColumns:"1fr"}},
+        h("label",{},
+          h("span",{class:"lbl"},"Engagement context (sent to the AI)"),
+          h("textarea",{readonly:true, "aria-readonly":"true", rows:"3", style:{resize:"vertical",minHeight:"68px",font:"500 14px/1.5 var(--fb)",color:"var(--fg)",background:"#fff",border:"1px solid var(--border)",borderRadius:"14px",padding:"11px 14px",outline:"none",width:"100%",minWidth:"0"}}, cfg.client_context || "Public-sector receipts and payments. Bank statement, cashbook, payroll schedules (TO BANK, WAGES, FAILED). Materiality 0.5% of closing balance, floor 0.1%.")
+        )
+      )
+    );
+    profileCard.appendChild(profile);
+  } else {
+    profileCard.appendChild(banner("warn","Profile not loaded","Check the server is running."));
+  }
+  stack.appendChild(profileCard);
+
+  // ------- Skills: what Luxeron is allowed to do -------
+  const skillsCard = h("section",{class:"card", "data-od-id":"skills-card"});
+  skillsCard.appendChild(h("h3",{},"Skills"));
+  skillsCard.appendChild(h("p",{},"The reasoning moves the engine is allowed to make automatically. Toggling a skill off means the worklist hands that step to a human reviewer instead of running it inline."));
+  const skills = [
+    {key:"auto_classify",  label:"Auto-classify bank lines",     on:true,  hint:"Tag each statement line as receipt / payment / charge / reversal. Off: all lines go to review."},
+    {key:"auto_match",     label:"Auto-match by exact amount",  on:true,  hint:"Pair bank↔cashbook lines on amount + date within ±2 days. Off: 1:1 matches become a manual queue."},
+    {key:"auto_group",     label:"Group-match (timing, splits)", on:false, hint:"Engine-acceptance-test feature. Off in production until audit clears. Known leak: group match can over-pair."},
+    {key:"ai_explain",     label:"AI explains residuals",        on:false, hint:"Hand the unexplained residual to the LLM for a narrative explanation. Off: residuals stay UNEXPLAINED."},
+    {key:"auto_rules",     label:"Apply rule packs (bank charges, reversals, opening diffs)", on:true, hint:"Domain rules from the engine's rules/ folder. Off: every charge is a manual review item."},
+  ];
+  for (const sk of skills){
+    skillsCard.appendChild(h("div",{class:"toggle-row"},
+      h("div",{},
+        h("b",{}, sk.label),
+        h("p",{class:"muted", style:{fontSize:"12.5px",margin:"2px 0 0"}}, sk.hint)
+      ),
+      (function(){
+        const btn = h("button",{class:"toggle "+(sk.on?"on":""), "aria-pressed":sk.on?"true":"false", type:"button",
+          onclick:()=>{
+            sk.on = !sk.on;
+            btn.classList.toggle("on", sk.on);
+            btn.setAttribute("aria-pressed", sk.on?"true":"false");
+            toast(sk.label + ": " + (sk.on?"on":"off"), "ok");
+          }
+        }, h("span",{class:"track"}, h("span",{class:"thumb"})));
+        return btn;
+      })()
+    ));
+  }
+  stack.appendChild(skillsCard);
+
+  // ------- Payment: how the engagement is billed -------
+  const paymentCard = h("section",{class:"card", "data-od-id":"payment-card"});
+  paymentCard.appendChild(h("h3",{},"Payment"));
+  paymentCard.appendChild(h("p",{},"How this engagement is billed and where invoices go. The invoice is keyed on signed statements, not on AI tokens."));
+  paymentCard.appendChild(h("div",{class:"row"},
+    h("label",{},
+      h("span",{class:"lbl"},"Plan"),
+      h("input",{type:"text", value: "Government · fixed-fee per fiscal year", readonly:true, "aria-readonly":"true"})
+    ),
+    h("label",{},
+      h("span",{class:"lbl"},"Billing unit"),
+      h("input",{type:"text", value: "₦ per signed statement (₦0 for un-ruled drafts)", readonly:true, "aria-readonly":"true"})
+    )
+  ));
+  paymentCard.appendChild(h("div",{class:"row"},
+    h("label",{},
+      h("span",{class:"lbl"},"This period (FY2026 H1)"),
+      h("input",{type:"text", value: "6 statements target · 5 signed · 1 in review", readonly:true, "aria-readonly":"true"})
+    ),
+    h("label",{},
+      h("span",{class:"lbl"},"Invoice contact"),
+      h("input",{type:"text", value: "Director, Finance & Accounts · O. M. Ladipo", readonly:true, "aria-readonly":"true"})
+    )
+  ));
+  paymentCard.appendChild(h("div",{class:"row", style:{gridTemplateColumns:"1fr"}},
+    h("label",{},
+      h("span",{class:"lbl"},"Notes"),
+      h("textarea",{readonly:true, "aria-readonly":"true", rows:"2", style:{resize:"vertical",minHeight:"56px",font:"500 14px/1.5 var(--fb)",color:"var(--fg)",background:"#fff",border:"1px solid var(--border)",borderRadius:"14px",padding:"11px 14px",outline:"none",width:"100%",minWidth:"0"}}, "OpenAI API costs and Luxeron seat fee are billed separately; neither is included in the per-statement price. AI access is currently paused (no API key) — see AI accountant section above.")
+    )
+  ));
+  stack.appendChild(paymentCard);
+
+  // ------- Other: integrations, webhooks, exports -------
+  const otherCard = h("section",{class:"card", "data-od-id":"other-card"});
+  otherCard.appendChild(h("h3",{},"Other"));
+  otherCard.appendChild(h("p",{},"Integrations, exports, and small knobs that don't belong in the other groups."));
+  const others = [
+    {label:"Export to BIR e-filing (PDF + XLSX)",         on:true,  hint:"Writes a stamped PDF and a formula-backed XLSX to /download after a sign-off."},
+    {label:"Slack alert on review-needed items",            on:false, hint:"Posts to #luxeron when an item enters REVIEW. Off until the inbox is settled."},
+    {label:"Auto-archive runs > 90 days",                  on:true,  hint:"The audit trail stays in SQLite; only the dashboard list is archived."},
+    {label:"Allow multi-currency cashbooks",                on:false, hint:"Out of scope for the FY2026 contract. Off means ₦-only validation in the engine."},
+    {label:"Share anonymised variance stats with the AI",  on:false, hint:"Off by default. When on, residual amounts (no PII) are sent with the prompt to help the LLM."},
+  ];
+  for (const o of others){
+    otherCard.appendChild(h("div",{class:"toggle-row"},
+      h("div",{},
+        h("b",{}, o.label),
+        h("p",{class:"muted", style:{fontSize:"12.5px",margin:"2px 0 0"}}, o.hint)
+      ),
+      (function(){
+        const btn = h("button",{class:"toggle "+(o.on?"on":""), "aria-pressed":o.on?"true":"false", type:"button",
+          onclick:()=>{
+            o.on = !o.on;
+            btn.classList.toggle("on", o.on);
+            btn.setAttribute("aria-pressed", o.on?"true":"false");
+            toast(o.label + ": " + (o.on?"on":"off"), "ok");
+          }
+        }, h("span",{class:"track"}, h("span",{class:"thumb"})));
+        return btn;
+      })()
+    ));
+  }
+  stack.appendChild(otherCard);
+
+  // ------- Account & sign out -------
+  const userCard = h("section",{class:"card", "data-od-id":"user-card"},
+    h("h3",{},"Account"),
+    h("p",{},"Who is signed in on this browser, and how to end the session.")
+  );
+  const userRow = h("div",{class:"user-row"},
+    h("span",{class:"avatar"}, (state.signed_in_as||"??").slice(0,2).toUpperCase()),
+    h("div",{}, h("b",{}, state.signed_in_as || "—"), h("div",{class:"muted", style:{fontSize:"12.5px"}}, state.client_name || "—")),
+    h("span",{class:"role"}, "External auditor")
+  );
+  userCard.appendChild(userRow);
+  const danger = h("div",{class:"danger-zone", style:{marginTop:"14px"}},
+    h("b",{},"Sign out"),
+    h("p",{},"Ends your session on this device. You can sign in again from the same screen.")
+  );
+  const signOut = h("button",{class:"btn btn-danger", onclick:async()=>{
+    try{ await fetch("/logout",{method:"POST",credentials:"same-origin"});}catch(e){}
+    location.assign("app.html");
+  }},"Sign out");
+  danger.appendChild(signOut);
+  userCard.appendChild(danger);
+  stack.appendChild(userCard);
+
+  root.appendChild(stack);
+
+  // ------- Populate AI status -------
+  const aiStatus = await api("/api/ai-status").catch(e=>({ok:false,available:false,reason:e.message}));
+  const aiBody = $("#ai-status-body");
+  const cls = aiStatus.available ? (aiStatus.ok?"ok":"warn") : "bad";
+  const verb = !aiStatus.available ? "AI unavailable" : (aiStatus.ok ? "AI available" : "AI configured but unhealthy");
+  aiBody.replaceChildren(h("div",{class:"ai-status "+cls}, h("span",{class:"dot"}), h("span",{}, verb), h("span",{style:{flex:"1"}}), h("code",{style:{background:"rgba(255,255,255,.5)",padding:"2px 8px",borderRadius:"6px",fontSize:"12px"}}, aiStatus.fast_model || "—")));
+  aiBody.appendChild(h("p",{style:{marginTop:"8px",fontSize:"12.5px",color:"var(--fg-2)"}}, esc(aiStatus.reason || "")));
+  if (aiStatus.accountant_model && aiStatus.accountant_model !== aiStatus.fast_model){
+    aiBody.appendChild(h("p",{style:{marginTop:"4px",fontSize:"12.5px",color:"var(--muted)"}}, "Accountant: ", h("code",{style:{fontSize:"12px"}}, aiStatus.accountant_model)));
+  }
+})();
+</script>
+</body>
+</html>
