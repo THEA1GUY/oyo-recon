@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create an account — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23b46a46'/></svg>">
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  body{background:var(--bg)}
+  .auth-wrap{min-height:100vh;display:grid;place-items:center;padding:32px 20px}
+  .auth-card{width:min(440px,100%);background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-raised);padding:34px 32px 28px}
+  .brand{display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:8px}
+  .brand .mark{width:26px;height:26px;background:var(--fg);border-radius:6px;position:relative;flex:0 0 auto}
+  .brand .mark::after{content:"";position:absolute;inset:7px;background:var(--accent);border-radius:2px}
+  .brand .word{font:600 22px/1 var(--fd);letter-spacing:-.01em;color:var(--fg)}
+  h1{margin:14px 0 4px;font:600 26px/1.15 var(--fd);letter-spacing:-.02em;text-align:center}
+  .lede{margin:0 0 22px;font:500 14px/1.5 var(--fb);color:var(--fg-2);text-align:center}
+  form{display:flex;flex-direction:column;gap:14px}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:520px){.row{grid-template-columns:1fr}}
+  .pw-strength{height:4px;background:var(--surface-warm);border-radius:4px;overflow:hidden;margin-top:-4px}
+  .pw-strength > div{height:100%;width:0;background:var(--bad);transition:width var(--motion-fast),background var(--motion-fast)}
+  .pw-strength.weak > div{width:33%;background:var(--bad)}
+  .pw-strength.ok > div{width:66%;background:var(--warn)}
+  .pw-strength.good > div{width:100%;background:var(--ok)}
+  .pw-hint{font:500 11.5px/1.4 var(--fm);color:var(--muted);margin-top:-2px}
+  .actions{margin-top:6px;display:flex;flex-direction:column;gap:10px}
+  .actions .btn-primary{padding:13px 18px;font-size:14.5px}
+  .err-block{background:var(--bad-soft);border:1px solid color-mix(in oklab,var(--bad),white 60%);color:var(--bad);font:500 13px/1.5 var(--fb);padding:10px 14px;border-radius:14px;margin-bottom:14px;display:none}
+  .err-block.show{display:block}
+  .err-block b{color:var(--bad);font-weight:600}
+  .foot{margin-top:22px;font:500 13px/1.4 var(--fb);color:var(--muted);text-align:center}
+  .foot a{color:var(--accent);font-weight:600}
+  .foot a:hover{color:var(--accent-active)}
+  .legal{margin-top:18px;font:500 11.5px/1.5 var(--fm);color:var(--muted);text-align:center;max-width:36ch;margin-left:auto;margin-right:auto}
+</style>
+</head>
+<body>
+<div class="auth-wrap">
+  <div class="auth-card" data-od-id="signup-card">
+    <a class="brand" href="/" aria-label="Luxeron home">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="word">Luxeron</span>
+    </a>
+    <h1>Create an account</h1>
+    <p class="lede">Sign in once it's set up. Bank records, not chat.</p>
+
+    <div class="err-block" id="err" role="alert" aria-live="polite"></div>
+
+    <form id="signupForm" novalidate>
+      <div class="row">
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text"
+                 autocomplete="username"
+                 placeholder="e.g. a.adeyemi"
+                 minlength="3" maxlength="32" required>
+          <span class="hint">3-32 chars · lowercase · letters, digits, . _ -</span>
+        </div>
+        <div class="field">
+          <label for="display_name">Your name</label>
+          <input id="display_name" name="display_name" type="text"
+                 autocomplete="name"
+                 placeholder="e.g. A. Adeyemi" maxlength="80">
+          <span class="hint">Optional. Shown on signed statements.</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email"
+               autocomplete="email"
+               placeholder="you@example.com" required>
+        <span class="hint">Used if you ever need to recover the account.</span>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password"
+               autocomplete="new-password"
+               placeholder="At least 8 characters" minlength="8" required>
+        <div class="pw-strength" id="pwBar"><div></div></div>
+        <span class="pw-hint" id="pwHint">8+ characters.</span>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit" id="submitBtn">Create account</button>
+      </div>
+    </form>
+
+    <p class="foot">Already have an account? <a href="/login">Sign in</a></p>
+    <p class="legal">Authorised users only. Records handled under the engagement's data agreement.</p>
+  </div>
+</div>
+
+<div class="toast-host" aria-live="polite"></div>
+
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var form = document.getElementById("signupForm");
+  var err = document.getElementById("err");
+  var pw = document.getElementById("password");
+  var pwBar = document.getElementById("pwBar");
+  var pwHint = document.getElementById("pwHint");
+  var btn = document.getElementById("submitBtn");
+
+  function showError(msg) {
+    // Built from text nodes only: the message can carry a server string and
+    // this page must never be a place where a string becomes markup.
+    err.textContent = "";
+    var b = document.createElement("b");
+    b.textContent = "Couldn't create account. ";
+    err.appendChild(b);
+    err.appendChild(document.createTextNode(msg));
+    err.classList.add("show");
+  }
+  function clearError() {
+    err.classList.remove("show");
+    err.textContent = "";
+  }
+
+  function pwScore(s) {
+    if (!s) return 0;
+    var n = 0;
+    if (s.length >= 8) n++;
+    if (s.length >= 12) n++;
+    if (/[A-Z]/.test(s) && /[a-z]/.test(s)) n++;
+    if (/\d/.test(s)) n++;
+    if (/[^A-Za-z0-9]/.test(s)) n++;
+    return n;       // 0..5
+  }
+  function updatePw() {
+    var s = pw.value;
+    var score = pwScore(s);
+    pwBar.classList.remove("weak", "ok", "good");
+    var label = "8+ characters.";
+    if (s.length === 0) {
+      // empty — leave the bar empty
+    } else if (score <= 2) {
+      pwBar.classList.add("weak");
+      label = "Weak. Try a longer phrase.";
+    } else if (score <= 3) {
+      pwBar.classList.add("ok");
+      label = "OK. A 4-word phrase is stronger.";
+    } else {
+      pwBar.classList.add("good");
+      label = "Strong.";
+    }
+    pwHint.textContent = label;
+  }
+  pw.addEventListener("input", updatePw);
+  updatePw();
+
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    clearError();
+    btn.disabled = true;
+    var body = {
+      username: form.username.value,
+      email: form.email.value,
+      password: form.password.value,
+      display_name: form.display_name.value
+    };
+    Lux.api("/api/signup", { method: "POST", body: body })
+      .then(function (r) {
+        if (r && r.ok) {
+          Lux.toast("Account created — sign in to continue.", "ok");
+          // bounce to the login page; the new user can authenticate now.
+          setTimeout(function () { location.href = "/login?next=/"; }, 600);
+        } else {
+          btn.disabled = false;
+          showError((r && r.detail) || "Something went wrong.");
+        }
+      })
+      .catch(function (e) {
+        btn.disabled = false;
+        if (e && e.status === 429) {
+          showError("Too many attempts from your IP. Try again in a few minutes.");
+        } else if (e && e.status === 409) {
+          showError(e.message || "That username or email is already in use.");
+        } else {
+          showError((e && e.message) || "Network error — try again.");
+        }
+      });
+  });
+})();
+</script>
+</body>
+</html>

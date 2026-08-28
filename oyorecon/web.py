@@ -94,10 +94,59 @@ def _note_failure(key: str) -> None:
     _failures[key] = (count + 1, first)
 
 
+# A SEPARATE counter for the public sign-up endpoint, keyed by IP only (no
+# username since the username is what is being created). Per-IP throttling
+# stops a bot from creating accounts in a tight loop; the cap is generous
+# enough that a real user moving offices or sharing a NAT won't notice it.
+#
+# EVERY attempt counts, successful ones included. Counting only failures
+# would leave the endpoint wide open to the exact thing this is here to
+# stop: a script posting well-formed payloads in a loop.
+_signup_attempts: dict = {}
+_SIGNUP_LIMIT = 5
+_SIGNUP_WINDOW = 3600  # 1 hour
+
+
+def _signup_limited(ip: str) -> bool:
+    import time
+    now = time.time()
+    count, first = _signup_attempts.get(ip, (0, now))
+    if now - first > _SIGNUP_WINDOW:
+        return False
+    return count >= _SIGNUP_LIMIT
+
+
+def _note_signup_attempt(ip: str) -> None:
+    import time
+    now = time.time()
+    count, first = _signup_attempts.get(ip, (0, now))
+    if now - first > _SIGNUP_WINDOW:
+        count, first = 0, now
+    _signup_attempts[ip] = (count + 1, first)
+
+
+def _client_ip(request: Request) -> str:
+    """The caller's address, as well as it can be known behind the proxy.
+
+    nginx sets X-Forwarded-For with $proxy_add_x_forwarded_for, which APPENDS
+    the real peer to whatever the client sent. So the client controls every
+    entry except the last one, and the LAST hop is the only value a caller
+    cannot forge. Reading [0] instead would let anyone mint a fresh
+    rate-limit bucket per request by sending their own header.
+    """
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        hops = [h.strip() for h in fwd.split(",") if h.strip()]
+        if hops:
+            return hops[-1]
+    return request.client.host if request.client else "?"
+
+
 @app.middleware("http")
 async def _require_login(request: Request, call_next):
     path = request.url.path
-    if path == "/login" or path.startswith("/static/"):
+    if (path == "/login" or path == "/signup" or path == "/api/signup"
+            or path.startswith("/static/")):
         return await call_next(request)
     tok = request.cookies.get("oyorecon_auth", "")
     if tok:
@@ -296,6 +345,144 @@ def logout() -> RedirectResponse:
     r = RedirectResponse("/login", status_code=303)
     r.delete_cookie("oyorecon_auth")
     return r
+
+
+# ---- public sign-up (Phase 3) -----------------------------------------------
+# Anyone can create an account, EXCEPT the very first one. New accounts are
+# active immediately as 'member' — the deployment is single-tenant, so
+# 'member' means 'a person on this tenant's books', not 'a public-internet
+# free-for-all'. Adjust the rate limit (_SIGNUP_LIMIT/_SIGNUP_WINDOW) and the
+# role if the deployment is ever exposed to a wider audience.
+
+_USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _validate_signup(body) -> tuple[dict, str | None]:
+    """Return (clean, error). `clean` has the normalised fields; `error` is a
+    short machine-friendly code on failure or None on success."""
+    if not isinstance(body, dict):
+        return {}, "invalid_body"
+    username = str(body.get("username", "")).strip().lower()
+    email = str(body.get("email", "")).strip().lower()
+    password = str(body.get("password", ""))
+    display_name = str(body.get("display_name", "")).strip() or username
+    if not _USERNAME_RE.match(username):
+        return {}, "username_invalid"
+    if not _EMAIL_RE.match(email) or len(email) > 254:
+        return {}, "email_invalid"
+    if len(password) < 8:
+        return {}, "password_too_short"
+    if len(password) > 256:
+        return {}, "password_too_long"
+    if len(display_name) > 80:
+        return {}, "display_name_too_long"
+    return {"username": username, "email": email, "password": password,
+            "display_name": display_name}, None
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def signup_page() -> HTMLResponse:
+    """The public sign-up form. Static HTML in oyorecon/static/signup.html."""
+    p = _STATIC / "signup.html"
+    if not p.exists():
+        # The page is shipped with the new design (Phase 3). If it is missing
+        # for any reason, return a minimal placeholder so the route still 200s
+        # and a human can see what is wrong.
+        return HTMLResponse(
+            "<!doctype html><meta charset=utf-8><title>Sign up</title>"
+            "<p>Sign-up page is not yet installed.</p>",
+            status_code=200)
+    return HTMLResponse(p.read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@app.post("/api/signup")
+def api_signup(request: Request, body: dict = Body(...)) -> JSONResponse:
+    """Create a new user. The same username or email cannot be created twice.
+
+    Rate-limited per IP (_SIGNUP_LIMIT/_SIGNUP_WINDOW above) so a script
+    cannot fill the database with junk accounts. The first account on a
+    deployment is NOT created here — it is the bootstrap admin, from
+    OYORECON_PASSWORD on first boot. Signing up into an empty deployment is
+    refused, because with zero users the auth middleware is still in its
+    open-on-loopback state and the first self-served account would inherit an
+    unguarded box.
+    """
+    from . import auth as _auth
+    from . import storage as _storage
+
+    ip = _client_ip(request)
+    if _signup_limited(ip):
+        return JSONResponse(
+            {"ok": False, "error": "rate_limited",
+             "detail": "Too many sign-up attempts from your IP. Try again later."},
+            status_code=429)
+    # Count the attempt before doing any work: a request that reaches this
+    # line consumed a slot whether or not it turns out to be valid.
+    _note_signup_attempt(ip)
+
+    clean, err = _validate_signup(body)
+    if err:
+        return JSONResponse(
+            {"ok": False, "error": err,
+             "detail": _SIGNUP_FIELD_HINTS.get(err, "Invalid input.")},
+            status_code=400)
+
+    conn = _storage.connect()
+    if _storage.user_count(conn) == 0:
+        return JSONResponse(
+            {"ok": False, "error": "no_admin_yet",
+             "detail": "This deployment has no administrator yet. An admin "
+                       "account must be created before sign-up opens."},
+            status_code=409)
+    # username uniqueness (the table has UNIQUE on username; we check first
+    # so we can return a clean 409 instead of a SQLite error string)
+    if _storage.get_user_by_username(conn, clean["username"]) is not None:
+        return JSONResponse(
+            {"ok": False, "error": "username_taken",
+             "detail": "That username is already in use."},
+            status_code=409)
+    # email uniqueness, case-folded (column allows NULL for legacy rows; we
+    # only collide on actual matches)
+    if clean["email"]:
+        existing_email = conn.execute(
+            "SELECT 1 FROM users WHERE email=? LIMIT 1", (clean["email"],)
+        ).fetchone()
+        if existing_email:
+            return JSONResponse(
+                {"ok": False, "error": "email_taken",
+                 "detail": "An account with that email already exists."},
+                status_code=409)
+
+    pass_hash, salt = _auth.hash_password(clean["password"])
+    try:
+        uid = _storage.create_user(
+            conn, clean["username"], pass_hash, salt,
+            role="member", display_name=clean["display_name"],
+            email=clean["email"])
+    except Exception:  # noqa: BLE001 — duplicate username raced past the check
+        # Deliberately no exception detail in the response: the type name
+        # would tell a prober about the storage layer for no user benefit.
+        return JSONResponse(
+            {"ok": False, "error": "username_taken",
+             "detail": "That username is already in use."},
+            status_code=409)
+
+    return JSONResponse({"ok": True, "user_id": uid, "username": clean["username"]},
+                        status_code=201)
+
+
+_SIGNUP_FIELD_HINTS = {
+    "username_invalid": "Username must be 3-32 characters: lowercase letters, "
+                        "digits, dot, dash, or underscore.",
+    "email_invalid": "Email address looks malformed.",
+    "password_too_short": "Password must be at least 8 characters.",
+    "password_too_long": "Password is too long (max 256 characters).",
+    "display_name_too_long": "Display name is too long (max 80 characters).",
+    "invalid_body": "Request body must be a JSON object with username, "
+                    "email, and password.",
+}
 
 _STATIC = Path(__file__).parent / "static"
 # only these files are ever served — no path tricks
