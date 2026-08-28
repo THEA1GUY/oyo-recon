@@ -1,24 +1,24 @@
 # oyo-recon redesign — session handoff
 
-> **Context:** Cut off mid-build. Frontend redesign (Option C from the plan) +
-> public sign-up. Branch: **`redesign-v2`** (off `variance-first-investigator`).
-> All commits are on `redesign-v2` only — `variance-first-investigator` is
-> unchanged. Working tree is clean.
+> **Context:** Frontend redesign (Option C from the plan) + public sign-up.
+> Branch: **`redesign-v2`** (off `variance-first-investigator`). All commits
+> are on `redesign-v2` only — `variance-first-investigator` is unchanged.
+> Working tree is clean.
 
 ---
 
 ## Where we are
 
-**Phases done:** 0, 1, 2, 3a, 3b. **Phase 3c** (the signup tests) is next.
+**Phases done:** 0, 1, 2, 3a, 3b, 3c. **Phase 4a** (settings.html) is next.
 
 ```
 Phase 0  ✅  branch + commit SSH runbook
 Phase 1  ✅  luxeron.css lands at oyorecon/static/luxeron.css
 Phase 2  ✅  luxeron.js toolkit (557 lines, vanilla JS, 11 tests)
 Phase 3a ✅  users.email column + migration (3 tests)
-Phase 3b ✅  GET /signup + POST /api/signup (no tests yet — Phase 3c)
-Phase 3c ⏳  write tests/test_signup.py
-Phase 4a  …  settings.html port
+Phase 3b ✅  GET /signup + POST /api/signup (reviewed + hardened)
+Phase 3c ✅  tests/test_signup.py — 40 tests
+Phase 4a ⏳  settings.html port
 Phase 4b  …  runs-history.html port
 Phase 4c  …  item.html port
 Phase 4d  …  month-statement.html port + window-decision
@@ -31,9 +31,37 @@ Phase 6   …  deploy to droplet
 Phase 7   …  README + PRD updates
 ```
 
-**Test count:** 249 passing, 18 skipped (was 235 pre-redesign).
+**Test count:** 289 passing, 18 skipped (was 249/18 before Phase 3c).
 **Pre-flight R3 gaps** (window-decision, compare-runs) — both decided
 to be fixed in Phase 4d/4f respectively.
+
+---
+
+## Phase 3b review findings (fixed before the commit)
+
+The Phase 3b code was written but uncommitted when the last session ended.
+It was reviewed before committing and five things were wrong:
+
+1. **`_client_ip` read the wrong end of `X-Forwarded-For`.** nginx sets that
+   header with `$proxy_add_x_forwarded_for` (`deploy/nginx-oyorecon.conf:19`),
+   which *appends* the real peer. So the caller controls every entry except
+   the last. Reading `[0]` meant anyone could send their own header and get a
+   fresh rate-limit bucket on every request — the throttle did nothing. Now
+   reads the last hop.
+2. **The throttle only counted failures, and reset on success.** A bot posting
+   valid payloads was never limited. Now every attempt counts; the dict is
+   renamed `_signup_attempts` to say so.
+3. **No empty-deployment guard.** With zero users the auth middleware is still
+   in its open-on-loopback state (`web.py:145`), so a self-served first
+   account would inherit an unguarded box. Now returns 409 `no_admin_yet`.
+4. **The race handler leaked the exception type** into the response body.
+   Removed.
+5. **The form's error banner used `innerHTML`** with a server-supplied string.
+   Rebuilt with text nodes.
+
+Also removed the stray `import re as _re_signup` — `web.py` already imports
+`re` at module top (line 17).
+
 
 ---
 
@@ -62,110 +90,58 @@ In order, oldest first:
    column via `_migrate_users_and_scoping`, `create_user` extended
    with `email=None` kwarg. 3 new tests in `tests/test_storage.py`.
 
-**Commit NOT yet made for Phase 3b** (signup page + endpoint). The work
-is done on disk but uncommitted. After reboot, **the first thing to do
-is commit Phase 3b before writing 3c's tests** so we don't lose it.
+6. `docs: handoff doc for frontend redesign mid-build` — this file.
+7. `feat(auth): public /api/signup + signup.html (Phase 3b)` — the endpoint,
+   the page, and the copy at `frontend-v2/src/signup.html`. Includes the five
+   review fixes listed above.
+8. `test(auth): 40 tests for public sign-up (Phase 3c)` — `tests/test_signup.py`.
+
+**Working tree is clean. Nothing is uncommitted.**
 
 ---
 
-## What's on disk right now (uncommitted)
+## What Phase 3 actually shipped
 
-**Phase 3b files (modified or new, not yet committed):**
+`oyorecon/web.py`:
+- `_signup_attempts` / `_SIGNUP_LIMIT=5` / `_SIGNUP_WINDOW=3600`,
+  `_signup_limited()`, `_note_signup_attempt()`, `_client_ip()` — in the
+  block next to the login lockout (separate dict on purpose; the login
+  lockout is per-(username|ip), sign-up is per-ip only).
+- auth-middleware allowlist now includes `/signup` and `/api/signup`.
+- after `POST /logout`: `_USERNAME_RE`, `_EMAIL_RE`, `_validate_signup()`,
+  `GET /signup`, `POST /api/signup`, `_SIGNUP_FIELD_HINTS`.
 
-- `oyorecon/web.py` — modified:
-  - `import re as _re_signup` near the top
-  - `Body` import (was already there but verified used)
-  - new helpers in the lockout block: `_signup_failures`, `_SIGNUP_LIMIT=5`,
-    `_SIGNUP_WINDOW=3600`, `_signup_limited()`, `_note_signup_failure()`,
-    `_client_ip(request)`
-  - auth-middleware allowlist now includes `/signup` and `/api/signup`
-  - new block after `POST /logout`: `_USERNAME_RE`, `_EMAIL_RE`,
-    `_validate_signup()`, `GET /signup`, `POST /api/signup`,
-    `_SIGNUP_FIELD_HINTS`
-- `oyorecon/static/signup.html` — new, the sign-up form using
-  `luxeron.css` (no SPA).
-- `frontend-v2/src/signup.html` — copy of the same, for the
-  working-record directory.
+`oyorecon/static/signup.html` — the form (luxeron.css, no SPA), with a
+password-strength meter and a text-node-only error banner. Copy at
+`frontend-v2/src/signup.html`.
 
-**Other uncommitted / untracked:** none. Working tree is otherwise clean
-on `redesign-v2`.
+`tests/test_signup.py` — 40 tests. The hermetic helper is `_hermetic()`,
+the admin seeder is `_seed_admin()`, and an autouse fixture clears
+`web._signup_attempts` between tests (the throttle is a module-level dict,
+so without that the first test to spend its budget poisons the rest).
 
 ---
 
-## How to resume after reboot
+## How to resume
 
 ```powershell
 cd C:\Users\Asus\Documents\oyo-recon
-git status                # should be clean except the Phase 3b files
-git branch --show-current # should be redesign-v2
-git log --oneline -10     # 5 commits ahead of variance-first-investigator
+git branch --show-current   # redesign-v2
+git log --oneline -8        # 8 commits ahead of variance-first-investigator
+python -m pytest tests/ -q  # 289 passed, 18 skipped
 ```
 
-If git says you're on `variance-first-investigator`:
-```powershell
-git checkout redesign-v2
-```
+**Next: Phase 4a** — port `frontend-v2/src/settings.html` to
+`oyorecon/static/settings.html` and change the `/settings` route in
+`web.py` to serve it. Then 4b through 4h. The hardest are 4d
+(month-statement + the missing window-decision section) and 4f
+(compare-runs). Plan detail is in `frontend-v2/README.md`.
 
-**Step 1 — commit Phase 3b so it's safe:**
-```powershell
-git add oyorecon/web.py oyorecon/static/signup.html frontend-v2/src/signup.html
-git commit -m "feat(auth): public /api/signup + signup.html (Phase 3b)
+Note for every Phase 4 page: each new HTML file must be added to
+`_STATIC_FILES` in `web.py` (line ~470) only if it is fetched from
+`/static/`; pages served by their own route (like `/signup`) read the file
+directly and do not need an allowlist entry.
 
-Public sign-up endpoint and the matching HTML form. New users are
-created with role=member, active=1, and can sign in immediately.
-
-- POST /api/signup: validates username (^[a-z0-9._-]{3,32}$), email
-  (basic shape, max 254), password (8-256 chars), display_name
-  (optional, max 80). Per-IP rate limit (5/hour) keeps bots out
-  without inconveniencing real users on shared NAT.
-- Returns 201 on success, 400 on validation, 409 on duplicate
-  username/email, 429 on rate limit.
-- /signup and /api/signup added to the auth-middleware allowlist so
-  unauthed users can reach them.
-- GET /signup serves oyorecon/static/signup.html, a single-page
-  sign-up form styled with luxeron.css. Inline JS does the fetch,
-  shows a password-strength meter, and bounces to /login on success.
-- 6 tests for the storage layer (Phase 3a) already pass; tests for
-  the endpoint itself land in Phase 3c."
-```
-
-**Step 2 — Phase 3c:** write `tests/test_signup.py` covering:
-- happy path: 201, can immediately `/login` and `/api/state`
-- duplicate username → 409
-- duplicate email → 409
-- short password → 400
-- bad email → 400
-- bad username → 400
-- per-IP rate limit → 6th request gets 429
-- empty body → 400
-- non-loopback / 0-users / 0-password still works (the bootstrap case)
-
-The hermetic pattern lives in `tests/test_web.py::_tmp_output` (lines
-30-46) — copy that. Test path setup:
-```python
-def _client_with_admin(monkeypatch, tmp_path):
-    """A TestClient with bootstrap admin + open signup."""
-    from fastapi.testclient import TestClient
-    from oyorecon import web, storage, service
-    import dataclasses
-    monkeypatch.setattr(web, "settings",
-        dataclasses.replace(web.settings, db_path=tmp_path/"t.db",
-                            data_dir=tmp_path, output_dir=tmp_path))
-    monkeypatch.setattr(storage, "settings",
-        dataclasses.replace(storage.settings, db_path=tmp_path/"t.db"))
-    monkeypatch.setattr(service, "settings",
-        dataclasses.replace(service.settings, db_path=tmp_path/"t.db",
-                            data_dir=tmp_path, output_dir=tmp_path))
-    import oyorecon.auth as auth_mod
-    monkeypatch.setattr(auth_mod, "_SECRET_FILE", tmp_path/".oyorecon_secret")
-    return TestClient(web.app)
-```
-
-**Step 3:** `python -m pytest tests/` — confirm 249+6=255 (or so) pass.
-
-**Step 4:** Phase 4 (a through h). The hardest are 4d (month-statement +
-window-decision) and 4f (compare-runs). Plan document has the full
-detail at `frontend-v2/README.md` plus the inline sub-step notes.
 
 ---
 
@@ -178,11 +154,11 @@ detail at `frontend-v2/README.md` plus the inline sub-step notes.
 | Production CSS | `oyorecon/static/luxeron.css` | shipped, served at `/static/luxeron.css` |
 | Production JS | `oyorecon/static/luxeron.js` | shipped, served at `/static/luxeron.js` |
 | Production signup page | `oyorecon/static/signup.html` | shipped, served at `/signup` |
-| Sign-up endpoint | `oyorecon/web.py` (POST /api/signup) | shipped, uncommitted |
+| Sign-up endpoint | `oyorecon/web.py` (POST /api/signup) | shipped + committed |
 | Staging area | `frontend-v2/src/` | mirrors the new-design source |
 | Old SPA | `oyorecon/static/{app.js,chat.js,app.css,chat.css,index.html}` | still there, **untouched** — Phase 5 deletes |
-| Old login | `oyorecon/web.py` `_LOGIN_HTML` (line 129) | still there — replaced in Phase 4h |
-| Tests | `tests/test_luxeron.py`, additions to `tests/test_storage.py` and `tests/test_web.py` | passing |
+| Old login | `oyorecon/web.py` `_LOGIN_HTML` (line 162) | still there — replaced in Phase 4h |
+| Tests | `tests/test_luxeron.py`, `tests/test_signup.py`, additions to `tests/test_storage.py` and `tests/test_web.py` | 289 passing |
 | Live droplet | `http://165.232.99.186/` | UNTOUCHED, still serving the old SPA |
 
 **Live droplet is on the old SPA and is not affected by any of this.**
@@ -213,10 +189,20 @@ Phase 6 is the deploy. Until then, the droplet is unchanged.
    `index.html` (marketing) at `/` for unauthed users and `app.html`
    (dashboard) for authed users. That's a Phase 4f edit.
 5. **Rate-limit dicts are in-process.** They reset on server restart.
-   That's fine for a single-tenant VPS but worth knowing.
+   That's fine for a single-tenant VPS but worth knowing. `test_signup.py`
+   has an autouse fixture that clears `web._signup_attempts` between tests
+   for the same reason — copy it if you add more sign-up tests.
 6. **The "compare" feature (R3 fix in 4f) is a power-user feature.**
    If you run out of time, defer 4f's compare work and ship without
    it. The dashboard still works without it.
+7. **`_client_ip` reads the LAST hop of `X-Forwarded-For`, not the first.**
+   nginx appends the true peer (`$proxy_add_x_forwarded_for`), so the last
+   entry is the only one a caller cannot forge. If you ever add another
+   per-IP limit, use `_client_ip` — don't re-derive it.
+8. **Sign-up refuses on a deployment with zero users** (409 `no_admin_yet`).
+   The first account is the bootstrap admin from `OYORECON_PASSWORD`, or
+   `python -m oyorecon.cli user add`. This matters for the Phase 6 deploy:
+   the droplet must have its admin before anyone can sign up.
 
 ---
 
@@ -231,9 +217,9 @@ this conversation. Quick restatement of the order:
 | 1 | CSS lands | `oyorecon/static/luxeron.css`, `oyorecon/web.py`, test | done |
 | 2 | JS toolkit | `oyorecon/static/luxeron.js`, `frontend-v2/src/luxeron.js`, test | done |
 | 3a | Email column | `oyorecon/storage.py`, test | done |
-| 3b | Sign-up endpoint + page | `oyorecon/web.py`, `oyorecon/static/signup.html`, `frontend-v2/src/signup.html` | done, uncommitted |
-| 3c | Sign-up tests | `tests/test_signup.py` | NEXT |
-| 4a | settings.html | `oyorecon/static/settings.html`, route change in `web.py` | ~30 min |
+| 3b | Sign-up endpoint + page | `oyorecon/web.py`, `oyorecon/static/signup.html`, `frontend-v2/src/signup.html` | done |
+| 3c | Sign-up tests | `tests/test_signup.py` (40 tests) | done |
+| 4a | settings.html | `oyorecon/static/settings.html`, route change in `web.py` | NEXT, ~30 min |
 | 4b | runs-history.html | new file, new `/runs` route, **add compare drawer** | ~45 min |
 | 4c | item.html | new file, route change `/item/{period}/{amount}` | ~20 min |
 | 4d | month-statement.html | new file, route change `/month/{period}`, **add window-decision inline section** | ~1.5 h (largest) |
@@ -263,24 +249,18 @@ each phase.
 - **Do not** add a `csrf_token` field anywhere; the existing app
   doesn't have CSRF protection and Phase 3b didn't add it. The plan
   explicitly defers this to a future security pass.
+- **Do not** widen the sign-up throttle to count failures only. It counted
+  failures once and that made it decorative — a bot with valid payloads
+  sailed through. `tests/test_signup.py::test_successful_signups_also_count_against_the_limit`
+  is the guard.
 
 ---
 
-## Where I was when I got cut off
+## Still deferred (surfaced so it doesn't get lost)
 
-I had just finished writing `oyorecon/web.py`'s signup code, and was
-about to also write the `tests/test_signup.py` (Phase 3c). I was
-mid-way through the tests when the message came in to write this
-handoff doc instead. The signup endpoint itself works (smoke test
-showed `201` on the happy path); tests are the only thing missing
-before Phase 3 is fully committed.
+- **Email verification.** The `email` column is collected and enforced
+  unique, but never confirmed. Out of scope for this redesign.
+- **Password reset.** Same. There is no recovery path today; an admin
+  resets via `python -m oyorecon.cli user passwd`.
+- **CSRF.** Not present anywhere in the app, sign-up included.
 
-`git diff --stat` after reboot will show:
-```
- oyorecon/web.py                     | 150 ++++++++++++++++++++++++
- oyorecon/static/signup.html         | 200 ++++++++++++++++++++++++++++
- frontend-v2/src/signup.html         | 200 ++++++++++++++++++++++++++++
-```
-
-That's the Phase 3b work. Commit it first, then run pytest, then
-write `tests/test_signup.py`.
