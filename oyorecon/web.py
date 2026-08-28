@@ -308,6 +308,7 @@ _STATIC_FILES = {
     "chart.js": "application/javascript",
     # the new design (Phase 1+): tokens live here; luxeron.js lands in Phase 2
     "luxeron.css": "text/css",
+    "luxeron.js": "application/javascript",
 }
 
 
