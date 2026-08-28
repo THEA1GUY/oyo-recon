@@ -245,6 +245,11 @@ def _migrate_users_and_scoping(conn) -> None:
       * window_decision rebuilt — its UNIQUE(side, period) must become
         UNIQUE(user_id, side, period) and SQLite cannot add table-level
         constraints after the fact.
+      * users.email — added in Phase 3 for the public /api/signup endpoint.
+        Plain ALTER; no uniqueness enforced at the SQL level (username is
+        already unique, and the sign-up endpoint enforces email uniqueness in
+        application code, which keeps the migration a no-op for existing rows
+        that predate the column).
     ruling_decision is handled by _migrate_ruling_decision_item_id above, whose
     rebuild already creates the user_id column. Legacy rows keep user_id NULL,
     which this codebase treats as shared company history visible to everyone.
@@ -252,6 +257,14 @@ def _migrate_users_and_scoping(conn) -> None:
     """
     if not _table_has_column(conn, "runs", "user_id"):
         conn.execute("ALTER TABLE runs ADD COLUMN user_id INTEGER REFERENCES users(id)")
+        conn.commit()
+
+    if not _table_has_column(conn, "users", "email"):
+        # Phase 3: the public sign-up endpoint asks for an email and the
+        # application layer enforces uniqueness. NULL is fine for rows that
+        # predate the column (the bootstrap admin, anyone created via the
+        # CLI without --email).
+        conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
         conn.commit()
 
     if not _table_has_column(conn, "window_decision", "user_id"):
@@ -577,14 +590,20 @@ def window_decisions(conn, user_id: Optional[int] = None) -> dict:
 # --- users -------------------------------------------------------------------
 
 def create_user(conn, username: str, pass_hash: str, salt: str,
-                role: str = "member", display_name: str = "") -> int:
-    """Create a user account. Returns the new id. Raises on duplicate username."""
+                role: str = "member", display_name: str = "",
+                email: Optional[str] = None) -> int:
+    """Create a user account. Returns the new id. Raises on duplicate username.
+
+    `email` is stored as-given; uniqueness is the caller's responsibility
+    (the public /api/signup endpoint enforces it; the CLI does not).
+    """
     if role not in ("member", "admin"):
         raise ValueError(f"role must be 'member' or 'admin', got {role!r}")
     cur = conn.execute(
-        "INSERT INTO users(username, pass_hash, salt, display_name, role) "
-        "VALUES (?,?,?,?,?)",
-        (username, pass_hash, salt, display_name or None, role))
+        "INSERT INTO users(username, pass_hash, salt, display_name, role, email) "
+        "VALUES (?,?,?,?,?,?)",
+        (username, pass_hash, salt, display_name or None, role,
+         (email or "").strip().lower() or None))
     conn.commit()
     return cur.lastrowid
 
