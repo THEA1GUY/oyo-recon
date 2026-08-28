@@ -67,6 +67,22 @@ def test_static_assets_are_served_locally():
     assert "OYO Recon" in c.get("/static/app.js").text[:2000]
 
 
+def test_luxeron_css_is_served_with_tokens():
+    """Phase 1: the new design system is on disk and the static route serves
+    it. The CSS file must contain the design tokens (custom properties) and
+    the shared primitives the multi-page redesign (Phase 4) will rely on."""
+    r = _client().get("/static/luxeron.css")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/css")
+    body = r.text
+    # design tokens
+    assert "--bg" in body and "--surface" in body and "--accent" in body
+    # shared primitives every new page mounts
+    for prim in (".topbar", ".card", ".phase-ticker", ".ruling",
+                 ".btn", ".chip", ".banner", ".bubble", ".verdict"):
+        assert prim in body, f"luxeron.css missing {prim}"
+
+
 def test_unknown_static_name_is_not_served(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     r = _client().get("/static/secrets.txt", follow_redirects=False)
