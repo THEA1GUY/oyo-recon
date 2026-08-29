@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reconciliation dashboard — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 100px;max-width:1180px;margin:0 auto}
+  .head{padding:30px 0 18px;display:flex;justify-content:space-between;
+        align-items:flex-end;gap:22px;flex-wrap:wrap;
+        border-bottom:1px solid var(--border)}
+  .head .org{margin:0 0 5px;font:600 11.5px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .head h1{margin:0;font:600 clamp(26px,3.2vw,36px)/1.08 var(--fd);
+           letter-spacing:-.025em}
+  .head p{margin:8px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .head .actions{display:flex;gap:8px;flex-wrap:wrap}
+
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:24px}
+  .kpi{padding:18px 20px;background:var(--surface);border:1px solid var(--border);
+       border-radius:var(--r-lg);box-shadow:var(--elev-ring)}
+  .kpi .lbl{font:600 10.5px/1 var(--fm);color:var(--muted);
+            letter-spacing:.09em;text-transform:uppercase}
+  .kpi .val{margin-top:10px;font:700 clamp(20px,2.2vw,26px)/1.05 var(--fd);
+            font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+            color:var(--fg);word-break:break-word}
+  .kpi .val.ok{color:var(--ok)}
+  .kpi .val.warn{color:var(--warn)}
+  .kpi .val.bad{color:var(--bad)}
+  .kpi .sub{margin-top:6px;font:500 12px/1.45 var(--fm);color:var(--muted)}
+
+  .months{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));
+          gap:12px;margin-top:4px}
+  .mo{display:block;padding:14px 16px;background:var(--surface-warm);
+      border-radius:14px;text-decoration:none;border:1px solid transparent;
+      transition:border-color var(--motion-fast),transform var(--motion-fast)}
+  .mo:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .mo .p{font:600 14px/1.2 var(--fm);color:var(--fg)}
+  .mo .a{margin-top:8px;font:600 15px/1.2 var(--fm);
+         font-variant-numeric:tabular-nums}
+  .mo .a.ok{color:var(--ok)}
+  .mo .a.bad{color:var(--bad)}
+  .mo .a.warn{color:var(--warn)}
+  .mo .s{margin-top:7px}
+
+  /* Ask the accountant */
+  .ask{display:flex;gap:10px;flex-wrap:wrap}
+  .ask input{flex:1;min-width:260px;appearance:none;border:1px solid var(--border);
+             border-radius:var(--r-pill);padding:11px 16px;background:var(--surface);
+             color:var(--fg);font:500 14px/1.3 var(--fb);outline:none}
+  .ask input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  .answer{margin:16px 0 0;padding:16px 18px;background:var(--surface-warm);
+          border-radius:14px}
+  .answer .q{font:600 12px/1.4 var(--fm);color:var(--muted)}
+  .answer .a{margin-top:8px;font:500 14px/1.6 var(--fb);color:var(--fg)}
+  .answer .trail{margin-top:10px;font:500 11.5px/1.5 var(--fm);color:var(--muted)}
+  .answer .unver{margin-top:10px;padding:10px 12px;border-radius:10px;
+                 background:var(--warn-soft);color:var(--warn);
+                 font:600 12px/1.5 var(--fb)}
+  .find{margin-top:10px;padding:11px 13px;border-radius:12px;
+        font:500 12.5px/1.55 var(--fb)}
+  .find.high{background:var(--bad-soft);color:var(--bad)}
+  .find.medium{background:var(--warn-soft);color:var(--warn)}
+  .find.low{background:var(--info-soft);color:var(--info)}
+  .find b{color:var(--fg);font-weight:600}
+  .find .ungrounded{display:inline-block;margin-left:8px;padding:2px 8px;
+                    border-radius:8px;background:var(--surface);
+                    color:var(--muted);font:600 10.5px/1.5 var(--fm)}
+
+  @media (max-width:980px){.kpis{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:560px){.kpis{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast, fmtMoney = Lux.fmtMoney;
+
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/chat", label: "New run", match: ["/chat"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  function isZero(s) {
+    return s == null || s === "" || /^-?0*(\.0*)?$/.test(String(s).trim());
+  }
+
+  function card(title, sub) {
+    var c = h("section", { class: "card", style: { marginTop: "18px" } },
+      h("h3", { style: { margin: "0", font: "600 16px/1.3 var(--fd)" } }, title));
+    if (sub) {
+      c.appendChild(h("p", { style: { margin: "6px 0 14px",
+        font: "500 13px/1.55 var(--fb)", color: "var(--fg-2)" } }, sub));
+    }
+    return c;
+  }
+
+  // ---- headline figures -----------------------------------------------------
+  // All four come from the run's own year_summary. The mock averaged
+  // explained_pct across months in the browser and compared money with > 0,
+  // which is float arithmetic on a signed figure; every number here is read,
+  // not computed.
+  function kpis(rec) {
+    var ys = (rec && rec.year_summary) || {};
+    var months = (rec && rec.monthly_results) || [];
+    var tied = ys.months_that_tie != null ? ys.months_that_tie : 0;
+    var review = ys.months_needing_review != null ? ys.months_needing_review : 0;
+    var resid = ys.total_variance;
+    var gross = ys.residual_gross;
+
+    return h("div", { class: "kpis" },
+      kpi("Months read", String(ys.total_months || months.length || 0),
+          tied + " tied · " + review + " needing review"),
+      kpi("Unreconciled", fmtMoney(resid || "0"),
+          isZero(resid) ? "nothing outstanding" : "the residual an auditor signs",
+          isZero(resid) ? "ok" : "bad"),
+      kpi("Of which offsetting", fmtMoney(ys.residual_offsetting || "0"),
+          "cancels within the unexplained pile",
+          isZero(ys.residual_offsetting) ? "" : "warn"),
+      kpi("Open items", String(ys.residual_items != null ? ys.residual_items : 0),
+          isZero(gross) ? "none" : "gross " + fmtMoney(gross || "0"),
+          (ys.residual_items ? "warn" : "ok")));
+  }
+
+  function kpi(label, value, sub, tone) {
+    return h("div", { class: "kpi" },
+      h("div", { class: "lbl" }, label),
+      h("div", { class: "val " + (tone || "") }, value),
+      h("div", { class: "sub" }, sub));
+  }
+
+  // ---- months ---------------------------------------------------------------
+  function monthsCard(rec) {
+    var months = (rec && rec.monthly_results) || [];
+    var c = card("Months",
+      "Every month the run covered. Open one for its statement, schedules and "
+      + "worklist.");
+    if (!months.length) {
+      c.appendChild(h("div", { class: "empty" },
+        h("b", {}, "No months in the last run"),
+        h("p", {}, "The run stopped before any month completed.")));
+      return c;
+    }
+    var grid = h("div", { class: "months" });
+    months.forEach(function (m) {
+      var tied = isZero(m.unreconciled_variance);
+      grid.appendChild(h("a", { class: "mo", href: "/month/" + m.period },
+        h("div", { class: "p" }, m.period),
+        h("div", { class: "a " + (tied ? "ok" : (m.severity === "severe"
+                                                 ? "bad" : "warn")) },
+          tied ? fmtMoney("0") : fmtMoney(m.unreconciled_variance || "0")),
+        h("div", { class: "s" },
+          h("span", { class: "chip " + (m.status === "RECONCILED" ? "chip-ok"
+                        : m.status === "MATERIAL" ? "chip-bad" : "chip-warn") },
+            (m.status || "—").toLowerCase()))));
+    });
+    c.appendChild(grid);
+    return c;
+  }
+
+  // ---- ask the accountant ---------------------------------------------------
+  function askCard() {
+    var c = card("Ask the accountant",
+      "A question answered by working the real files with tools, not by "
+      + "recalling them. It can take a minute. Figures it could not verify in "
+      + "the data are labelled as such rather than quietly presented.");
+    var input = h("input", { type: "text",
+      placeholder: "e.g. why is February short by 733,900?",
+      "aria-label": "Question for the accountant",
+      onkeydown: function (e) { if (e.key === "Enter") ask(); } });
+    var out = h("div", {});
+    var btn = h("button", { class: "btn btn-primary", type: "button",
+                            onclick: function () { ask(); } }, "Ask");
+    c.appendChild(h("div", { class: "ask" }, input, btn));
+    c.appendChild(out);
+
+    function ask() {
+      var q = input.value.trim();
+      if (!q) { toast("Type a question first.", "warn"); return; }
+      btn.disabled = true;
+      out.replaceChildren(h("div", { class: "answer" },
+        h("div", { class: "skeleton skeleton-line lg" }),
+        h("div", { class: "skeleton skeleton-line" })));
+      api("/api/ask", { method: "POST", body: { question: q } })
+        .then(function (r) {
+          if (!r || !r.ok) {
+            out.replaceChildren(banner("bad", "No answer",
+              (r && r.error) || "The accountant could not run."));
+            return;
+          }
+          out.replaceChildren(answerBlock(r));
+        })
+        .catch(function (e) {
+          out.replaceChildren(banner("bad", "The question failed", e.message));
+        })
+        .then(function () { btn.disabled = false; });
+    }
+    return c;
+  }
+
+  function answerBlock(r) {
+    var box = h("div", { class: "answer" },
+      h("div", { class: "q" }, r.question || ""),
+      h("div", { class: "a" }, r.answer || "(no answer text)"));
+    if (r.verdict) {
+      box.appendChild(h("div", { class: "trail" },
+        "Verdict: " + String(r.verdict).replace(/_/g, " ").toLowerCase()));
+    }
+    // Unverified figures are surfaced, not hidden. A number the accountant
+    // could not tie back to the files is exactly the number a reader must not
+    // quote.
+    if ((r.unverified || []).length) {
+      box.appendChild(h("div", { class: "unver" },
+        "Not verified against the files: " + r.unverified.join(", ")));
+    }
+    (r.findings || []).forEach(function (f) {
+      box.appendChild(h("div", { class: "find " + (f.severity || "low") },
+        h("b", {}, f.title || "Finding"),
+        f.grounded ? null : h("span", { class: "ungrounded" }, "ungrounded"),
+        h("div", {}, f.detail || "")));
+    });
+    if ((r.trail || []).length) {
+      box.appendChild(h("div", { class: "trail" },
+        "Tools used: " + r.trail.join(" → ")));
+    }
+    return box;
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+
+    var org = (state && state.client_name) || "";
+    var rec = state && state.reconcile;
+    var ran = !!(rec && rec.ok);
+
+    root.appendChild(h("header", { class: "head" },
+      h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, ran ? "Latest reconciliation" : "Nothing reconciled yet"),
+        h("p", {}, ran
+          ? (rec.summary || "The last run's figures, as they stand after any "
+                          + "reviewer rulings.")
+          : "Upload a statement and a cashbook, approve a plan, and the run "
+            + "lands here.")),
+      h("div", { class: "actions" },
+        state.report_ready
+          ? h("a", { class: "btn", href: "/download" }, "Download workbook")
+          : null,
+        h("a", { class: "btn btn-primary", href: "/chat" }, "+ New run"))));
+
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session",
+                              state._error));
+      return;
+    }
+    Lux.refreshInbox(state);
+    if (state.error) {
+      root.appendChild(banner("warn", "Problem reading the data folder",
+                              state.error));
+    }
+
+    if (!ran) {
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, "No reconciliation cached"),
+        h("p", {}, "Once a run finishes, its months and figures appear here. "
+                 + "Past runs are always in the run history.")));
+      root.appendChild(askCard());
+      return;
+    }
+
+    root.appendChild(kpis(rec));
+    root.appendChild(monthsCard(rec));
+    root.appendChild(askCard());
+  })();
+})();
+</script>
+</body>
+</html>

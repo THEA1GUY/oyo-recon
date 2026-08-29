@@ -3,335 +3,307 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Run dashboard · Luxeron</title>
-<link rel="stylesheet" href="assets/luxeron.css">
+<title>Reconciliation dashboard — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
 <style>
-  main{padding:0 28px 80px;max-width:1280px;margin:0 auto}
-  .head{padding:30px 0 18px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
-  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
-  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
-  .head .head-meta{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
-  .head .head-meta .who{font:500 12.5px/1.3 var(--fm);color:var(--muted)}
-  .head .head-meta .who b{color:var(--fg);font-weight:600}
-  .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:24px 0 4px}
-  .kpi{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:16px 18px;box-shadow:var(--elev-ring)}
-  .kpi .lbl{font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-  .kpi .val{font:600 22px/1.15 var(--fd);letter-spacing:-.015em;color:var(--fg);font-variant-numeric:tabular-nums;margin-top:6px}
-  .kpi .sub{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:4px}
-  .kpi.ok .val{color:var(--ok)}
-  .kpi.bad .val{color:var(--bad)}
-  .kpi.warn .val{color:var(--warn)}
-  .col-2{display:grid;grid-template-columns:1.4fr 1fr;gap:20px;margin-top:24px}
-  .col-2.flip{grid-template-columns:1fr 1.4fr}
-  @media (max-width:980px){.col-2,.col-2.flip{grid-template-columns:1fr}.kpi-row{grid-template-columns:1fr 1fr}}
-  .panel-head{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin:0 0 12px}
-  .panel-head h3{margin:0;font:600 18px/1.2 var(--fd);letter-spacing:-.01em}
-  .panel-head .sub{margin:0;font:500 12.5px/1.3 var(--fm);color:var(--muted)}
-  .runs-list{display:grid;gap:8px}
-  .run-row{display:grid;grid-template-columns:1fr auto auto auto;gap:14px;align-items:center;padding:14px 18px;background:var(--surface);border:1px solid var(--border-soft);border-radius:16px;cursor:pointer;transition:transform var(--motion-fast),background var(--motion-fast),border-color var(--motion-fast);text-decoration:none;color:inherit}
-  .run-row:hover{background:var(--surface-warm);transform:translateX(2px)}
-  .run-row .id{font:600 13.5px/1.2 var(--fd)}
-  .run-row .id small{font:500 11.5px/1.3 var(--fm);color:var(--muted);display:block;margin-top:3px;font-weight:500}
-  .run-row .go{font:600 12.5px/1 var(--fb);color:var(--muted)}
-  .run-row:hover .go{color:var(--accent)}
-  .months-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-  .month-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:18px;box-shadow:var(--elev-ring);text-decoration:none;color:inherit;transition:transform var(--motion-fast),background var(--motion-fast);position:relative;overflow:hidden;cursor:pointer}
-  .month-card::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--ok)}
-  .month-card.sev-attention::before{background:var(--info)}
-  .month-card.sev-material::before{background:var(--warn)}
-  .month-card.sev-broken::before{background:var(--bad)}
-  .month-card:hover{background:var(--surface-warm);transform:translateY(-2px)}
-  .month-card .ph{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
-  .month-card h4{margin:0;font:600 18px/1.2 var(--fd);letter-spacing:-.01em}
-  .month-card .nums{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;margin:8px 0 0}
-  .month-card .nums dt{font:600 10px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0}
-  .month-card .nums dd{margin:3px 0 0;font:500 13px/1.2 var(--fm);font-variant-numeric:tabular-nums}
-  .month-card .nums dd.bad{color:var(--bad);font-weight:600}
-  .month-card .nums dd.warn{color:var(--warn);font-weight:600}
-  .month-card .nums dd.ok{color:var(--ok);font-weight:600}
-  .month-card .meta{margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);display:flex;justify-content:space-between;align-items:center;font:500 11.5px/1.3 var(--fm);color:var(--muted)}
-  .month-card .meta .attr{display:inline-flex;gap:4px}
-  .month-card .meta .rec{color:var(--bad);font-weight:600}
-  .month-card .meta .sys{color:var(--warn);font-weight:600}
-  .verdict-band{padding:16px 22px;border-radius:var(--r-md);display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:18px}
-  .verdict-band.RECONCILED{background:var(--ok-soft);color:var(--ok)}
-  .verdict-band.RECONCILED_WITH_EXCEPTIONS{background:var(--warn-soft);color:var(--warn)}
-  .verdict-band.INCOMPLETE{background:var(--bad-soft);color:var(--bad)}
-  .verdict-band .lbl{font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase}
-  .verdict-band .v{font:600 16px/1.2 var(--fd);letter-spacing:-.005em}
-  .verdict-band .sub{font:500 12.5px/1.3 var(--fm);opacity:.7}
-  .askbox{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:18px 22px;box-shadow:var(--elev-ring);display:flex;flex-direction:column;gap:10px}
-  .askbox .row{display:flex;gap:8px}
-  .askbox input{flex:1;border:1px solid var(--border);background:#fff;border-radius:18px;padding:11px 16px;font:500 14px/1.3 var(--fb);outline:none;min-width:0}
-  .askbox input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
-  .askbox button{width:42px;height:42px;border-radius:50%;background:var(--fg);color:var(--surface);display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
-  .askbox button:hover{background:var(--accent-active)}
-  .askbox button svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round}
-  .askbox .examples{display:flex;flex-wrap:wrap;gap:6px}
-  .askbox .examples button{padding:6px 10px;border:1px solid var(--border-soft);background:var(--surface-warm);border-radius:var(--r-pill);color:var(--fg-2);font:500 11.5px/1 var(--fb);height:auto;width:auto}
-  .askbox .examples button:hover{background:var(--accent-soft);color:var(--accent)}
-  .askbox .answer{margin-top:8px;padding:14px;background:var(--surface-warm);border-radius:14px;border:1px solid var(--border-soft);font:500 13.5px/1.5 var(--fb);color:var(--fg)}
-  .askbox .answer b{font-weight:600}
-  .askbox .answer .verdict-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:var(--r-pill);font:600 11px/1 var(--fm);margin-right:8px;background:rgba(180,106,70,.16);color:var(--accent)}
-  .askbox .answer .findings{margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-soft);display:grid;gap:8px}
-  .askbox .answer .finding{font:500 12px/1.4 var(--fb);color:var(--fg-2);padding:6px 8px;background:rgba(255,255,255,.5);border-radius:8px}
-  .askbox .answer .finding .g{font:600 10.5px/1 var(--fm);padding:1px 6px;border-radius:4px;margin-right:6px}
-  .askbox .answer .finding .g.true{background:var(--ok-soft);color:var(--ok)}
-  .askbox .answer .finding .g.false{background:var(--bad-soft);color:var(--bad)}
-  .askbox .answer .trail{margin-top:8px;font:500 11.5px/1.4 var(--fm);color:var(--muted)}
-  .askbox .answer .trail code{background:rgba(180,106,70,.12);color:var(--accent);padding:1px 5px;border-radius:4px;margin-right:4px}
-  .askbox .thinking{padding:14px;background:var(--surface-warm);border-radius:14px;font:500 13px/1.4 var(--fb);color:var(--muted);display:flex;align-items:center;gap:10px}
-  .askbox .thinking .dots{display:inline-flex;gap:3px}
-  .askbox .thinking .dots i{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:bounce 1.2s var(--ease-standard) infinite}
-  .askbox .thinking .dots i:nth-child(2){animation-delay:.15s}
-  .askbox .thinking .dots i:nth-child(3){animation-delay:.3s}
-  @keyframes bounce{0%,60%,100%{transform:translateY(0);opacity:.4}30%{transform:translateY(-4px);opacity:1}}
+  main{padding:0 28px 100px;max-width:1180px;margin:0 auto}
+  .head{padding:30px 0 18px;display:flex;justify-content:space-between;
+        align-items:flex-end;gap:22px;flex-wrap:wrap;
+        border-bottom:1px solid var(--border)}
+  .head .org{margin:0 0 5px;font:600 11.5px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .head h1{margin:0;font:600 clamp(26px,3.2vw,36px)/1.08 var(--fd);
+           letter-spacing:-.025em}
+  .head p{margin:8px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .head .actions{display:flex;gap:8px;flex-wrap:wrap}
 
-  /* Salary proof */
-  .salary-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-  .salary-card{background:var(--surface);border:1px solid var(--border-soft);border-radius:14px;padding:14px 16px}
-  .salary-card h5{margin:0 0 6px;font:600 13px/1.2 var(--fd)}
-  .salary-card .verdict{margin:6px 0 4px}
-  .salary-card .meta{font:500 11.5px/1.4 var(--fm);color:var(--muted)}
-  .salary-card .fails{margin:8px 0 0;padding:8px;background:var(--surface-warm);border-radius:10px;font:500 12px/1.45 var(--fb);color:var(--fg-2)}
-  .salary-card .fails b{color:var(--bad);font-weight:600}
-  /* problems */
-  .problems{padding:14px 18px;background:var(--warn-soft);border:1px solid color-mix(in oklab,var(--warn),white 50%);color:var(--fg-2);border-radius:var(--r-md);font:500 12.5px/1.5 var(--fb);margin-top:18px}
-  .problems b{color:var(--fg);font-weight:600}
-  .problems ul{margin:6px 0 0;padding-left:18px}
-  .problems li{margin:3px 0}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:24px}
+  .kpi{padding:18px 20px;background:var(--surface);border:1px solid var(--border);
+       border-radius:var(--r-lg);box-shadow:var(--elev-ring)}
+  .kpi .lbl{font:600 10.5px/1 var(--fm);color:var(--muted);
+            letter-spacing:.09em;text-transform:uppercase}
+  .kpi .val{margin-top:10px;font:700 clamp(20px,2.2vw,26px)/1.05 var(--fd);
+            font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+            color:var(--fg);word-break:break-word}
+  .kpi .val.ok{color:var(--ok)}
+  .kpi .val.warn{color:var(--warn)}
+  .kpi .val.bad{color:var(--bad)}
+  .kpi .sub{margin-top:6px;font:500 12px/1.45 var(--fm);color:var(--muted)}
 
-  /* modal */
-  .compare-empty{padding:30px;text-align:center;color:var(--muted);font:500 13px/1.4 var(--fb)}
-  .compare-empty b{color:var(--fg);font-weight:600;display:block;font-size:14px;margin-bottom:4px}
+  .months{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));
+          gap:12px;margin-top:4px}
+  .mo{display:block;padding:14px 16px;background:var(--surface-warm);
+      border-radius:14px;text-decoration:none;border:1px solid transparent;
+      transition:border-color var(--motion-fast),transform var(--motion-fast)}
+  .mo:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .mo .p{font:600 14px/1.2 var(--fm);color:var(--fg)}
+  .mo .a{margin-top:8px;font:600 15px/1.2 var(--fm);
+         font-variant-numeric:tabular-nums}
+  .mo .a.ok{color:var(--ok)}
+  .mo .a.bad{color:var(--bad)}
+  .mo .a.warn{color:var(--warn)}
+  .mo .s{margin-top:7px}
+
+  /* Ask the accountant */
+  .ask{display:flex;gap:10px;flex-wrap:wrap}
+  .ask input{flex:1;min-width:260px;appearance:none;border:1px solid var(--border);
+             border-radius:var(--r-pill);padding:11px 16px;background:var(--surface);
+             color:var(--fg);font:500 14px/1.3 var(--fb);outline:none}
+  .ask input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  .answer{margin:16px 0 0;padding:16px 18px;background:var(--surface-warm);
+          border-radius:14px}
+  .answer .q{font:600 12px/1.4 var(--fm);color:var(--muted)}
+  .answer .a{margin-top:8px;font:500 14px/1.6 var(--fb);color:var(--fg)}
+  .answer .trail{margin-top:10px;font:500 11.5px/1.5 var(--fm);color:var(--muted)}
+  .answer .unver{margin-top:10px;padding:10px 12px;border-radius:10px;
+                 background:var(--warn-soft);color:var(--warn);
+                 font:600 12px/1.5 var(--fb)}
+  .find{margin-top:10px;padding:11px 13px;border-radius:12px;
+        font:500 12.5px/1.55 var(--fb)}
+  .find.high{background:var(--bad-soft);color:var(--bad)}
+  .find.medium{background:var(--warn-soft);color:var(--warn)}
+  .find.low{background:var(--info-soft);color:var(--info)}
+  .find b{color:var(--fg);font-weight:600}
+  .find .ungrounded{display:inline-block;margin-left:8px;padding:2px 8px;
+                    border-radius:8px;background:var(--surface);
+                    color:var(--muted);font:600 10.5px/1.5 var(--fm)}
+
+  @media (max-width:980px){.kpis{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:560px){.kpis{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <div id="app-shell"></div>
 <main id="app"></main>
-<div class="toast-host"></div>
-<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Provenance">
-  <div class="dw-head">
-    <div>
-      <p class="eyebrow muted" id="dw-kicker"></p>
-      <h3 id="dw-title"></h3>
-    </div>
-    <button class="iconbtn" id="dw-close" aria-label="Close drawer" style="width:36px;height:36px;min-width:36px">
-      <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
-    </button>
-  </div>
-  <div class="dw-body" id="dw-body"></div>
-</aside>
-<div class="scrim" id="scrim"></div>
-
-<script src="assets/luxeron.js"></script>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
 <script>
-Lux.mountPreviewBanner(document.body);
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast, fmtMoney = Lux.fmtMoney;
 
-(async function(){
-  const {h,$,esc,api,toast,banner,fmtMoney,fmtInt,fmtElapsed,pollReconcile,inferPhases,loadPeriods} = Lux;
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/chat", label: "New run", match: ["/chat"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
 
-  // Shell + state
-  await Lux.mountShell({target: $("#app-shell"), nav:[
-    {href:"app.html", label:"Home", match:["app.html"]},
-    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
-    {href:"settings.html", label:"Settings", match:["settings.html"]},
-  ]});
-
-  const root = $("#app");
-  const state = await api("/api/state").catch(e=>({error:e.message}));
-  if (state.error){ root.appendChild(banner("bad","Could not load dashboard", state.error)); return; }
-  Lux.refreshInbox(state);
-
-  // ---- Header ----
-  const head = h("header",{class:"head"},
-    h("div",{},
-      h("h1",{}, state.reconcile && state.reconcile.ok ? "Latest reconciliation" : "Run dashboard"),
-      h("p",{}, state.reconcile && state.reconcile.monthly_results
-        ? `${state.reconcile.monthly_results.length} month${state.reconcile.monthly_results.length===1?"":"s"} reconciled. Open any month to drill in, or ask the accountant a question below.`
-        : "No reconciliation runs yet. Drop files and the accountant will walk you through the rest.")
-    ),
-    h("div",{class:"head-meta"},
-      h("span",{class:"who"}, "Account · ", h("b",{}, state.client_name || "—")),
-      h("span",{class:"who"}, "AI · ", h("b",{}, state.ai_available===false ? "unavailable" : "ready")),
-      state.report_ready ? h("a",{class:"btn btn-primary", href:"#","title":"Live download is served by the FastAPI backend at /download"}, "Download XLSX") : null
-    )
-  );
-  root.appendChild(head);
-
-  // ---- KPI strip ----
-  const recon = state.reconcile && state.reconcile.ok ? state.reconcile : null;
-  let months = recon ? recon.monthly_results : [];
-  const totals = months.reduce((a,m)=>{
-    a.bank += Number(m.bank_closing||0);
-    a.cashbook += Number(m.cashbook_closing||0);
-    a.diff += Number(m.unexplained_gross||0);
-    a.ties += (m.status==="RECONCILED"?1:0);
-    a.review += (m.status==="REVIEW"?1:0);
-    a.material += (m.severity==="material"?1:0);
-    a.explained += Number(m.explained_pct||0);
-    return a;
-  },{bank:0,cashbook:0,diff:0,ties:0,review:0,material:0,explained:0});
-  const kpis = h("div",{class:"kpi-row"},
-    h("div",{class:"kpi"}, h("div",{class:"lbl"},"Months"), h("div",{class:"val"}, String(months.length||0)), h("div",{class:"sub"}, `${totals.ties} tied · ${totals.review} review`)),
-    h("div",{class:"kpi"}, h("div",{class:"lbl"},"Unresolved (gross)"), h("div",{class:"val "+(totals.diff>0?"bad":"ok")}, fmtMoney(totals.diff)), h("div",{class:"sub"}, totals.material?"material amount":"within tolerance")),
-    h("div",{class:"kpi"}, h("div",{class:"lbl"},"Average explained"), h("div",{class:"val "+(totals.explained>=95?"ok":totals.explained>=80?"warn":"bad")}, months.length? Math.round(totals.explained/months.length)+"%":"—"), h("div",{class:"sub"}, "across reconciled months")),
-    h("div",{class:"kpi"}, h("div",{class:"lbl"},"Material months"), h("div",{class:"val "+(totals.material>0?"warn":"ok")}, String(totals.material)), h("div",{class:"sub"}, totals.material?"needs human ruling":"all settled")),
-  );
-  root.appendChild(kpis);
-
-  // Verdict band
-  if (recon){
-    const v = recon.verdict || "RECONCILED";
-    const band = h("div",{class:"verdict-band "+v},
-      h("div",{}, h("div",{class:"lbl"},"Reconciliation verdict"), h("div",{class:"v"}, v.replace(/_/g," ").toLowerCase())),
-      h("div",{class:"sub"}, recon.summary ? recon.summary.slice(0,160)+(recon.summary.length>160?"…":"") : "")
-    );
-    root.appendChild(band);
+  function isZero(s) {
+    return s == null || s === "" || /^-?0*(\.0*)?$/.test(String(s).trim());
   }
 
-  // ---- Two columns: months grid + ask box ----
-  const monthsPanel = h("section",{class:"card card-raised", "data-od-id":"months"},
-    h("div",{class:"panel-head"},
-      h("div",{}, h("h3",{},"Months"), h("p",{class:"sub"}, "Click a month to open the statement.")),
-    ),
-    h("div",{class:"months-grid","data-od-id":"month-grid"}, renderMonths(months))
-  );
-  const askPanel = h("section",{class:"askbox","data-od-id":"ask"},
-    h("div",{class:"panel-head"},
-      h("div",{}, h("h3",{},"Ask the accountant"), h("p",{class:"sub"}, "Code-verified, no guesswork."))
-    ),
-    h("div",{class:"row"},
-      h("input",{type:"text",id:"ask-input",placeholder:"e.g. Which months had an unexplained variance above ₦500k?",autocomplete:"off"}),
-      h("button",{id:"ask-send",title:"Ask", "aria-label":"Ask"},
-        h("svg",{viewBox:"0 0 18 18","aria-hidden":"true"}, h("path",{d:"M3 9h12M11 5l4 4-4 4",stroke:"currentColor","stroke-width":"1.8",fill:"none","stroke-linecap":"round","stroke-linejoin":"round"}))
-      )
-    ),
-    h("div",{class:"examples"},
-      h("button",{type:"button",onclick:()=>{$("#ask-input").value="Which months tied vs need review?";$("#ask-send").click()}},"Tied vs review"),
-      h("button",{type:"button",onclick:()=>{$("#ask-input").value="Show unexplained amounts above materiality.";$("#ask-send").click()}},"Material amounts"),
-      h("button",{type:"button",onclick:()=>{$("#ask-input").value="Were there any duplicate postings?";$("#ask-send").click()}},"Duplicates"),
-    ),
-    h("div",{id:"ask-out"})
-  );
-  root.appendChild(h("div",{class:"col-2"}, monthsPanel, askPanel));
-
-  // Salary proof + problems strip (if applicable)
-  if (recon && recon.salary_months && recon.salary_months.length){
-    const sgrid = h("div",{class:"salary-grid"});
-    for (const s of recon.salary_months){
-      const vc = (s.verdict||"NOT_FOUND");
-      sgrid.appendChild(h("div",{class:"salary-card"},
-        h("h5",{}, "Salary · ", s.period),
-        h("span",{class:"verdict verdict-"+vc}, vc.replace(/_/g," ")),
-        h("div",{class:"meta"},
-          "matched ", h("b",{class:"mono"}, s.matched_staff), " / ", h("span",{class:"mono"}, s.staff_total),
-          " · off by ", h("span",{class:"mono"}, fmtMoney(s.off_by))
-        )
-      ));
+  function card(title, sub) {
+    var c = h("section", { class: "card", style: { marginTop: "18px" } },
+      h("h3", { style: { margin: "0", font: "600 16px/1.3 var(--fd)" } }, title));
+    if (sub) {
+      c.appendChild(h("p", { style: { margin: "6px 0 14px",
+        font: "500 13px/1.55 var(--fb)", color: "var(--fg-2)" } }, sub));
     }
-    const salaryPanel = h("section",{class:"surface-raised","data-od-id":"salary", style:{padding:"22px 24px",marginTop:"20px"}},
-      h("div",{class:"panel-head"}, h("div",{}, h("h3",{},"Salary batch proof"), h("p",{class:"sub"}, "Per-month verdict — EXACT, NEAR, INDIVIDUAL, or NOT_FOUND."))),
-      sgrid
-    );
-    root.appendChild(salaryPanel);
-  }
-  if (recon && recon.problems && recon.problems.length){
-    root.appendChild(h("div",{class:"problems"},
-      h("b",{}, `${recon.problems.count} non-fatal problem${recon.problems.count===1?"":"s"} occurred during this run`),
-      h("p",{style:{margin:"4px 0 0"}}, "The run continued, but these steps produced nothing. An empty result here is a failure, not a finding — check these before trusting anything that depended on them."),
-      h("ul",{}, ...recon.problems.slice(0,5).map(p=>h("li",{}, `${esc(p.context)} — ${esc(p.error)}`)))
-    ));
+    return c;
   }
 
-  // ---- Months renderer (with phase ticker placeholder) ----
-  function renderMonths(list){
-    if (!list.length){
-      return h("div",{class:"empty"}, h("b",{},"No runs yet"), h("p",{}, "Drop files on the Runs page to start."))
+  // ---- headline figures -----------------------------------------------------
+  // All four come from the run's own year_summary. The mock averaged
+  // explained_pct across months in the browser and compared money with > 0,
+  // which is float arithmetic on a signed figure; every number here is read,
+  // not computed.
+  function kpis(rec) {
+    var ys = (rec && rec.year_summary) || {};
+    var months = (rec && rec.monthly_results) || [];
+    var tied = ys.months_that_tie != null ? ys.months_that_tie : 0;
+    var review = ys.months_needing_review != null ? ys.months_needing_review : 0;
+    var resid = ys.total_variance;
+    var gross = ys.residual_gross;
+
+    return h("div", { class: "kpis" },
+      kpi("Months read", String(ys.total_months || months.length || 0),
+          tied + " tied · " + review + " needing review"),
+      kpi("Unreconciled", fmtMoney(resid || "0"),
+          isZero(resid) ? "nothing outstanding" : "the residual an auditor signs",
+          isZero(resid) ? "ok" : "bad"),
+      kpi("Of which offsetting", fmtMoney(ys.residual_offsetting || "0"),
+          "cancels within the unexplained pile",
+          isZero(ys.residual_offsetting) ? "" : "warn"),
+      kpi("Open items", String(ys.residual_items != null ? ys.residual_items : 0),
+          isZero(gross) ? "none" : "gross " + fmtMoney(gross || "0"),
+          (ys.residual_items ? "warn" : "ok")));
+  }
+
+  function kpi(label, value, sub, tone) {
+    return h("div", { class: "kpi" },
+      h("div", { class: "lbl" }, label),
+      h("div", { class: "val " + (tone || "") }, value),
+      h("div", { class: "sub" }, sub));
+  }
+
+  // ---- months ---------------------------------------------------------------
+  function monthsCard(rec) {
+    var months = (rec && rec.monthly_results) || [];
+    var c = card("Months",
+      "Every month the run covered. Open one for its statement, schedules and "
+      + "worklist.");
+    if (!months.length) {
+      c.appendChild(h("div", { class: "empty" },
+        h("b", {}, "No months in the last run"),
+        h("p", {}, "The run stopped before any month completed.")));
+      return c;
     }
-    return list.map(m=>{
-      const sev = (m.severity||"clean");
-      const sevCls = sev==="clean"?"": "sev-"+(sev==="severe"?"material":sev);
-      return         h("a",{class:"month-card "+sevCls, href:`month-statement.html?month=${m.period}`},
-        h("div",{class:"ph"},
-          h("h4",{}, m.period),
-          h("span",{class:"chip chip-"+(m.status==="RECONCILED"?"ok":sev==="material"?"bad":sev==="attention"?"warn":"mute")}, m.status||"—")
-        ),
-        h("dl",{class:"nums"},
-          h("div",{}, h("dt",{},"Bank close"), h("dd",{class:"mono"}, fmtMoney(m.bank_closing))),
-          h("div",{}, h("dt",{},"Cashbook"), h("dd",{class:"mono"}, fmtMoney(m.cashbook_closing))),
-          h("div",{}, h("dt",{},"Unexplained"), h("dd",{class:"mono "+(Number(m.unexplained_gross)>0?"bad":"ok")}, fmtMoney(m.unexplained_gross))),
-          h("div",{}, h("dt",{},"Explained"), h("dd",{class:"mono"}, m.explained_pct!=null?(m.explained_pct+"%"):"—")),
-        ),
-        h("div",{class:"meta"},
-          h("span",{class:"attr"},
-            (m.attribution && m.attribution.system>0) ? h("span",{class:"sys"}, m.attribution.system+" system") : null,
-            (m.attribution && m.attribution.system>0 && m.attribution.record>0) ? h("span",{style:{color:"var(--border)"}}," · ") : null,
-            (m.attribution && m.attribution.record>0) ? h("span",{class:"rec"}, m.attribution.record+" record") : null,
-            (!m.attribution || (m.attribution.system===0 && m.attribution.record===0)) ? h("span",{style:{color:"var(--muted)"}},"—") : null
-          ),
-          h("span",{class:"go"}, "Open →")
-        )
-      );
+    var grid = h("div", { class: "months" });
+    months.forEach(function (m) {
+      var tied = isZero(m.unreconciled_variance);
+      grid.appendChild(h("a", { class: "mo", href: "/month/" + m.period },
+        h("div", { class: "p" }, m.period),
+        h("div", { class: "a " + (tied ? "ok" : (m.severity === "severe"
+                                                 ? "bad" : "warn")) },
+          tied ? fmtMoney("0") : fmtMoney(m.unreconciled_variance || "0")),
+        h("div", { class: "s" },
+          h("span", { class: "chip " + (m.status === "RECONCILED" ? "chip-ok"
+                        : m.status === "MATERIAL" ? "chip-bad" : "chip-warn") },
+            (m.status || "—").toLowerCase()))));
     });
+    c.appendChild(grid);
+    return c;
   }
 
-  // ---- Ask the accountant ----
-  const askOut = $("#ask-out");
-  function askSend(){
-    const input = $("#ask-input");
-    const v = input.value.trim();
-    if (!v) return;
-    const btn = $("#ask-send"); btn.disabled = true;
-    const thinking = h("div",{class:"thinking"},
-      h("div",{class:"dots"}, h("i",{}), h("i",{}), h("i",{})),
-      h("span",{},"Investigating with code-checked tools…")
-    );
-    askOut.replaceChildren(thinking);
-    api("/api/ask",{method:"POST", body:{question:v}})
-      .then(r=>{
-        if (!r.ok){
-          askOut.replaceChildren(h("div",{class:"answer"},
-            h("span",{class:"verdict-pill", style:{background:"var(--bad-soft)",color:"var(--bad)"}}, "error"),
-            esc(r.error||"The accountant could not answer.")
-          ));
-          return;
-        }
-        const findings = (r.findings||[]).map(f=>h("div",{class:"finding"},
-          h("span",{class:"g "+(f.grounded?"true":"false")}, f.grounded?"grounded":"unverified"),
-          h("b",{}, f.title||""),
-          h("span",{style:{display:"block",marginTop:"2px"}}, esc(f.detail||""))
-        ));
-        const trail = (r.trail||[]).slice(0,10);
-        const answer = h("div",{class:"answer"},
-          h("span",{class:"verdict-pill"}, r.verdict||"answered"),
-          h("div",{style:{marginTop:"6px"}}, esc(r.answer||"")),
-          h("div",{class:"trail"}, h("b",{style:{color:"var(--fg)"}},"Tools called: "), ...trail.map(t=>h("code",{}, t))),
-          findings.length ? h("div",{class:"findings"}, h("b",{style:{color:"var(--fg)"}},"Findings"), ...findings) : null,
-          (r.unverified && r.unverified.length) ? h("div",{class:"trail", style:{marginTop:"8px",color:"var(--bad)"}}, h("b",{},"Unverified figures: "), esc(r.unverified.join(", "))) : null
-        );
-        askOut.replaceChildren(answer);
-      })
-      .catch(e=>{
-        askOut.replaceChildren(h("div",{class:"answer"},
-          h("span",{class:"verdict-pill", style:{background:"var(--bad-soft)",color:"var(--bad)"}}, "error"),
-          esc(e.message||String(e))
-        ));
-      })
-      .finally(()=>{ btn.disabled = false; });
+  // ---- ask the accountant ---------------------------------------------------
+  function askCard() {
+    var c = card("Ask the accountant",
+      "A question answered by working the real files with tools, not by "
+      + "recalling them. It can take a minute. Figures it could not verify in "
+      + "the data are labelled as such rather than quietly presented.");
+    var input = h("input", { type: "text",
+      placeholder: "e.g. why is February short by 733,900?",
+      "aria-label": "Question for the accountant",
+      onkeydown: function (e) { if (e.key === "Enter") ask(); } });
+    var out = h("div", {});
+    var btn = h("button", { class: "btn btn-primary", type: "button",
+                            onclick: function () { ask(); } }, "Ask");
+    c.appendChild(h("div", { class: "ask" }, input, btn));
+    c.appendChild(out);
+
+    function ask() {
+      var q = input.value.trim();
+      if (!q) { toast("Type a question first.", "warn"); return; }
+      btn.disabled = true;
+      out.replaceChildren(h("div", { class: "answer" },
+        h("div", { class: "skeleton skeleton-line lg" }),
+        h("div", { class: "skeleton skeleton-line" })));
+      api("/api/ask", { method: "POST", body: { question: q } })
+        .then(function (r) {
+          if (!r || !r.ok) {
+            out.replaceChildren(banner("bad", "No answer",
+              (r && r.error) || "The accountant could not run."));
+            return;
+          }
+          out.replaceChildren(answerBlock(r));
+        })
+        .catch(function (e) {
+          out.replaceChildren(banner("bad", "The question failed", e.message));
+        })
+        .then(function () { btn.disabled = false; });
+    }
+    return c;
   }
-  $("#ask-send").addEventListener("click", askSend);
-  $("#ask-input").addEventListener("keydown", e=>{ if (e.key==="Enter") askSend(); });
 
-  // ---- Drawer ----
-  const drawer = $("#drawer"), scrim = $("#scrim");
-  function openDrawer(html){ $("#dw-body").innerHTML = html; drawer.classList.add("open"); scrim.classList.add("show"); }
-  function closeDrawer(){ drawer.classList.remove("open"); scrim.classList.remove("show"); }
-  $("#dw-close").addEventListener("click", closeDrawer);
-  scrim.addEventListener("click", closeDrawer);
-  document.addEventListener("keydown", e=>{ if (e.key==="Escape") closeDrawer(); });
-  // Month cards open the statement, not the drawer. The drawer is used by item drilldown pages.
+  function answerBlock(r) {
+    var box = h("div", { class: "answer" },
+      h("div", { class: "q" }, r.question || ""),
+      h("div", { class: "a" }, r.answer || "(no answer text)"));
+    if (r.verdict) {
+      box.appendChild(h("div", { class: "trail" },
+        "Verdict: " + String(r.verdict).replace(/_/g, " ").toLowerCase()));
+    }
+    // Unverified figures are surfaced, not hidden. A number the accountant
+    // could not tie back to the files is exactly the number a reader must not
+    // quote.
+    if ((r.unverified || []).length) {
+      box.appendChild(h("div", { class: "unver" },
+        "Not verified against the files: " + r.unverified.join(", ")));
+    }
+    (r.findings || []).forEach(function (f) {
+      box.appendChild(h("div", { class: "find " + (f.severity || "low") },
+        h("b", {}, f.title || "Finding"),
+        f.grounded ? null : h("span", { class: "ungrounded" }, "ungrounded"),
+        h("div", {}, f.detail || "")));
+    });
+    if ((r.trail || []).length) {
+      box.appendChild(h("div", { class: "trail" },
+        "Tools used: " + r.trail.join(" → ")));
+    }
+    return box;
+  }
 
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+
+    var org = (state && state.client_name) || "";
+    var rec = state && state.reconcile;
+    var ran = !!(rec && rec.ok);
+
+    root.appendChild(h("header", { class: "head" },
+      h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, ran ? "Latest reconciliation" : "Nothing reconciled yet"),
+        h("p", {}, ran
+          ? (rec.summary || "The last run's figures, as they stand after any "
+                          + "reviewer rulings.")
+          : "Upload a statement and a cashbook, approve a plan, and the run "
+            + "lands here.")),
+      h("div", { class: "actions" },
+        state.report_ready
+          ? h("a", { class: "btn", href: "/download" }, "Download workbook")
+          : null,
+        h("a", { class: "btn btn-primary", href: "/chat" }, "+ New run"))));
+
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session",
+                              state._error));
+      return;
+    }
+    Lux.refreshInbox(state);
+    if (state.error) {
+      root.appendChild(banner("warn", "Problem reading the data folder",
+                              state.error));
+    }
+
+    if (!ran) {
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, "No reconciliation cached"),
+        h("p", {}, "Once a run finishes, its months and figures appear here. "
+                 + "Past runs are always in the run history.")));
+      root.appendChild(askCard());
+      return;
+    }
+
+    root.appendChild(kpis(rec));
+    root.appendChild(monthsCard(rec));
+    root.appendChild(askCard());
+  })();
 })();
 </script>
 </body>

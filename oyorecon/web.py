@@ -143,11 +143,39 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
+def _session_user(request: Request):
+    """Resolve the session cookie to a user, without the middleware.
+
+    The door paths bypass the middleware's own resolution, and `/` is reached
+    through more than one branch of it, so the `/` route resolves the session
+    itself: whether someone is signed in is what decides marketing page versus
+    dashboard.
+    """
+    tok = request.cookies.get("oyorecon_auth", "")
+    if not tok:
+        return None
+    from . import storage as _storage
+    return auth.user_for_token(_storage.connect(), tok)
+
+
+# The door: always reachable, on any deployment, in any state.
+_DOOR_PATHS = {"/login", "/signup", "/api/signup"}
+
+# Public, but STILL subject to the fail-closed rule below. `/` serves the
+# marketing page to a stranger — a commercial product has to be readable before
+# you sign up — yet a deployment with no accounts reached over a network is
+# still refused outright, exactly as before. Exact matches, never prefixes:
+# allowlisting "/" as a prefix would open every page beneath it.
+_PUBLIC_PATHS = {"/"}
+
+
 @app.middleware("http")
 async def _require_login(request: Request, call_next):
     path = request.url.path
-    if (path == "/login" or path == "/signup" or path == "/api/signup"
-            or path.startswith("/static/")):
+    if path in _DOOR_PATHS or path.startswith("/static/"):
+        # `state.user` is still filled in when a cookie is present, so a
+        # signed-in visitor to the door is recognised, not treated as a stranger.
+        request.state.user = _session_user(request)
         return await call_next(request)
     tok = request.cookies.get("oyorecon_auth", "")
     if tok:
@@ -170,6 +198,10 @@ async def _require_login(request: Request, call_next):
                                    "account is configured."},
             status_code=503)
     request.state.user = None
+    # Past the fail-closed gate: this deployment HAS accounts, the caller just
+    # is not signed in. Only now is the marketing page served.
+    if path in _PUBLIC_PATHS:
+        return await call_next(request)
     if path.startswith("/api/"):
         return JSONResponse({"ok": False, "error": "Not signed in."},
                             status_code=401)
@@ -525,8 +557,28 @@ def _spa(_req: Request | None = None) -> HTMLResponse:
 
 
 @app.get("/", response_class=HTMLResponse)
-def home() -> HTMLResponse:
-    return _spa()
+def home(request: Request) -> HTMLResponse:
+    """The front door, and the one route that serves two different pages.
+
+    A stranger gets the marketing page: this is a commercial product, and a
+    login form is not an explanation of what it does. Anyone with a session gets
+    the dashboard — the front door should not make a signed-in operator click
+    through a sales pitch to reach their own run.
+
+    The no-accounts loopback case gets the dashboard too. That is a developer or
+    a single-user install on their own machine, and it is how `/` has always
+    behaved locally; sending them to marketing would be a regression.
+    """
+    if _session_user(request) is not None:
+        return _static_page("app.html", what="dashboard")
+    from . import storage as _storage
+    if (_storage.user_count(_storage.connect()) == 0
+            and _is_loopback(request)):
+        return _static_page("app.html", what="dashboard")
+    # NOT index.html: that name is taken by the old SPA shell until Phase 5
+    # deletes it, and serving the shell here would put a signed-out stranger in
+    # front of the application.
+    return _static_page("marketing.html", what="home")
 
 
 @app.get("/report", response_class=HTMLResponse)

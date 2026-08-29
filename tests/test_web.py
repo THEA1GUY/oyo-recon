@@ -50,14 +50,17 @@ def _patch_state(monkeypatch, plan=None):
 
 # ---- the shell and static assets ---------------------------------------------
 
-def test_home_serves_the_app_shell(monkeypatch, tmp_path):
+def test_home_serves_the_dashboard_on_a_local_install(monkeypatch, tmp_path):
+    """Since Phase 4f "/" serves two pages. With no accounts on loopback — a
+    developer or a single-user install — it is the dashboard, which is how "/"
+    has always behaved locally. The marketing-page half is covered by
+    test_root_is_public_and_shows_marketing_to_a_stranger."""
     _tmp_output(monkeypatch, tmp_path)
     r = _client().get("/")
     assert r.status_code == 200
-    # The front door is the conversation now; assert on what must always be
-    # there (the product name and its scripts), not on a passing headline.
     assert "Luxeron" in r.text
-    assert "/static/app.js" in r.text and "/static/chat.js" in r.text
+    assert "Reconciliation dashboard" in r.text
+    assert "/static/luxeron.js" in r.text
 
 
 def test_static_assets_are_served_locally():
@@ -253,14 +256,22 @@ def test_no_accounts_refuses_anything_arriving_over_a_network(monkeypatch, tmp_p
                       follow_redirects=False)
     assert r.status_code == 503
     assert "no user accounts" in r.json()["error"].lower()
+    # "/" became public in Phase 4f, and it must NOT have become an exception to
+    # this rule: the marketing page is served only once the deployment has
+    # accounts. A misconfigured remote box still refuses rather than answering.
 
 
 def test_accounts_lock_pages_and_api(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     _add_user(tmp_path)
     c = _client()
+    # "/" is public since Phase 4f: a stranger gets the marketing page, not a
+    # bounce to the login form. Every other page still bounces.
     r = c.get("/", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert r.status_code == 200 and "/signup" in r.text
+    for guarded in ("/report", "/runs", "/chat", "/settings"):
+        g = c.get(guarded, follow_redirects=False)
+        assert g.status_code == 303 and g.headers["location"] == "/login"
     assert c.get("/api/state").status_code == 401
     assert c.get("/login").status_code == 200          # the door itself is open
     # static assets stay public (no data in them)
@@ -285,9 +296,12 @@ def test_logout_clears_the_session(monkeypatch, tmp_path):
     _add_user(tmp_path)
     c = _client()
     assert _login(c).status_code == 303
-    assert c.get("/", follow_redirects=False).status_code == 200
+    assert "Reconciliation dashboard" in c.get("/").text
     c.post("/logout", follow_redirects=False)
-    assert c.get("/", follow_redirects=False).status_code == 303
+    # "/" still answers (it is public), but the session is gone, so it is the
+    # marketing page now and every guarded page bounces.
+    assert "Reconciliation dashboard" not in c.get("/").text
+    assert c.get("/settings", follow_redirects=False).status_code == 303
 
 
 # ---- backup / restore (survive ephemeral hosting) ---------------------------------
@@ -894,7 +908,7 @@ def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
     """
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    for path in ("/", "/report"):
+    for path in ("/report",):
         resp = c.get(path)
         assert resp.status_code == 200
         assert "<div class=\"app\">" in resp.text
@@ -1042,3 +1056,61 @@ def test_every_ported_page_offers_the_same_nav(monkeypatch, tmp_path):
         for href in ('href: "/"', 'href: "/chat"', 'href: "/report"',
                      'href: "/runs"', 'href: "/settings"'):
             assert href in page, f"{route} nav is missing {href}"
+
+
+# ---- the / split: marketing for strangers, dashboard for a session -------------
+
+def test_root_is_public_and_shows_marketing_to_a_stranger(monkeypatch, tmp_path):
+    """Marketing must stay reachable without a session — this is a commercial
+    product, and a login form is not an explanation of what it does."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    storage.create_user(conn, "someone", "h", "s")   # a hosted deployment
+    resp = _client().get("/", follow_redirects=False)
+    assert resp.status_code == 200                   # not a 303 to /login
+    assert "Bank reconciliation" in resp.text
+    assert "/signup" in resp.text
+    # it must NOT be the application
+    assert "/static/luxeron.js" not in resp.text
+
+
+def test_root_shows_the_dashboard_to_a_signed_in_user(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    c = _signed_in_client(conn, "opsuser", "Ops User")
+    page = c.get("/").text
+    assert "Reconciliation dashboard" in page
+    assert "/static/luxeron.js" in page
+
+
+def test_root_keeps_the_local_no_accounts_case_on_the_dashboard(monkeypatch,
+                                                               tmp_path):
+    """A developer or single-user install on their own machine has always had
+    the app at "/". Sending them to a sales page would be a regression."""
+    _tmp_output(monkeypatch, tmp_path)
+    page = _client().get("/").text                   # zero users, loopback
+    assert "Reconciliation dashboard" in page
+
+
+def test_the_public_allowlist_is_exact_not_a_prefix(monkeypatch, tmp_path):
+    """Allowlisting "/" as a prefix would open every page beneath it."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    storage.create_user(conn, "gate", "h", "s")
+    c = _client()
+    for guarded in ("/settings", "/runs", "/chat", "/report"):
+        assert c.get(guarded, follow_redirects=False).status_code == 303
+    assert c.get("/api/state").status_code == 401
+
+
+def test_the_marketing_page_carries_no_invented_client_details(monkeypatch,
+                                                               tmp_path):
+    """The mock's hero printed a fabricated run reference, a fabricated
+    certifier and demo naira figures as if they were a real result."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    storage.create_user(conn, "x", "h", "s")
+    page = _client().get("/").text
+    for invented in ("Ladipo", "OCR/RCA", "Tadex", "42,611,480", "681,500",
+                     "Certified by"):
+        assert invented not in page, invented

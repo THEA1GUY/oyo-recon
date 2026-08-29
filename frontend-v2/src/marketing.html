@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luxeron — bank reconciliation an auditor can sign</title>
+<meta name="description" content="Reconcile a bank statement against a cashbook, month by month, with every figure traceable to a line and every explanation checked against the files.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  .top{display:flex;justify-content:space-between;align-items:center;gap:20px;
+       padding:20px 28px;max-width:1180px;margin:0 auto;flex-wrap:wrap}
+  .brandline{display:flex;align-items:center;gap:10px;font:600 19px/1 var(--fd);
+             color:var(--fg);text-decoration:none;letter-spacing:-.01em}
+  .brandline .mark{width:26px;height:26px;border-radius:7px;
+                   background:var(--accent)}
+  .top nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+
+  main{max-width:1180px;margin:0 auto;padding:0 28px 90px}
+  .hero{padding:46px 0 10px;max-width:64ch}
+  .hero h1{margin:0;font:600 clamp(32px,5vw,54px)/1.06 var(--fd);
+           letter-spacing:-.035em}
+  .hero h1 em{font-style:normal;color:var(--accent)}
+  .hero p{margin:20px 0 0;font:500 clamp(15px,1.6vw,17.5px)/1.6 var(--fb);
+          color:var(--fg-2)}
+  .hero .cta{display:flex;gap:12px;margin-top:28px;flex-wrap:wrap}
+
+  .sec{margin-top:64px}
+  .sec > h2{margin:0 0 8px;font:600 clamp(24px,2.8vw,32px)/1.12 var(--fd);
+            letter-spacing:-.025em}
+  .sec > p.lead{margin:0 0 26px;font:500 15px/1.65 var(--fb);color:var(--fg-2);
+                max-width:64ch}
+  .grid{display:grid;gap:16px}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .tile{padding:22px 24px;background:var(--surface);border:1px solid var(--border);
+        border-radius:var(--r-lg);box-shadow:var(--elev-ring)}
+  .tile h3{margin:0 0 8px;font:600 16.5px/1.3 var(--fd)}
+  .tile p{margin:0;font:500 13.5px/1.65 var(--fb);color:var(--fg-2)}
+  .tile .n{display:inline-block;min-width:24px;height:24px;border-radius:12px;
+           background:var(--fg);color:var(--bg);font:700 12px/24px var(--fm);
+           text-align:center;margin-bottom:12px}
+
+  .honest{margin-top:64px;padding:26px 28px;border-radius:var(--r-lg);
+          background:var(--surface-warm)}
+  .honest h2{margin:0 0 8px;font:600 20px/1.25 var(--fd)}
+  .honest ul{margin:14px 0 0;padding-left:20px}
+  .honest li{margin:9px 0;font:500 13.5px/1.6 var(--fb);color:var(--fg-2)}
+  .honest li b{color:var(--fg);font-weight:600}
+
+  .close{margin-top:64px;padding:38px 28px;border-radius:var(--r-lg);
+         background:var(--surface);border:1px solid var(--border);
+         box-shadow:var(--elev-ring);text-align:center}
+  .close h2{margin:0 0 10px;font:600 clamp(24px,3vw,32px)/1.15 var(--fd);
+            letter-spacing:-.02em}
+  .close p{margin:0 auto;max-width:56ch;font:500 14.5px/1.65 var(--fb);
+           color:var(--fg-2)}
+  .close .cta{display:flex;gap:12px;justify-content:center;margin-top:22px;
+              flex-wrap:wrap}
+
+  footer{border-top:1px solid var(--border);margin-top:70px;padding:26px 28px;
+         max-width:1180px;margin-left:auto;margin-right:auto;
+         font:500 12.5px/1.6 var(--fm);color:var(--muted);display:flex;
+         justify-content:space-between;gap:18px;flex-wrap:wrap}
+
+  @media (max-width:900px){.g3{grid-template-columns:1fr}.g2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brandline" href="/"><span class="mark" aria-hidden="true"></span>Luxeron</a>
+  <nav>
+    <a class="btn" href="/login">Sign in</a>
+    <a class="btn btn-primary" href="/signup">Create an account</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>Bank reconciliation <em>an auditor can sign.</em></h1>
+    <p>Luxeron reconciles a bank statement against a cashbook month by month.
+       Every figure on the statement it produces traces back to a line in your
+       files, and every explanation is checked against those files before it is
+       shown to you.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="/signup">Create an account</a>
+      <a class="btn" href="/login">Sign in</a>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Three steps.</h2>
+    <p class="lead">No new habits and no new file formats. You bring the two
+       documents you already have.</p>
+    <div class="grid g3">
+      <div class="tile">
+        <span class="n">1</span>
+        <h3>Drop the files</h3>
+        <p>The bank statement as a PDF, the cashbook as Excel or CSV. Add any
+           supporting schedules you keep. Nothing is parsed until you ask for a
+           plan, so dropping files costs nothing.</p>
+      </div>
+      <div class="tile">
+        <span class="n">2</span>
+        <h3>Approve the plan</h3>
+        <p>You read what the run intends to do before it does it. Nothing
+           reconciles until you approve — an unreviewed plan produces a
+           statement nobody can review.</p>
+      </div>
+      <div class="tile">
+        <span class="n">3</span>
+        <h3>Read the statement</h3>
+        <p>A month-by-month reconciliation with schedules, a worklist for what
+           is still open, and an Excel workbook you can hand to an auditor.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>Built for the moment a number has to be defended.</h2>
+    <div class="grid g3">
+      <div class="tile">
+        <h3>Every figure traces to a line</h3>
+        <p>Open any unreconciled amount and you get the statement row behind it
+           — the page, the date, the narration as it was read — and the cashbook
+           entry it should have matched.</p>
+      </div>
+      <div class="tile">
+        <h3>The AI proposes, a person disposes</h3>
+        <p>Explanations are drafted by an AI that works your actual files with
+           tools, then accepted or rejected by a named reviewer. The rejection
+           goes back on the worklist with the reason attached.</p>
+      </div>
+      <div class="tile">
+        <h3>Money is never a floating-point number</h3>
+        <p>Every amount is exact decimal arithmetic from the moment it is read
+           to the moment it is printed. Rounding happens once, deliberately, at
+           two decimal places.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>What it refuses to do.</h2>
+    <p class="lead">The list below is the reason to trust the rest. A
+       reconciliation tool that hides its own limits is not one you can sign
+       behind.</p>
+    <div class="grid g2">
+      <div class="tile">
+        <h3>It will not fill a gap to make the page balance</h3>
+        <p>If the listed items do not add up to the whole difference, the
+           shortfall is printed as an unaccounted plug and labelled as a fault
+           in the software — not folded quietly into an adjustment.</p>
+      </div>
+      <div class="tile">
+        <h3>It will not present an unverified figure as fact</h3>
+        <p>When the AI produces a number it could not tie back to your files,
+           that number is marked unverified on screen. The same goes for a
+           finding it could not ground in a line.</p>
+      </div>
+      <div class="tile">
+        <h3>It will not sign for you</h3>
+        <p>The certification block prints blank rules for the names and dates.
+           An unnamed signature block is a form; a pre-filled one is a
+           forgery.</p>
+      </div>
+      <div class="tile">
+        <h3>It will not ship a control that does nothing</h3>
+        <p>Features without a working backend are listed as not built, in the
+           settings screen, by name. A switch that silently has no effect is
+           worse than an absent one.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="honest">
+    <h2>Being straight about the state of it</h2>
+    <p style="margin:0;font:500 13.5px/1.65 var(--fb);color:var(--fg-2)">
+      Luxeron is in active development. These are the limits as they stand
+      today, so nothing here comes as a surprise after you sign up:</p>
+    <ul>
+      <li><b>One organisation per deployment.</b> The bank details, currency and
+          organisation name come from the server's configuration, not from a
+          form — so a browser can never change what a statement claims about who
+          it is for.</li>
+      <li><b>The first account is the administrator.</b> Sign-up is refused on a
+          deployment with no accounts yet, because the first one has to be
+          created deliberately.</li>
+      <li><b>Email addresses are collected but not yet verified,</b> and there is
+          no self-service password reset — an administrator resets a
+          password.</li>
+      <li><b>A full run takes minutes to about an hour,</b> depending on how much
+          the AI has to investigate. It runs in the background; you can close
+          the tab.</li>
+    </ul>
+  </div>
+
+  <div class="close">
+    <h2>Try it on the next month you reconcile.</h2>
+    <p>Bring one statement and one cashbook. You will see the plan before
+       anything runs, and the statement before anything is signed.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="/signup">Create an account</a>
+      <a class="btn" href="/login">Sign in</a>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <span>Luxeron — bank reconciliation for finance teams.</span>
+  <span><a href="/login">Sign in</a> · <a href="/signup">Create an account</a></span>
+</footer>
+</body>
+</html>
