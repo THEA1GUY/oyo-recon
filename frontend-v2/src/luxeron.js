@@ -172,6 +172,65 @@
     });
   }
 
+  // ---- theme ----------------------------------------------------------------
+  // Three states, not two: "light", "dark", or no stored value meaning "follow
+  // the operating system". The CSS in luxeron.css does the actual painting —
+  // this only writes the `data-theme` attribute and remembers the choice.
+  //
+  // Why the attribute is set by an inline script in each page's <head> rather
+  // than here: this file loads at the bottom of <body>, so by the time it runs
+  // the first frame is already painted. A dark-mode user would see a cream
+  // flash. Each page carries a 3-line boot snippet; `theme.init()` below is
+  // idempotent and re-applies the same value for pages that skip it.
+
+  var THEME_KEY = "luxeron_theme";
+
+  function _storedTheme() {
+    try { return localStorage.getItem(THEME_KEY); } catch (e) { return null; }
+  }
+
+  function _osTheme() {
+    return (window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches)
+      ? "dark" : "light";
+  }
+
+  var theme = {
+    // "light" | "dark" | "system" — what the person chose, not what is painted.
+    choice: function () { return _storedTheme() || "system"; },
+
+    // "light" | "dark" — what is actually on screen right now.
+    effective: function () { return _storedTheme() || _osTheme(); },
+
+    /** Apply the stored choice, and keep following the OS if there isn't one. */
+    init: function () {
+      var stored = _storedTheme();
+      var el = document.documentElement;
+      if (stored) el.setAttribute("data-theme", stored);
+      else el.removeAttribute("data-theme");
+      if (window.matchMedia && !theme._watching) {
+        theme._watching = true;
+        try {
+          window.matchMedia("(prefers-color-scheme: dark)")
+            .addEventListener("change", function () {
+              // Only re-paint for people on "system"; an explicit choice wins.
+              if (!_storedTheme()) el.removeAttribute("data-theme");
+            });
+        } catch (e) { /* Safari < 14 has no addEventListener here */ }
+      }
+      return theme.effective();
+    },
+
+    /** Store a choice. `next` is "light", "dark", or "system" to clear it. */
+    set: function (next) {
+      try {
+        if (next === "system") localStorage.removeItem(THEME_KEY);
+        else localStorage.setItem(THEME_KEY, next === "dark" ? "dark" : "light");
+      } catch (e) { /* private mode: this session only, which is fine */ }
+      return theme.init();
+    },
+  };
+
   // ---- toast + banner -------------------------------------------------------
 
   function _toastHost() {
@@ -294,18 +353,48 @@
 
   // ---- shell: topbar, nav, whoami, inbox -----------------------------------
 
-  function mountShell(opts) {
-    var target = opts.target || $(".app-shell") || $("body");
-    var nav = opts.nav || [];
-    var here = location.pathname.split("/").pop() || "app.html";
+  /** Is `item` the nav entry for `path`?
+   *
+   * Server-rendered pages live at real paths (`/settings`, `/runs`,
+   * `/month/2026-06`) — NOT at `.html` filenames. An earlier version compared
+   * `location.pathname.split("/").pop()` against `["settings.html"]`, which
+   * matched nothing once the pages were served by routes, so no nav item ever
+   * lit up.
+   *
+   * `match` is a list of path prefixes. An entry of "/" matches ONLY the exact
+   * root, otherwise the Home tab would claim every page on the site. Any other
+   * prefix matches itself or a deeper path under it, so `/month/2026-06`
+   * lights up the `/month` tab.
+   */
+  function navActive(item, path) {
+    var pats = (item && item.match) || (item && item.href ? [item.href] : []);
+    var p = path || "/";
+    // normalise away a trailing slash so "/settings/" behaves like "/settings"
+    if (p.length > 1 && p.charAt(p.length - 1) === "/") p = p.slice(0, -1);
+    for (var i = 0; i < pats.length; i++) {
+      var m = pats[i];
+      if (m === "/") { if (p === "/") return true; continue; }
+      if (m.length > 1 && m.charAt(m.length - 1) === "/") m = m.slice(0, -1);
+      if (p === m) return true;
+      if (p.indexOf(m + "/") === 0) return true;
+    }
+    return false;
+  }
 
-    var brand = h("a", { class: "brand", href: "/app", "aria-label": "Luxeron home" },
+  function mountShell(opts) {
+    opts = opts || {};
+    var target = opts.target || $("#app-shell") || $(".app-shell") || $("body");
+    var nav = opts.nav || [];
+    var here = location.pathname;
+
+    var brand = h("a", { class: "brand", href: opts.home || "/",
+                         "aria-label": "Luxeron home" },
       h("span", { class: "mark", "aria-hidden": "true" }),
       h("span", { class: "word" }, "Luxeron"));
 
     var navEl = h("nav", { class: "topnav", "aria-label": "Primary" },
       nav.map(function (n) {
-        var active = n.match && n.match.indexOf(here) !== -1;
+        var active = navActive(n, here);
         return h("a", { href: n.href, "aria-current": active ? "page" : null }, n.label);
       })
     );
@@ -343,18 +432,28 @@
     target.innerHTML = "";
     target.appendChild(shell);
 
-    // fetch who we are for the whoami block
-    api("/api/state").then(function (s) {
-      var name = (s && s.signed_in_as) || "—";
+    function fillWhoami(s) {
+      // display_name first, username second: the settings screen's account card
+      // names the person the same way, and a topbar reading "smoke" beside a
+      // card reading "Smoke Tester" looks like two different accounts.
+      var name = (s && (s.display_name || s.signed_in_as)) || "—";
       $("#lux-whoami-name").textContent = name;
       $("#lux-whoami-avatar").textContent = (name || "—").charAt(0).toUpperCase();
-    }).catch(function () {
-      $("#lux-whoami-name").textContent = "—";
-    });
+      if (s && s.role) {
+        $("#lux-whoami").appendChild(h("span", { class: "role" }, s.role));
+      }
+    }
 
     // close inbox when clicking outside
     document.addEventListener("click", function (e) {
       if (!inboxWrap.contains(e.target)) inboxWrap.classList.remove("open");
+    });
+
+    // A page that has already fetched /api/state passes it in; without that we
+    // fetch it again and every page pays for two identical round trips.
+    if (opts.state) fillWhoami(opts.state);
+    else api("/api/state").then(fillWhoami).catch(function () {
+      $("#lux-whoami-name").textContent = "—";
     });
 
     return shell;
@@ -534,10 +633,11 @@
   var Lux = {
     h: h, $: $, $$: $$, esc: esc,
     api: api,
+    theme: theme,
     toast: toast, banner: banner,
     openDrawer: openDrawer, closeDrawer: closeDrawer,
     openModal: openModal, closeModal: closeModal,
-    mountShell: mountShell, refreshInbox: refreshInbox,
+    mountShell: mountShell, navActive: navActive, refreshInbox: refreshInbox,
     mountPreviewBanner: mountPreviewBanner,
     pollReconcile: pollReconcile, inferPhases: inferPhases,
     loadPeriods: loadPeriods, formEncodeRoles: formEncodeRoles,
@@ -552,6 +652,7 @@
     module.exports = {
       esc: esc, fmtMoney: fmtMoney, fmtInt: fmtInt, fmtElapsed: fmtElapsed,
       inferPhases: inferPhases, formEncodeRoles: formEncodeRoles,
+      navActive: navActive,
     };
   }
 })(typeof window !== "undefined" ? window : globalThis);

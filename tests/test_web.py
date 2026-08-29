@@ -464,12 +464,48 @@ def test_ruling_refuses_a_bare_amount_as_item_id(monkeypatch, tmp_path):
 
 
 def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
+    """The routes still handled by the old SPA render its shell.
+
+    /settings left this list in Phase 4a of the redesign — it is now its own
+    server-rendered page. The remaining SPA routes go one at a time as the
+    other pages are ported, and this list shrinks with them.
+    """
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    for path in ("/settings", "/item/2025-01/-12064915.44"):
+    for path in ("/", "/report", "/month/2025-01", "/item/2025-01/-12064915.44"):
         resp = c.get(path)
         assert resp.status_code == 200
         assert "<div class=\"app\">" in resp.text
+
+
+def test_settings_is_served_from_the_static_file(monkeypatch, tmp_path):
+    """/settings is a real server-rendered page, not the SPA shell."""
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/settings")
+    assert resp.status_code == 200
+    assert "<div class=\"app\">" not in resp.text        # not the SPA shell
+    assert "<title>Settings — Luxeron</title>" in resp.text
+    assert 'src="/static/luxeron.js"' in resp.text
+
+
+def test_static_pages_are_never_cached(monkeypatch, tmp_path):
+    """A cached page pins the asset markers inside it, so the browser keeps
+    running yesterday's JS against today's backend — which looks exactly like
+    "the fix did not work"."""
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/settings")
+    assert "no-store" in resp.headers.get("cache-control", "")
+
+
+def test_a_missing_static_page_says_what_is_missing(monkeypatch, tmp_path):
+    """A half-finished deploy must state the problem, not raise OSError."""
+    _tmp_output(monkeypatch, tmp_path)
+    monkeypatch.setattr(web, "_STATIC", tmp_path / "nowhere")
+    resp = _client().get("/settings")
+    assert resp.status_code == 500
+    assert "settings" in resp.text
+    assert "static/settings.html" in resp.text
+    assert "Traceback" not in resp.text
 
 
 def test_login_next_only_accepts_same_origin_paths(monkeypatch, tmp_path):

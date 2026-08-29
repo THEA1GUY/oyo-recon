@@ -145,4 +145,106 @@ def test_luxeron_uses_dangerous_global_names_only_at_load():
         "process.stdout.write(Object.keys(lux).sort().join(','))"
     )
     # only the pure helpers are exported to module.exports
-    assert out == "esc,fmtElapsed,fmtInt,fmtMoney,formEncodeRoles,inferPhases"
+    assert out == ("esc,fmtElapsed,fmtInt,fmtMoney,formEncodeRoles,"
+                   "inferPhases,navActive")
+
+
+# ---- nav matching ------------------------------------------------------------
+# The pages are served at real paths (/settings, /report), not at .html
+# filenames. The first version of mountShell compared the last path segment
+# against a list of "settings.html" strings, so once the pages moved behind
+# routes no nav item ever lit up. These pin the path-prefix behaviour.
+
+def _nav_active(item_json, path):
+    out = _node(
+        f"const {{navActive}}=require({json.dumps(str(JS))});"
+        f"process.stdout.write(JSON.stringify("
+        f"navActive({item_json}, {json.dumps(path)})))"
+    )
+    return json.loads(out)
+
+
+def test_nav_active_matches_the_exact_path():
+    item = '{href:"/settings",match:["/settings"]}'
+    assert _nav_active(item, "/settings") is True
+    assert _nav_active(item, "/report") is False
+
+
+def test_nav_active_matches_a_deeper_path_under_the_prefix():
+    """/month/2026-06 must light up the tab whose prefix is /month."""
+    item = '{href:"/report",match:["/report","/month","/item"]}'
+    assert _nav_active(item, "/month/2026-06") is True
+    assert _nav_active(item, "/item/2026-06/-1234.00") is True
+    assert _nav_active(item, "/report") is True
+
+
+def test_nav_active_root_matches_only_the_root():
+    """A Home tab of "/" must not claim every page on the site — a naive
+    prefix test would make it active everywhere."""
+    item = '{href:"/",match:["/"]}'
+    assert _nav_active(item, "/") is True
+    assert _nav_active(item, "/settings") is False
+    assert _nav_active(item, "/month/2026-06") is False
+
+
+def test_nav_active_ignores_a_trailing_slash():
+    item = '{href:"/settings",match:["/settings"]}'
+    assert _nav_active(item, "/settings/") is True
+
+
+def test_nav_active_does_not_match_a_partial_segment():
+    """/settings must not light up for /settings-export: matching has to be on
+    whole path segments, not raw string prefixes."""
+    item = '{href:"/settings",match:["/settings"]}'
+    assert _nav_active(item, "/settings-export") is False
+
+
+def test_nav_active_falls_back_to_href_when_match_is_absent():
+    assert _nav_active('{href:"/settings"}', "/settings") is True
+    assert _nav_active('{href:"/settings"}', "/") is False
+
+
+# ---- theme -------------------------------------------------------------------
+# Lux.theme touches localStorage and matchMedia, so it is not a pure helper and
+# is not in module.exports. These assert the contract at the source level: the
+# three-state model and the CSS that backs it.
+
+def test_theme_has_three_states_not_two():
+    """"system" is a real state, distinct from light and dark: it means "no
+    stored value, follow the OS". A two-state toggle cannot express it."""
+    src = JS.read_text(encoding="utf-8")
+    assert 'localStorage.removeItem(THEME_KEY)' in src
+    assert 'next === "system"' in src
+
+
+def test_theme_is_exposed_on_the_global():
+    src = JS.read_text(encoding="utf-8")
+    assert "theme: theme," in src
+
+
+def test_luxeron_css_defines_the_dark_palette_twice():
+    """Once under prefers-color-scheme for an unconfigured browser, once under
+    [data-theme="dark"] so an explicit choice beats the OS. The :not() guard in
+    the media query is what stops the OS overriding someone who picked light."""
+    css = (JS.parent / "luxeron.css").read_text(encoding="utf-8")
+    assert "@media (prefers-color-scheme:dark)" in css
+    assert ':root:not([data-theme="light"])' in css
+    assert ':root[data-theme="dark"]{' in css
+
+
+def test_luxeron_css_forces_light_for_print():
+    """An auditor printing from a dark screen must not get cream ink on white
+    paper. Print overrides the palette regardless of the screen theme."""
+    css = (JS.parent / "luxeron.css").read_text(encoding="utf-8")
+    printblock = css[css.index("@media print"):]
+    assert ':root[data-theme="dark"]' in printblock
+    assert "color-scheme:light" in printblock
+
+
+def test_luxeron_css_has_no_hardcoded_white_left_on_screen():
+    """A literal #fff survives a theme switch and becomes a white hole in the
+    dark palette. Only the print block may use one."""
+    css = (JS.parent / "luxeron.css").read_text(encoding="utf-8")
+    screen = css[:css.index("/* Print only")]
+    for bad in ("#fff;", "#fff}", "#ffffff;", "#ffffff}"):
+        assert bad not in screen.replace("--accent-on:#ffffff;", ""), bad

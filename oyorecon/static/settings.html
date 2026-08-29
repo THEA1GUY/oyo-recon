@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 80px;max-width:980px;margin:0 auto}
+  .head{padding:30px 0 18px;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .stack{display:grid;gap:18px;margin-top:24px}
+  .card > h3{margin:0 0 4px}
+  .card > p.sub{margin:6px 0 16px;color:var(--fg-2);font-size:13.5px;line-height:1.5}
+
+  /* A read-only fact: label on the left, value on the right. `.env` marks a
+     value that comes from the server environment and cannot be typed here. */
+  .fact{display:flex;justify-content:space-between;align-items:baseline;gap:18px;
+        padding:11px 0;border-top:1px solid var(--border-soft)}
+  .fact:first-of-type{border-top:none}
+  .fact .k{font:600 11px/1.4 var(--fm);letter-spacing:.08em;text-transform:uppercase;
+           color:var(--muted);flex:0 0 auto}
+  .fact .v{font:500 13.5px/1.5 var(--fb);color:var(--fg);text-align:right;
+           word-break:break-word;min-width:0}
+  .fact .v.env{color:var(--fg-2)}
+  .fact .v.bad{color:var(--bad);font-weight:600}
+  .fact .v.mono{font-family:var(--fm);font-size:12.5px}
+  .note{margin:14px 0 0;padding:11px 14px;background:var(--surface-warm);
+        border-radius:12px;font:500 12px/1.5 var(--fm);color:var(--muted)}
+  .note.bad{background:var(--bad-soft);color:var(--fg-2);
+            border:1px solid color-mix(in oklab,var(--bad),white 60%)}
+  .note code{font-size:11.5px;color:var(--fg)}
+
+  /* AI status strip */
+  .ai-status{padding:14px 18px;border-radius:14px;display:flex;align-items:center;
+             gap:12px;font:600 13px/1.3 var(--fb);flex-wrap:wrap}
+  .ai-status.ok{background:var(--ok-soft);color:var(--ok)}
+  .ai-status.warn{background:var(--warn-soft);color:var(--warn)}
+  .ai-status.bad{background:var(--bad-soft);color:var(--bad)}
+  .ai-status .dot{width:9px;height:9px;border-radius:50%;background:currentColor;flex:0 0 auto}
+  .ai-status .spacer{flex:1;min-width:0}
+  .ai-status code{background:var(--surface);padding:3px 9px;border-radius:6px;
+                  font:500 12px/1.4 var(--fm);color:var(--fg)}
+
+  /* Theme segmented control */
+  .seg{display:inline-flex;gap:3px;background:var(--surface-warm);
+       border-radius:var(--r-pill);padding:3px}
+  .seg button{padding:7px 14px;font:600 12.5px/1 var(--fb);color:var(--muted);
+              border-radius:var(--r-pill);background:transparent}
+  .seg button:hover{color:var(--fg)}
+  .seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+
+  /* Model pickers */
+  .pick{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;
+        padding:12px 0;border-top:1px solid var(--border-soft)}
+  .pick:first-of-type{border-top:none}
+  .pick .who b{display:block;font:600 13.5px/1.3 var(--fd);color:var(--fg)}
+  .pick .who span{font:500 12px/1.4 var(--fm);color:var(--muted)}
+  .pick select{font:500 13px/1.4 var(--fb);color:var(--fg);background:var(--surface);
+               border:1px solid var(--border);border-radius:12px;padding:9px 12px;
+               outline:none;max-width:min(340px,52vw)}
+  .pick select:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  .actions{display:flex;gap:10px;align-items:center;justify-content:flex-end;
+           margin-top:14px;flex-wrap:wrap}
+  .saved{font:600 12.5px/1 var(--fm);color:var(--ok)}
+
+  /* Account */
+  .user-row{display:flex;align-items:center;gap:12px;padding:12px 14px;
+            background:var(--surface-warm);border-radius:12px}
+  .user-row .avatar{width:34px;height:34px;border-radius:50%;background:var(--accent);
+                    color:var(--accent-on);display:inline-flex;align-items:center;
+                    justify-content:center;font:600 13px/1 var(--fd);flex:0 0 auto}
+  .user-row b{font:600 13.5px/1.3 var(--fd);color:var(--fg);display:block}
+  .user-row .sub{font:500 12px/1.4 var(--fm);color:var(--muted)}
+  .user-row .role{font:600 11.5px/1 var(--fm);color:var(--fg);background:var(--surface);
+                  border:1px solid var(--border);border-radius:var(--r-pill);
+                  padding:5px 10px;margin-left:auto;flex:0 0 auto;text-transform:uppercase;
+                  letter-spacing:.06em}
+  .danger{margin-top:14px;padding:18px 20px;border-radius:14px;
+          border:1px solid color-mix(in oklab,var(--bad),white 60%);
+          background:var(--bad-soft)}
+  .danger b{color:var(--bad);font-weight:600}
+  .danger p{color:var(--fg-2);font-size:13px;margin:4px 0 12px}
+
+  /* Roadmap card — deliberately quiet. These are NOT settings. */
+  .roadmap ul{margin:6px 0 0;padding-left:20px}
+  .roadmap li{margin:8px 0;font:500 13px/1.55 var(--fb);color:var(--fg-2)}
+  .roadmap li b{color:var(--fg);font-weight:600}
+
+  .skel{height:14px;border-radius:6px;margin:8px 0;
+        background:linear-gradient(90deg,color-mix(in oklab,var(--surface-warm),white 30%) 0%,
+                   var(--surface-warm) 50%,
+                   color-mix(in oklab,var(--surface-warm),white 30%) 100%);
+        background-size:200% 100%;animation:skel 1.4s linear infinite}
+  .skel.lg{height:24px}
+  @media (max-width:640px){
+    .fact{flex-direction:column;gap:4px}
+    .fact .v{text-align:left}
+    .pick{grid-template-columns:1fr}
+    .pick select{max-width:100%;width:100%}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, toast = Lux.toast, banner = Lux.banner;
+
+  // Only routes that actually exist. `/runs` arrives with the run-history
+  // port; adding it here early would ship a nav link straight to a 404.
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  /** A read-only label/value row. `kind` is "" | "env" | "bad" | "mono". */
+  function fact(label, value, kind) {
+    return h("div", { class: "fact" },
+      h("span", { class: "k" }, label),
+      h("span", { class: "v " + (kind || "") },
+        value == null || value === "" ? "—" : String(value)));
+  }
+
+  function card(title, sub) {
+    var c = h("section", { class: "card" }, h("h3", {}, title));
+    if (sub) c.appendChild(h("p", { class: "sub" }, sub));
+    return c;
+  }
+
+  // ---- appearance ----------------------------------------------------------
+  // The one control on this page that belongs to the person rather than the
+  // deployment. Stored in localStorage, so it is per-browser and needs no
+  // server round trip.
+  function appearanceCard() {
+    var c = card("Appearance",
+      "Follows your operating system until you choose here. Stored in this " +
+      "browser only — it is not part of the engagement record.");
+    var seg = h("div", { class: "seg", role: "group", "aria-label": "Theme" });
+    var opts = [["light", "Light"], ["dark", "Dark"], ["system", "System"]];
+
+    function paint() {
+      var current = Lux.theme.choice();
+      Lux.$$("button", seg).forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.theme === current ? "true" : "false");
+      });
+    }
+    opts.forEach(function (o) {
+      seg.appendChild(h("button", {
+        type: "button", dataset: { theme: o[0] },
+        onclick: function () {
+          Lux.theme.set(o[0]);
+          paint();
+          toast("Theme: " + o[1].toLowerCase(), "ok");
+        }
+      }, o[1]));
+    });
+    paint();
+    c.appendChild(h("div", { class: "fact" },
+      h("span", { class: "k" }, "Theme"), seg));
+    return c;
+  }
+
+  // ---- AI status -----------------------------------------------------------
+  function aiCard() {
+    var c = card("AI accountant",
+      "Whether the AI layer is actually reachable, not merely configured. " +
+      "This runs a live one-token probe, so a revoked or exhausted key shows " +
+      "as unavailable instead of looking healthy.");
+    var body = h("div", { id: "ai-body" },
+      h("div", { class: "skel lg", style: { width: "45%" } }),
+      h("div", { class: "skel", style: { width: "65%" } }));
+    c.appendChild(body);
+
+    api("/api/ai-status").then(function (s) {
+      var cls = s.available ? (s.ok ? "ok" : "warn") : "bad";
+      var verb = !s.available ? "AI unavailable"
+        : (s.ok ? "AI available" : "AI configured but unhealthy");
+      body.replaceChildren(
+        h("div", { class: "ai-status " + cls },
+          h("span", { class: "dot" }),
+          h("span", {}, verb),
+          h("span", { class: "spacer" }),
+          h("code", {}, s.fast_model || "—")),
+        h("p", { style: { margin: "10px 0 0", font: "500 12.5px/1.5 var(--fb)",
+                          color: "var(--fg-2)" } }, s.reason || ""));
+      if (s.accountant_model && s.accountant_model !== s.fast_model) {
+        body.appendChild(h("p", { style: { margin: "4px 0 0",
+                                           font: "500 12px/1.4 var(--fm)",
+                                           color: "var(--muted)" } },
+          "Investigator: ", h("code", {}, s.accountant_model)));
+      }
+    }).catch(function (e) {
+      body.replaceChildren(banner("bad", "Could not read AI status", e.message));
+    });
+    return c;
+  }
+
+  // ---- organisation --------------------------------------------------------
+  function orgCard(cfg) {
+    var c = card("Organisation",
+      "Who this deployment serves. These values print on every signed " +
+      "statement and are read from the server environment — not from this " +
+      "page, so a browser cannot quietly change what a statement claims.");
+    if (!cfg) {
+      c.appendChild(banner("warn", "Could not read config",
+                           "Check the server is running."));
+      return c;
+    }
+    c.appendChild(fact("Organisation", cfg.client_name || "(not set)", "env"));
+    c.appendChild(fact("Country", cfg.client_country || "(not set)", "env"));
+    c.appendChild(fact("Currency",
+      ((cfg.currency_symbol || "") + " " + (cfg.currency_code || "")).trim()
+        || "(not set)", "env"));
+    c.appendChild(fact("Engagement context",
+                       cfg.client_context || "(not set)", "env"));
+    c.appendChild(h("p", { class: "note" },
+      "Change with ", h("code", {}, "ORG_NAME"), ", ",
+      h("code", {}, "ORG_COUNTRY"), ", ", h("code", {}, "ORG_CONTEXT"),
+      " and ", h("code", {}, "ORG_CURRENCY_*"), " in the server's .env, then restart."));
+    return c;
+  }
+
+  // ---- engine: materiality + model pickers --------------------------------
+  function engineCard(cfg) {
+    var c = card("Reconciliation engine",
+      "The thresholds and models the next run will use. Model choices are " +
+      "saved server-side and override the environment defaults; materiality " +
+      "is environment-only because changing it changes what counts as a " +
+      "clean month.");
+    if (!cfg) {
+      c.appendChild(banner("warn", "Could not read config",
+                           "Check the server is running."));
+      return c;
+    }
+
+    c.appendChild(fact("Materiality", cfg.materiality_pct + "% of closing balance", "env"));
+    c.appendChild(fact("Materiality floor", cfg.materiality_floor_pct + "%", "env"));
+    c.appendChild(fact("Provider", cfg.provider, "env"));
+    c.appendChild(fact("Reasoning effort", cfg.reasoning_effort, "env"));
+
+    var picks = h("div", { style: { marginTop: "10px" } });
+    var ROLES = [
+      ["accountant", "Investigator model",
+       "Does the reasoning on residuals", cfg.accountant_model],
+      ["fast", "Fast model", "Narration and parsing", cfg.fast_model],
+      ["plan", "Plan model", "Drafts the run plan", cfg.fast_model]
+    ];
+    ROLES.forEach(function (r) {
+      picks.appendChild(h("div", { class: "pick", dataset: { role: r[0] } },
+        h("div", { class: "who" }, h("b", {}, r[1]), h("span", {}, r[2])),
+        h("select", { class: "modelpick", "aria-label": r[1] },
+          h("option", { value: "" }, "keep · " + (r[3] || "default")))));
+    });
+    c.appendChild(picks);
+
+    var savedFlag = h("span", { class: "saved", hidden: true }, "✓ Saved");
+    var saveBtn = h("button", { class: "btn", type: "button", disabled: true },
+                    "Save models");
+    var catalogueNote = h("p", { class: "note" }, "Loading the model catalogue…");
+    c.appendChild(h("div", { class: "actions" }, savedFlag, saveBtn));
+    c.appendChild(catalogueNote);
+
+    // The catalogue is a network call to the provider and can be slow, so it
+    // loads AFTER the page is usable. Until it arrives (or if it fails) each
+    // picker still shows the current effective model, so the screen is never
+    // blank and never lies about what is running.
+    api("/api/models").then(function (m) {
+      var models = (m && m.models) || [];
+      if (m && m.error) {
+        catalogueNote.textContent = m.error;
+        catalogueNote.className = "note bad";
+        return;
+      }
+      if (!models.length) {
+        catalogueNote.textContent = "The provider returned no models.";
+        return;
+      }
+      Lux.$$("select.modelpick", picks).forEach(function (sel) {
+        models.forEach(function (x) {
+          sel.appendChild(h("option", { value: x.id }, x.name || x.id));
+        });
+      });
+      saveBtn.disabled = false;
+      catalogueNote.textContent = models.length + " models from " +
+        (m.provider || "the provider") + ". A blank choice keeps the current model.";
+    }).catch(function (e) {
+      catalogueNote.textContent = "Could not reach the model list: " + e.message;
+      catalogueNote.className = "note bad";
+    });
+
+    saveBtn.addEventListener("click", function () {
+      var chosen = Lux.$$(".pick", picks).map(function (row) {
+        return { role: row.dataset.role,
+                 model: $("select", row).value };
+      }).filter(function (p) { return p.model; });
+      if (!chosen.length) { toast("Nothing changed.", "warn"); return; }
+      saveBtn.disabled = true;
+      Promise.all(chosen.map(function (p) {
+        return api("/api/models", { method: "POST", body: p });
+      })).then(function () {
+        savedFlag.hidden = false;
+        setTimeout(function () { savedFlag.hidden = true; }, 2600);
+        toast("Saved. The next run uses these models.", "ok");
+      }).catch(function (e) {
+        toast("Could not save: " + e.message, "bad");
+      }).then(function () { saveBtn.disabled = false; });
+    });
+
+    return c;
+  }
+
+  // ---- security ------------------------------------------------------------
+  function securityCard(cfg) {
+    var c = card("Security",
+      "How this deployment authenticates people. Read-only here on purpose — " +
+      "a browser must not be able to weaken the gate it just came through.");
+    if (!cfg) {
+      c.appendChild(banner("warn", "Could not read config",
+                           "Check the server is running."));
+      return c;
+    }
+    c.appendChild(fact("Password gate",
+      cfg.password_set ? "enabled" : "OPEN — no password set",
+      cfg.password_set ? "env" : "bad"));
+    c.appendChild(fact("Session length",
+      (cfg.session_hours == null ? "—" : cfg.session_hours + " hours"), "env"));
+    c.appendChild(fact("User accounts",
+      cfg.accounts_enabled ? "enabled" : "disabled", "env"));
+    if (!cfg.password_set) {
+      c.appendChild(h("p", { class: "note bad" },
+        "Set ", h("code", {}, "OYORECON_PASSWORD"),
+        " before exposing this deployment beyond localhost. Without it the " +
+        "server only trusts loopback connections, and remote requests are " +
+        "refused outright once accounts exist."));
+    }
+    return c;
+  }
+
+  // ---- account -------------------------------------------------------------
+  function accountCard(state) {
+    var c = card("Account", "Who is signed in on this browser.");
+    var who = state.display_name || state.signed_in_as || "—";
+    var row = h("div", { class: "user-row" },
+      h("span", { class: "avatar" }, who.slice(0, 2).toUpperCase()),
+      h("div", { style: { minWidth: "0" } },
+        h("b", {}, who),
+        h("div", { class: "sub" },
+          state.signed_in_as ? "@" + state.signed_in_as : "no account (local access)")));
+    if (state.role) row.appendChild(h("span", { class: "role" }, state.role));
+    c.appendChild(row);
+
+    var danger = h("div", { class: "danger" },
+      h("b", {}, "Sign out"),
+      h("p", {}, "Ends your session on this device. You can sign in again " +
+                 "from the same screen."));
+    danger.appendChild(h("button", {
+      class: "btn btn-danger", type: "button",
+      onclick: function () {
+        // The server clears the cookie; a plain form-style POST is enough.
+        fetch("/logout", { method: "POST", credentials: "same-origin" })
+          .catch(function () { /* navigate anyway — the cookie may be gone */ })
+          .then(function () { location.assign("/login"); });
+      }
+    }, "Sign out"));
+    c.appendChild(danger);
+    return c;
+  }
+
+  // ---- not built yet -------------------------------------------------------
+  // The visual design for this page also drew cards for engine skills,
+  // billing, and integrations. None of them have a backend, and a toggle that
+  // silently does nothing is worse on a settings screen than an absent one —
+  // especially "share data with the AI", which reads as a privacy control.
+  // They are listed here as intentions instead of shipped as fiction.
+  function roadmapCard() {
+    var c = card("Not built yet",
+      "Planned for this screen but deliberately absent until the engine " +
+      "actually honours them. Listed so the gap is visible rather than faked " +
+      "with controls that do nothing.");
+    c.className = "card roadmap";
+    var items = [
+      ["Skills", "per-step switches for auto-classify, exact-amount matching, " +
+       "group matching, AI residual explanations and rule packs. Needs a " +
+       "runtime store the reconcile path reads before each step."],
+      ["Billing", "plan, billing unit and invoice contact. There is no billing " +
+       "system in this deployment at all."],
+      ["Integrations", "e-filing export, Slack alerts on review items, " +
+       "run auto-archiving, multi-currency cashbooks."],
+      ["Accounting profile", "accounting basis, entity type and audit posture " +
+       "as first-class configuration instead of prose in the engagement context."]
+    ];
+    var ul = h("ul", {});
+    items.forEach(function (it) {
+      ul.appendChild(h("li", {}, h("b", {}, it[0]), " — " + it[1]));
+    });
+    c.appendChild(ul);
+    return c;
+  }
+
+  // ---- boot ----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    if (state._error) {
+      // The shell still mounts so the person can navigate away from a broken
+      // page instead of being stranded on it.
+      Lux.mountShell({ target: $("#app-shell"), nav: NAV });
+      root.appendChild(h("header", { class: "head" }, h("h1", {}, "Settings")));
+      root.appendChild(banner("bad", "Could not load settings", state._error));
+      return;
+    }
+
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV, state: state });
+    Lux.refreshInbox(state);
+
+    root.appendChild(h("header", { class: "head" },
+      h("h1", {}, "Settings"),
+      h("p", {}, "Configuration the running engine reads. The values that " +
+                 "change a signed statement live in the server environment, " +
+                 "not in this form.")));
+
+    var cfg = await api("/api/config").catch(function () { return null; });
+
+    var stack = h("div", { class: "stack" });
+    stack.appendChild(appearanceCard());
+    stack.appendChild(aiCard());
+    stack.appendChild(orgCard(cfg));
+    stack.appendChild(engineCard(cfg));
+    stack.appendChild(securityCard(cfg));
+    stack.appendChild(accountCard(state));
+    stack.appendChild(roadmapCard());
+    root.appendChild(stack);
+  })();
+})();
+</script>
+</body>
+</html>

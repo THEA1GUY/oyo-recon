@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+from html import escape
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Form, Request, UploadFile
@@ -293,7 +294,6 @@ def _login_html(next_path: str = "") -> str:
     the user where they were. It is escaped and only accepted as a same-origin
     relative path, so it can never become an open redirect or inject markup.
     """
-    from html import escape
     safe_next = next_path if (next_path.startswith("/")
                               and not next_path.startswith("//")) else ""
     return (_LOGIN_HTML.replace("{org}", settings.org_title)
@@ -546,11 +546,35 @@ def month_page(period: str) -> HTMLResponse:
     return _spa()
 
 
+def _static_page(name: str, *, what: str) -> HTMLResponse:
+    """Serve one of the new server-rendered pages from oyorecon/static/.
+
+    Read fresh and sent with no-store for the same reason the SPA shell is: a
+    cached copy pins the asset markers inside it, so the browser keeps running
+    yesterday's JS against today's backend. That failure mode looks exactly
+    like "the fix did not work".
+
+    A missing file returns a readable 500 rather than an unhandled OSError, so
+    a half-finished deploy says what is wrong instead of showing a stack trace.
+    """
+    p = _STATIC / name
+    if not p.exists():
+        return HTMLResponse(
+            "<!doctype html><meta charset=utf-8>"
+            f"<title>{escape(what)} unavailable</title>"
+            f"<p>The {escape(what)} page is not installed on this server "
+            f"(<code>static/{escape(name)}</code> is missing).</p>",
+            status_code=500)
+    return HTMLResponse(p.read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store, max-age=0"})
+
+
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page() -> HTMLResponse:
-    """Settings is a client surface of the same SPA; served so a hard refresh
-    or a bookmarked /settings lands correctly instead of 404."""
-    return _spa()
+    """Settings is its own server-rendered page (Phase 4a of the redesign), no
+    longer a client-side surface of the SPA. It needs a session: the auth
+    middleware only allowlists /login, /signup and /static/*."""
+    return _static_page("settings.html", what="settings")
 
 
 @app.get("/item/{period}/{amount:path}", response_class=HTMLResponse)
@@ -622,6 +646,11 @@ def api_state(request: Request) -> dict:
         # banner) — comes from the server env, never hardcoded in the frontend.
         "client_name": settings.client_name,
         "signed_in_as": user["username"] if user else None,
+        # The account's own display name and role, so the settings screen can
+        # show who is signed in without inventing a job title. None when the
+        # request is the loopback-open no-accounts case.
+        "display_name": (user["display_name"] or user["username"]) if user else None,
+        "role": user["role"] if user else None,
     }
 
 

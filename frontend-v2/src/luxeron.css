@@ -46,6 +46,84 @@
   --motion-base:240ms;
   --motion-slow:420ms;
   --ease-standard:cubic-bezier(.2,0,0,1);
+  color-scheme:light;
+}
+
+/* Dark palette.
+   Written twice on purpose. The @media block makes an unconfigured browser
+   follow the operating system; the [data-theme="dark"] block lets an explicit
+   choice win over the OS. `:not([data-theme="light"])` inside the media query
+   is what stops the OS from overriding someone who deliberately picked light.
+   A CSS-only mechanism means the correct theme is painted on the first frame —
+   no white flash at 2am while JS boots.
+
+   The hues are the same warm family, not a generic slate: the cream canvas
+   becomes a warm near-black, and the accent lifts rather than darkens so it
+   still carries contrast against it. Status colours lift for the same reason —
+   #b84c4c on near-black fails contrast, #e58b8b does not. */
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#1a1512;
+    --surface:#231c18;
+    --surface-warm:#31261f;
+    --surface-soft:#2a211b;
+    --fg:#f2e7dd;
+    --fg-2:#cfbfb2;
+    --muted:#9b8878;
+    --meta:#e0916a;
+    --border:#3d2f26;
+    --border-soft:#2e241d;
+    --border-strong:#544134;
+    --accent:#e0916a;
+    --accent-on:#231c18;
+    --accent-hover:color-mix(in oklab,#e0916a,white 10%);
+    --accent-active:color-mix(in oklab,#e0916a,white 18%);
+    --accent-soft:rgba(224,145,106,.16);
+    --ok:#7dc48d;
+    --warn:#e0ab63;
+    --bad:#e58b8b;
+    --info:#83b0dc;
+    --ok-soft:rgba(125,196,141,.15);
+    --warn-soft:rgba(224,171,99,.16);
+    --bad-soft:rgba(229,139,139,.16);
+    --info-soft:rgba(131,176,220,.16);
+    --elev-raised:8px 10px 24px rgba(0,0,0,.44),-8px -8px 20px rgba(255,255,255,.03);
+    --elev-pop:0 18px 50px -12px rgba(0,0,0,.60),0 4px 10px rgba(0,0,0,.30);
+    --focus:0 0 0 4px rgba(224,145,106,.30);
+    --focus-soft:0 0 0 2px rgba(224,145,106,.22);
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#1a1512;
+  --surface:#231c18;
+  --surface-warm:#31261f;
+  --surface-soft:#2a211b;
+  --fg:#f2e7dd;
+  --fg-2:#cfbfb2;
+  --muted:#9b8878;
+  --meta:#e0916a;
+  --border:#3d2f26;
+  --border-soft:#2e241d;
+  --border-strong:#544134;
+  --accent:#e0916a;
+  --accent-on:#231c18;
+  --accent-hover:color-mix(in oklab,#e0916a,white 10%);
+  --accent-active:color-mix(in oklab,#e0916a,white 18%);
+  --accent-soft:rgba(224,145,106,.16);
+  --ok:#7dc48d;
+  --warn:#e0ab63;
+  --bad:#e58b8b;
+  --info:#83b0dc;
+  --ok-soft:rgba(125,196,141,.15);
+  --warn-soft:rgba(224,171,99,.16);
+  --bad-soft:rgba(229,139,139,.16);
+  --info-soft:rgba(131,176,220,.16);
+  --elev-raised:8px 10px 24px rgba(0,0,0,.44),-8px -8px 20px rgba(255,255,255,.03);
+  --elev-pop:0 18px 50px -12px rgba(0,0,0,.60),0 4px 10px rgba(0,0,0,.30);
+  --focus:0 0 0 4px rgba(224,145,106,.30);
+  --focus-soft:0 0 0 2px rgba(224,145,106,.22);
+  color-scheme:dark;
 }
 
 *{box-sizing:border-box}
@@ -122,7 +200,7 @@ button{font:inherit;color:inherit;border:none;background:none;cursor:pointer}
 .iconbtn{appearance:none;background:none;border:1px solid var(--border);width:40px;height:40px;min-width:40px;border-radius:var(--r-pill);cursor:pointer;color:var(--fg);display:inline-flex;align-items:center;justify-content:center;padding:0;text-decoration:none;position:relative;transition:transform var(--motion-fast) var(--ease-standard),background var(--motion-fast),border-color var(--motion-fast)}
 .iconbtn:hover{background:var(--surface-warm);border-color:var(--fg);transform:translateY(-1px)}
 .iconbtn svg{width:20px;height:20px;stroke:var(--fg);stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round;display:block;flex:0 0 auto;color:var(--fg)}
-.iconbtn .badge{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;padding:0 5px;background:var(--bad);color:#fff;font:700 10.5px/18px var(--fm);border-radius:9px;text-align:center;letter-spacing:0}
+.iconbtn .badge{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;padding:0 5px;background:var(--bad);color:var(--accent-on);font:700 10.5px/18px var(--fm);border-radius:9px;text-align:center;letter-spacing:0}
 .iconbtn.glow{box-shadow:0 0 0 4px rgba(184,76,76,.18);animation:pulseBadge 1.6s var(--ease-standard) infinite}
 @keyframes pulseBadge{0%,100%{box-shadow:0 0 0 0 rgba(184,76,76,.0)}50%{box-shadow:0 0 0 8px rgba(184,76,76,.18)}}
 
@@ -263,7 +341,7 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 .tl-row .when{font:500 11.5px/1.3 var(--fm);color:var(--muted);white-space:nowrap;align-self:start}
 .tl-row .summary{color:var(--fg-2);font-size:12.5px;line-height:1.5}
 .tl-row.live{background:var(--accent-soft)}
-.tl-row.live .ico{background:var(--accent);color:#fff;animation:phasePulse 1.2s var(--ease-standard) infinite}
+.tl-row.live .ico{background:var(--accent);color:var(--accent-on);animation:phasePulse 1.2s var(--ease-standard) infinite}
 .tl-row .summary code{font:500 12px/1.3 var(--fm);background:var(--surface-warm);padding:1px 6px;border-radius:4px;color:var(--fg)}
 
 /* Ruling item */
@@ -284,7 +362,7 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 /* Composer (chat) */
 .composer{padding:14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-raised);display:flex;flex-direction:column;gap:10px}
 .composer .row{display:flex;gap:10px;align-items:flex-end}
-.composer textarea{flex:1;resize:none;border:1px solid var(--border);background:#fff;border-radius:18px;padding:12px 16px;font:400 14.5px/1.45 var(--fb);color:var(--fg);min-height:48px;max-height:160px}
+.composer textarea{flex:1;resize:none;border:1px solid var(--border);background:var(--surface);border-radius:18px;padding:12px 16px;font:400 14.5px/1.45 var(--fb);color:var(--fg);min-height:48px;max-height:160px}
 .composer textarea:focus{outline:none;border-color:var(--accent)}
 .composer .send{width:44px;height:44px;border-radius:50%;background:var(--fg);color:var(--surface);display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;transition:background var(--motion-fast),transform var(--motion-fast)}
 .composer .send:hover{background:var(--accent-active);transform:translateY(-1px)}
@@ -296,7 +374,7 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 .bubbles .bubble{display:flex;gap:10px;align-items:flex-start;max-width:88%}
 .bubbles .bubble.user{align-self:flex-end;flex-direction:row-reverse}
 .bubbles .avatar{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--surface-warm);color:var(--fg);font:600 12px/1 var(--fd);flex:0 0 auto}
-.bubbles .bubble.user .avatar{background:var(--accent);color:#fff}
+.bubbles .bubble.user .avatar{background:var(--accent);color:var(--accent-on)}
 .bubbles .bubble .body{background:var(--surface-warm);padding:14px 16px;border-radius:18px;border-bottom-left-radius:6px;font:400 14.5px/1.55 var(--fb);color:var(--fg)}
 .bubbles .bubble.user .body{background:var(--accent);color:var(--accent-on);border-bottom-left-radius:18px;border-bottom-right-radius:6px}
 .bubbles .bubble .who{font:600 11.5px/1 var(--fm);color:var(--muted);margin-bottom:4px;letter-spacing:.04em;text-transform:uppercase}
@@ -336,8 +414,35 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 @media (max-width:980px){.grid-3,.grid-4{grid-template-columns:1fr 1fr}}
 @media (max-width:640px){.grid-2,.grid-3,.grid-4{grid-template-columns:1fr}}
 
-/* Print only */
+/* Print only.
+   Print forces the light palette regardless of the screen theme. A statement
+   printed from a dark screen would otherwise put cream ink on white paper —
+   invisible. Auditors print these, so this is not cosmetic. */
 @media print{
+  :root,:root[data-theme="dark"]{
+    --bg:#ffffff;
+    --surface:#ffffff;
+    --surface-warm:#f4efe9;
+    --surface-soft:#faf7f3;
+    --fg:#1a1512;
+    --fg-2:#3d3229;
+    --muted:#6b5c52;
+    --meta:#8a4f30;
+    --border:#c7b8a9;
+    --border-soft:#ded2c6;
+    --border-strong:#a8907c;
+    --accent:#8a4f30;
+    --accent-on:#ffffff;
+    --accent-soft:rgba(138,79,48,.10);
+    --ok:#2f6b3c;
+    --warn:#8a5c16;
+    --bad:#8f3232;
+    --info:#2d5580;
+    --elev-ring:0 0 0 1px var(--border);
+    --elev-raised:none;
+    --elev-pop:none;
+    color-scheme:light;
+  }
   .no-print,.topbar,.toast-host{display:none !important}
   body{background:#fff}
 }
