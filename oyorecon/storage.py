@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
 
@@ -355,6 +355,61 @@ def save_cashbook_entries(conn, run_id: int, entries) -> int:
            VALUES (?,?,?,?,?,?,?,?,?)""", rows)
     conn.commit()
     return len(rows)
+
+
+def lines_at_amount(conn, run_id: int, amount: str,
+                    period: Optional[str] = None,
+                    limit: int = 12) -> dict:
+    """The raw bank lines and cashbook rows in this run at a given amount.
+
+    This is the provenance an auditor asks for: not "the engine says 681,500 is
+    unreconciled" but "which line in the statement, on which page, worded how".
+    The item page cannot get this from the stored run result — the result holds
+    the engine's conclusions, not the source rows — so it comes from the tables
+    the ingest wrote.
+
+    Matched on ABSOLUTE value. A residual's contribution and the line that
+    produced it routinely carry opposite signs (money out of the bank is
+    negative; the cashbook records the same payment positive), so comparing
+    signed strings would find nothing precisely when there is something to
+    find. Compared as Decimals, never floats.
+    """
+    try:
+        want = abs(Decimal(str(amount)))
+    except (InvalidOperation, ValueError, TypeError):
+        return {"bank": [], "cashbook": [], "error": f"{amount!r} is not an amount."}
+
+    def rows(sql: str, args: tuple) -> list:
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    where, args = "run_id=?", [run_id]
+    if period:
+        where += " AND period=?"
+        args.append(period)
+
+    bank = rows(f"""SELECT row_index, page, date, tran_id, narration, amount,
+                           running_balance, is_fee, is_reversal
+                    FROM bank_line WHERE {where}
+                    ORDER BY row_index""", tuple(args))
+    cash = rows(f"""SELECT row_index, date, description, category, amount,
+                           sheet_ref
+                    FROM cashbook_entry WHERE {where}
+                    ORDER BY row_index""", tuple(args))
+
+    def at_amount(rs: list) -> list:
+        out = []
+        for r in rs:
+            try:
+                if abs(Decimal(str(r["amount"] or "0"))) == want:
+                    out.append(r)
+            except InvalidOperation:
+                continue
+            if len(out) >= limit:
+                break
+        return out
+
+    return {"bank": at_amount(bank), "cashbook": at_amount(cash),
+            "bank_scanned": len(bank), "cashbook_scanned": len(cash)}
 
 
 def save_matches(conn, run_id: int, matches, period: Optional[str] = None) -> int:

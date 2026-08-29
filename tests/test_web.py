@@ -530,6 +530,201 @@ def test_runs_page_is_server_rendered(monkeypatch, tmp_path):
     assert "no-store" in resp.headers.get("cache-control", "")
 
 
+# ---- provenance: the source rows behind an amount --------------------------------
+
+def _bank_row(conn, run_id, period, amount, narration="TRF", row=1, page=1):
+    conn.execute("""INSERT INTO bank_line
+                    (run_id,row_index,page,date,period,tran_id,narration,amount,
+                     running_balance,is_fee,is_reversal)
+                    VALUES (?,?,?,?,?,?,?,?,?,0,0)""",
+                 (run_id, row, page, period + "-14", period, "T" + str(row),
+                  narration, amount, "999.00"))
+    conn.commit()
+
+
+def _cash_row(conn, run_id, period, amount, desc="Salary", row=1):
+    conn.execute("""INSERT INTO cashbook_entry
+                    (run_id,row_index,date,period,description,category,amount,
+                     sheet_ref,row_total)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                 (run_id, row, period + "-14", period, desc, "payroll",
+                  amount, "Sheet1!A" + str(row), amount))
+    conn.commit()
+
+
+def test_lines_at_amount_matches_regardless_of_sign(monkeypatch, tmp_path):
+    """A residual's contribution and the line behind it routinely carry
+    opposite signs — the bank shows money out as negative while the cashbook
+    records the same payment positive. Matching signed strings would find
+    nothing exactly when there is something to find."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    rid = _seed_run(conn, _stored_result([_month("2026-02", "681500.00")],
+                                         "681500.00"))
+    _bank_row(conn, rid, "2026-02", "-681500.00", narration="TRF TO VENDOR")
+    _cash_row(conn, rid, "2026-02", "681500.00", desc="Vendor payment")
+
+    out = _client().get(f"/api/runs/{rid}/lines?amount=681500.00").json()
+    assert out["ok"] is True
+    assert [b["narration"] for b in out["bank"]] == ["TRF TO VENDOR"]
+    assert [c["description"] for c in out["cashbook"]] == ["Vendor payment"]
+    # and the negative form of the same request finds the same rows
+    same = _client().get(f"/api/runs/{rid}/lines?amount=-681500.00").json()
+    assert len(same["bank"]) == 1 and len(same["cashbook"]) == 1
+
+
+def test_lines_at_amount_can_be_narrowed_to_one_period(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    rid = _seed_run(conn, _stored_result([_month("2026-02", "500.00")], "500.00"))
+    _bank_row(conn, rid, "2026-02", "500.00", narration="FEB", row=1)
+    _bank_row(conn, rid, "2026-03", "500.00", narration="MAR", row=2)
+
+    both = _client().get(f"/api/runs/{rid}/lines?amount=500").json()
+    assert [b["narration"] for b in both["bank"]] == ["FEB", "MAR"]
+    feb = _client().get(f"/api/runs/{rid}/lines?amount=500&period=2026-02").json()
+    assert [b["narration"] for b in feb["bank"]] == ["FEB"]
+
+
+def test_lines_at_amount_needs_an_amount(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    rid = _seed_run(conn, _stored_result([_month("2026-02", "1.00")], "1.00"))
+    out = _client().get(f"/api/runs/{rid}/lines").json()
+    assert out["ok"] is False and "amount is required" in out["error"]
+
+
+def test_lines_at_amount_rejects_a_non_amount(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    rid = _seed_run(conn, _stored_result([_month("2026-02", "1.00")], "1.00"))
+    out = _client().get(f"/api/runs/{rid}/lines?amount=not-money").json()
+    assert out["ok"] is False and "not an amount" in out["error"]
+
+
+def test_lines_at_amount_does_not_read_another_users_statement(monkeypatch,
+                                                              tmp_path):
+    """These are raw bank narrations. "Not yours" and "no such run" answer
+    identically, so the reply cannot confirm that someone else's run exists."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    u1 = storage.create_user(conn, "a", "h", "s")
+    u2 = storage.create_user(conn, "b", "h", "s")
+    theirs = _seed_run(conn, _stored_result([_month("2026-02", "9.00")], "9.00"),
+                       user_id=u2)
+    _bank_row(conn, theirs, "2026-02", "9.00", narration="PRIVATE")
+
+    out = service.lines_at_amount(theirs, "9.00", "", user_id=u1)
+    assert out["ok"] is False and "PRIVATE" not in json.dumps(out)
+    # Identical wording to a run that does not exist at all, so the reply never
+    # confirms that someone else's run #N is real.
+    absent = service.lines_at_amount(9999, "9.00", "", user_id=u1)
+    assert out["error"] == f"No run #{theirs}."
+    assert absent["error"] == "No run #9999."
+
+
+def test_a_ruling_shows_up_on_an_item_the_ai_never_annotated(monkeypatch,
+                                                            tmp_path):
+    """/api/ruling accepts a verdict on any well-formed item_id, so every such
+    verdict has to be visible when the run is read back.
+
+    It used to be dropped for any item without a `status` — i.e. every item the
+    investigation had not annotated. The reviewer's rejection was stored,
+    silently ignored on read, and the residual never went back on the worklist.
+    """
+    _tmp_output(monkeypatch, tmp_path)
+    item = {"item_id": "2026-02#0001", "category": "unrecorded_payment",
+            "side": "BANK", "date": "2026-02-14", "description": "TRF OUT",
+            "amount": "-681500.00",
+            "root_cause": "no explanation yet — needs review",
+            "action": "Investigate"}          # note: no "status" key
+    month = {"period": "2026-02", "status": "REVIEW", "severity": "attention",
+             "unexplained_gross": "681500.00", "materiality": "1000.00",
+             "adds_up": True, "reconciling_items": [item]}
+    result = {"ok": True, "verdict": "REVIEW", "monthly_results": [month],
+              "year_summary": {"period_from": "2026-02", "period_to": "2026-02",
+                               "total_months": 1, "months_that_tie": 0,
+                               "months_needing_review": 1,
+                               "total_variance": "681500.00",
+                               "residual_gross": "681500.00"}}
+    conn = storage.connect()
+    rid = _seed_run(conn, result)
+
+    c = _client()
+    posted = c.post("/api/ruling", json={"item_id": "2026-02#0001",
+                                        "period": "2026-02",
+                                        "decision": "reject",
+                                        "note": "voucher was produced"}).json()
+    assert posted["ok"] is True
+
+    back = c.get(f"/api/runs/{rid}").json()
+    got = back["monthly_results"][0]["reconciling_items"][0]
+    assert got["review"]["decision"] == "reject"
+    assert got["review"]["note"] == "voucher was produced"
+    assert got["status"] == "UNEXPLAINED"      # back on the worklist
+    assert "voucher was produced" in got["action"]
+    assert back["review"] == {"decided": 1, "accepted": 0, "rejected": 1}
+
+
+def _signed_in_client(conn, username, display_name, role="member"):
+    """A TestClient holding a real session cookie for a real user.
+
+    Monkeypatching _current_user is not enough: the auth middleware runs first
+    and refuses an /api/ request with no cookie the moment any account exists.
+    """
+    from oyorecon import auth as auth_mod
+    pass_hash, salt = auth_mod.hash_password("pw12345678")
+    storage.create_user(conn, username, pass_hash, salt, role=role,
+                        display_name=display_name)
+    c = _client()
+    c.post("/login", data={"username": username, "password": "pw12345678"},
+           follow_redirects=False)
+    return c
+
+
+def test_a_ruling_is_stamped_with_who_made_it(monkeypatch, tmp_path):
+    """"The AI proposes, a person disposes" only means something if the trail
+    names the person. Every ruling used to be recorded as the literal string
+    "reviewer", so an auditor asking "who accepted this?" got no answer even
+    though the session knew."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    c = _signed_in_client(conn, "tayo", "Tayo Adeleke", role="admin")
+    r = c.post("/api/ruling", json={"item_id": "2026-02#0007",
+                                   "period": "2026-02",
+                                   "decision": "accept"}).json()
+    assert r["ok"] is True
+    uid = storage.get_user_by_username(conn, "tayo")["id"]
+    assert storage.ruling_decisions(conn, uid)["2026-02#0007"]["decided_by"] \
+        == "Tayo Adeleke"
+
+
+def test_a_window_decision_cannot_claim_someone_elses_name(monkeypatch, tmp_path):
+    """The name on a decision that changes a signed figure comes from the
+    session. It used to be read straight out of the request body, so a caller
+    could sign a drop ruling as anyone."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    c = _signed_in_client(conn, "ada", "Ada Nwosu")
+    out = c.post("/api/window-decision",
+                 json={"side": "cashbook", "period": "2024-08",
+                       "decision": "drop", "reason": "misdated row",
+                       "decided_by": "the auditor"}).json()
+    assert out["ok"] is True
+    uid = storage.get_user_by_username(conn, "ada")["id"]
+    got = storage.window_decisions(conn, uid)
+    assert got[("cashbook", "2024-08")]["decided_by"] == "Ada Nwosu"
+
+
+def test_item_page_is_server_rendered(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/item/2026-02/-681500.00")
+    assert resp.status_code == 200
+    assert "<div class=\"app\">" not in resp.text
+    assert "<title>Item investigation — Luxeron</title>" in resp.text
+    assert "no-store" in resp.headers.get("cache-control", "")
+
+
 # ---- /api/remove ---------------------------------------------------------------
 
 def test_remove_deletes_a_data_file(monkeypatch, tmp_path):
@@ -649,7 +844,7 @@ def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
     """
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    for path in ("/", "/report", "/month/2025-01", "/item/2025-01/-12064915.44"):
+    for path in ("/", "/report", "/month/2025-01"):
         resp = c.get(path)
         assert resp.status_code == 200
         assert "<div class=\"app\">" in resp.text

@@ -578,11 +578,12 @@ def settings_page() -> HTMLResponse:
 
 
 @app.get("/item/{period}/{amount:path}", response_class=HTMLResponse)
-def item_page(period: str, amount: str) -> str:
+def item_page(period: str, amount: str) -> HTMLResponse:
     """One line's investigation, at its own URL so it can be linked and shared.
-    Same SPA — the browser reads the path and renders that item. `amount:path`
-    lets a negative/decimal amount pass without being split on the slash."""
-    return _spa()
+    `amount:path` lets a negative/decimal amount pass without being split on
+    the slash. Server-rendered since Phase 4c; the page reads the period and
+    amount back out of its own path."""
+    return _static_page("item.html", what="item investigation")
 
 
 @app.get("/static/{name}")
@@ -870,6 +871,11 @@ def api_window_decision(request: Request, payload: dict = Body(...)) -> dict:
     'count' keeps them in the opening balance (the safe default); 'drop' treats
     them as a data error and excludes them. Dropping changes the reported
     figures, so a reason is required and the ruling is recorded against a person.
+
+    That person comes from the SESSION, not the request body. It used to be read
+    from the payload with a default of "user", so the name on a decision that
+    changes a signed figure was whatever the caller typed — which is no trail at
+    all. `service.decide_out_of_window` still takes `decided_by` for the CLI.
     """
     user = _current_user(request)
     user_id = user["id"] if user else None
@@ -878,7 +884,7 @@ def api_window_decision(request: Request, payload: dict = Body(...)) -> dict:
         period=str(payload.get("period", "")),
         decision=str(payload.get("decision", "")),
         reason=str(payload.get("reason", "")),
-        decided_by=str(payload.get("decided_by", "user")),
+        decided_by=_who(user),
         user_id=user_id)
 
 
@@ -1035,8 +1041,22 @@ def api_ruling(request: Request, payload: dict = Body(...)) -> dict:
                 "error": "Rejecting sends the item back to the worklist — "
                          "say why, so the next reader knows what was wrong."}
     _st.save_ruling_decision(_st.connect(), item_id, period, decision, note=note,
-                             user_id=user_id)
+                             decided_by=_who(user), user_id=user_id)
     return {"ok": True, "item_id": item_id, "decision": decision}
+
+
+def _who(user) -> str:
+    """The name to stamp on a decision.
+
+    "The AI proposes, a person disposes" only means something if the trail names
+    the person. This used to fall back to the literal string "reviewer" for
+    every ruling on the site, so an auditor asking "who accepted this?" got no
+    answer even though the session knew. `local` is the loopback-open case with
+    no accounts configured, which is a real answer rather than a fake name.
+    """
+    if user is None:
+        return "local"
+    return user["display_name"] or user["username"]
 
 
 @app.get("/api/rulings")
@@ -1058,6 +1078,22 @@ def api_compare_runs(request: Request, run_a: int, run_b: int) -> dict:
     """
     user = _current_user(request)
     return service.compare_runs(run_a, run_b, user["id"] if user else None)
+
+
+@app.get("/api/runs/{run_id}/lines")
+def api_run_lines(request: Request, run_id: int, amount: str = "",
+                  period: str = "") -> dict:
+    """The source rows behind one amount — provenance for the item page.
+
+    The stored run result holds the engine's conclusions, not the statement
+    lines that produced them, so this reads the ingested rows directly. Scoped
+    to the caller: another account's raw bank narrations are not readable here.
+    """
+    if not amount:
+        return {"ok": False, "error": "amount is required."}
+    user = _current_user(request)
+    return service.lines_at_amount(run_id, amount, period,
+                                   user["id"] if user else None)
 
 
 @app.get("/runs", response_class=HTMLResponse)

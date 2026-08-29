@@ -756,15 +756,21 @@ def apply_ruling_decisions(result: dict, user_id: int | None = None) -> dict:
     for m in result.get("monthly_results", []):
         touched = False
         for it in m.get("reconciling_items", []):
-            if not it.get("status"):
-                continue                      # engine item; nothing to arbitrate
             # item_id first — the id names exactly one item, so there is
-            # nothing to disambiguate. The amount fallback exists only for a
-            # decision saved before this migration, which predates item_id and
-            # has no other way to be found; a fresh reviewer verdict is always
-            # saved under item_id and never needs it.
+            # nothing to disambiguate, and a ruling the API accepted and stored
+            # must show up wherever that item is read. This used to skip every
+            # item without a `status`, i.e. every item the AI had not annotated:
+            # /api/ruling accepted a verdict on one, saved it, and the page
+            # then rendered as though nothing had happened — a reviewer's
+            # recorded rejection silently vanished, along with the residual
+            # going back on the worklist.
             d = decisions.get(it.get("item_id") or "")
-            if d is None:
+            if d is None and it.get("status"):
+                # Legacy fallback for a decision saved before item_id existed,
+                # keyed on the amount. Deliberately limited to items the
+                # investigation annotated: an amount can name more than one
+                # line, so matching it loosely against raw engine rows would
+                # attach someone's verdict to a different item of equal size.
                 key = str(it.get("amount", "")).replace(",", "")
                 d = decisions.get(key)
             if not d:
@@ -1608,6 +1614,29 @@ def _compare_summary(a: dict, b: dict, months: list[dict],
     verb = "less" if direction == "improved" else "more"
     return (f"Run #{b['run_id']} leaves {verb} unreconciled than "
             f"#{a['run_id']}{tail}.")
+
+
+def lines_at_amount(run_id: int, amount: str, period: str = "",
+                    user_id: int | None = None) -> dict:
+    """Provenance for one item: the source rows behind an amount.
+
+    Ownership is checked the same way `get_run_result` checks it — another
+    user's run is treated as not existing, so this cannot be used to read the
+    raw statement lines of an account the caller has no access to.
+    """
+    conn = storage.connect()
+    row = conn.execute("SELECT user_id FROM runs WHERE id=?",
+                       (run_id,)).fetchone()
+    # "Not yours" and "no such run" answer identically on purpose: a different
+    # message would confirm that someone else's run #42 exists.
+    if row is None or (row["user_id"] is not None and user_id is not None
+                       and row["user_id"] != user_id):
+        return {"ok": False, "error": f"No run #{run_id}."}
+    out = storage.lines_at_amount(conn, run_id, amount, period or None)
+    if out.get("error"):
+        return {"ok": False, "error": out["error"]}
+    out["ok"] = True
+    return out
 
 
 def get_run_result(run_id: int, user_id: int | None = None) -> dict | None:

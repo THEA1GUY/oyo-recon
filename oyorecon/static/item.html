@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item investigation — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 90px;max-width:980px;margin:0 auto}
+  .back{display:inline-block;margin:24px 0 0;font:500 13px/1 var(--fb);
+        color:var(--muted);text-decoration:none}
+  .back:hover{color:var(--fg)}
+  .head{padding:10px 0 18px;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(24px,2.8vw,32px)/1.1 var(--fd);
+           letter-spacing:-.02em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+  .head .ref{display:block;margin-top:8px;font:500 12.5px/1.4 var(--fm);
+             color:var(--muted)}
+  .stack{display:grid;gap:18px;margin-top:24px}
+  .card > h3{margin:0 0 8px;font:600 16px/1.3 var(--fd)}
+  .card > p.sub{margin:0 0 14px;color:var(--fg-2);font:500 13px/1.55 var(--fb)}
+
+  .item-head{display:flex;justify-content:space-between;align-items:flex-start;
+             gap:18px;flex-wrap:wrap}
+  .item-head .who{font:600 11.5px/1 var(--fm);color:var(--muted);
+                  letter-spacing:.08em;text-transform:uppercase}
+  .item-head .label{margin-top:8px;font:600 21px/1.25 var(--fd);
+                    letter-spacing:-.01em;color:var(--fg)}
+  .item-head .sub{margin-top:6px;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .item-head .sub b{color:var(--fg);font-weight:600}
+  .item-head .right{text-align:right;flex:0 0 auto}
+  .item-head .amt{margin-top:10px;font:700 30px/1.05 var(--fd);
+                  font-variant-numeric:tabular-nums;letter-spacing:-.025em;
+                  color:var(--fg)}
+  .attrs{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;
+         margin:18px 0 0;padding-top:18px;border-top:1px solid var(--border-soft)}
+  .attrs dt{margin:0;font:600 10.5px/1 var(--fm);color:var(--muted);
+            letter-spacing:.08em;text-transform:uppercase}
+  .attrs dd{margin:5px 0 0;font:500 13.5px/1.3 var(--fb);color:var(--fg)}
+
+  .quote{padding:12px 14px;background:var(--surface-warm);border-radius:12px;
+         font:500 12.5px/1.5 var(--fb);color:var(--fg-2);margin:0 0 8px}
+  .quote b{color:var(--fg);font-weight:600}
+  .quote:last-child{margin-bottom:0}
+
+  table{width:100%;border-collapse:collapse}
+  th{font:600 10.5px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;
+     color:var(--muted);text-align:left;padding:10px 12px;
+     background:var(--surface-warm)}
+  th.n,td.n{text-align:right}
+  td{padding:10px 12px;border-top:1px solid var(--border-soft);
+     font:500 12.5px/1.4 var(--fm)}
+  .tbl{border:1px solid var(--border-soft);border-radius:12px;overflow:hidden;
+       margin-top:10px}
+  .num{font-variant-numeric:tabular-nums}
+
+  .ruled{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+         padding:12px 14px;border-radius:12px;margin:0 0 14px}
+  .ruled.accept{background:var(--ok-soft);color:var(--ok)}
+  .ruled.reject{background:var(--bad-soft);color:var(--bad)}
+  .ruled b{font:600 13px/1.3 var(--fb)}
+  .ruled .when{font:500 12px/1.3 var(--fm);opacity:.85}
+  .acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:4px}
+  .note-ta{width:100%;min-height:96px;padding:10px 12px;border-radius:12px;
+           border:1px solid var(--border);background:var(--surface);
+           color:var(--fg);font:500 13px/1.5 var(--fb);resize:vertical}
+  .note-ta:focus{outline:none;border-color:var(--accent);box-shadow:var(--focus-soft)}
+
+  .cand{display:flex;justify-content:space-between;align-items:center;gap:14px;
+        padding:12px 14px;border-top:1px solid var(--border-soft)}
+  .cand:first-of-type{border-top:none}
+  .cand .d{font:500 13px/1.4 var(--fb);color:var(--fg)}
+  .cand .m{font:500 12px/1.4 var(--fm);color:var(--muted);margin-top:3px}
+
+  @media (max-width:720px){
+    .attrs{grid-template-columns:1fr 1fr}
+    .item-head .right{text-align:left}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast, fmtMoney = Lux.fmtMoney;
+
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  // ---- the address IS the query ---------------------------------------------
+  // /item/{period}/{amount}. The amount segment may carry a sign and a decimal
+  // point, which is why the route declares it as a path parameter.
+  var parts = location.pathname.match(/^\/item\/([^/]+)\/(.+?)\/?$/);
+  var PERIOD = parts ? decodeURIComponent(parts[1]) : "";
+  var AMOUNT = parts ? decodeURIComponent(parts[2]) : "";
+
+  /** Do two money strings name the same amount, ignoring sign?
+   *
+   *  Compared as normalised STRINGS, never parsed to a float. Sign is dropped
+   *  because a residual's contribution and the line behind it routinely carry
+   *  opposite signs — money leaving the bank is negative while the cashbook
+   *  records the same payment positive.
+   */
+  function sameAmount(a, b) { return normAmt(a) === normAmt(b); }
+
+  function normAmt(s) {
+    var t = String(s == null ? "" : s).replace(/[^0-9.\-]/g, "");
+    if (t.charAt(0) === "-") t = t.slice(1);
+    var dot = t.indexOf(".");
+    var whole = dot === -1 ? t : t.slice(0, dot);
+    var frac = dot === -1 ? "" : t.slice(dot + 1, dot + 3);
+    while (frac.length < 2) frac += "0";
+    whole = whole.replace(/^0+(?=\d)/, "");
+    return (whole || "0") + "." + frac;
+  }
+
+  function isZero(s) {
+    return s != null && s !== "" && /^-?0*(\.0*)?$/.test(String(s).trim());
+  }
+
+  // ---- which run answers for this month? ------------------------------------
+  // The design took runs[0], the newest run of any kind. That is wrong twice
+  // over: the newest run may not cover this month at all, and if one run has
+  // been APPROVED then that is the signed figure — an item page that quotes a
+  // later unapproved draft disagrees with the statement the client holds.
+  function pickRun(runs) {
+    var usable = runs.filter(function (r) {
+      return r.has_result && r.period_from &&
+             r.period_from <= PERIOD && PERIOD <= r.period_to;
+    });
+    var approved = usable.filter(function (r) { return r.status === "approved"; });
+    return (approved[0] || usable[0] || null);
+  }
+
+  function card(title, sub) {
+    var c = h("section", { class: "card" }, h("h3", {}, title));
+    if (sub) c.appendChild(h("p", { class: "sub" }, sub));
+    return c;
+  }
+
+  function emptyCard(title, body) {
+    return h("div", { class: "empty", style: { marginTop: "24px" } },
+      h("b", {}, title), h("p", {}, body));
+  }
+
+  // ---- the item itself ------------------------------------------------------
+  function itemCard(it, run) {
+    var settled = isZero(it.amount) || /settled/i.test(it.action || "");
+    var ruled = it.review && it.review.decision;
+    var cls = ruled ? (it.review.decision === "accept" ? "ok" : "bad")
+                    : (settled ? "ok" : "warn");
+    var text = ruled ? (it.review.decision === "accept" ? "✓ Accepted"
+                                                        : "✗ Rejected")
+                     : (settled ? "✓ Settled" : "▲ Open");
+    var c = h("section", { class: "card" },
+      h("div", { class: "item-head" },
+        h("div", {},
+          h("div", { class: "who" },
+            (it.side || "—") + " · " + (it.category || "uncategorised")),
+          h("div", { class: "label" }, it.description || "Unreconciled item"),
+          h("div", { class: "sub" }, "Item ", h("b", {}, it.item_id || "—"),
+                                     " · run ", h("b", {}, "#" + run.id))),
+        h("div", { class: "right" },
+          h("span", { class: "chip chip-" + cls }, text),
+          h("div", { class: "amt" }, fmtMoney(it.amount || "0")))),
+      h("dl", { class: "attrs" },
+        h("div", {}, h("dt", {}, "Date"), h("dd", {}, it.date || "—")),
+        h("div", {}, h("dt", {}, "Side"), h("dd", {}, it.side || "—")),
+        h("div", {}, h("dt", {}, "Period"), h("dd", {}, PERIOD))));
+    return c;
+  }
+
+  // ---- why it does not tie --------------------------------------------------
+  function causeCard(it) {
+    var c = card("Why it doesn't tie");
+    c.appendChild(h("p", { class: "sub" },
+      it.root_cause || "No explanation recorded yet."));
+    if (it.evidence) {
+      c.appendChild(h("div", { class: "quote" },
+        h("b", {}, "Evidence: "), it.evidence));
+    }
+    if (it.action) {
+      c.appendChild(h("div", { class: "quote" },
+        h("b", {}, "Action: "), it.action));
+    }
+    return c;
+  }
+
+  // ---- provenance -----------------------------------------------------------
+  // Loaded separately: the stored run result holds the engine's conclusions,
+  // not the statement rows behind them, so this reads the ingested lines.
+  function provenanceCard(run) {
+    var c = card("Provenance",
+      "The rows in this run at this amount, from the statement and the "
+      + "cashbook as they were read. Matched on size, ignoring sign — money "
+      + "out of the bank is negative where the cashbook records it positive.");
+    var body = h("div", {},
+      h("div", { class: "skeleton skeleton-line" }),
+      h("div", { class: "skeleton skeleton-line", style: { width: "70%" } }));
+    c.appendChild(body);
+
+    api("/api/runs/" + run.id + "/lines?amount="
+        + encodeURIComponent(AMOUNT) + "&period=" + encodeURIComponent(PERIOD))
+      .then(function (d) {
+        if (!d || !d.ok) {
+          body.replaceChildren(banner("warn", "Could not read the source rows",
+                                      (d && d.error) || "Unknown reason"));
+          return;
+        }
+        var out = h("div", {});
+        if (d.bank.length) {
+          out.appendChild(sectionTitle("Bank lines (" + d.bank.length + ")"));
+          out.appendChild(table(["Date", "Page", "Narration", "Amount",
+                                 "Running"],
+            d.bank.map(function (l) {
+              return [l.date || "—", l.page == null ? "—" : String(l.page),
+                      l.narration || "—", fmtMoney(l.amount || "0"),
+                      l.running_balance == null ? "—"
+                        : fmtMoney(l.running_balance)];
+            }), [false, false, false, true, true]));
+        }
+        if (d.cashbook.length) {
+          out.appendChild(sectionTitle("Cashbook rows (" + d.cashbook.length + ")"));
+          out.appendChild(table(["Date", "Description", "Category", "Amount"],
+            d.cashbook.map(function (e) {
+              return [e.date || "—", e.description || "—", e.category || "—",
+                      fmtMoney(e.amount || "0")];
+            }), [false, false, false, true]));
+        }
+        if (!d.bank.length && !d.cashbook.length) {
+          out.appendChild(h("div", { class: "empty" },
+            h("b", {}, "No row at this amount"),
+            h("p", {}, "Nothing in " + PERIOD + " matches this size on either "
+                     + "side (" + d.bank_scanned + " bank lines and "
+                     + d.cashbook_scanned + " cashbook rows read). This "
+                     + "variance is not paired one-to-one with a single line — "
+                     + "it is part of the residual worklist.")));
+        }
+        body.replaceChildren(out);
+      })
+      .catch(function (e) {
+        body.replaceChildren(banner("bad", "Provenance failed", e.message));
+      });
+    return c;
+  }
+
+  function sectionTitle(t) {
+    return h("h4", { style: { margin: "16px 0 0", font: "600 11px/1 var(--fm)",
+                              letterSpacing: ".08em", textTransform: "uppercase",
+                              color: "var(--muted)" } }, t);
+  }
+
+  function table(headers, rows, numeric) {
+    return h("div", { class: "tbl" }, h("table", {},
+      h("thead", {}, h("tr", {}, headers.map(function (t, i) {
+        return h("th", { class: numeric[i] ? "n" : "" }, t);
+      }))),
+      h("tbody", {}, rows.map(function (r) {
+        return h("tr", {}, r.map(function (cell, i) {
+          return h("td", { class: (numeric[i] ? "n num" : "") }, cell);
+        }));
+      }))));
+  }
+
+  // ---- ruling ---------------------------------------------------------------
+  // Only what actually happened. The design drew a four-step lifecycle with
+  // invented dates (period-01, -15, -22) presented as fact; on an audit screen
+  // a fabricated timestamp is worse than an absent one.
+  function rulingCard(it) {
+    var c = card("Ruling",
+      "A reviewer's verdict on the explanation above. Accepting stamps it with "
+      + "a name and a time. Rejecting sends the item back to the worklist, so "
+      + "it needs a reason.");
+    var ruled = it.review && it.review.decision;
+
+    if (ruled) {
+      c.appendChild(h("div", { class: "ruled " + it.review.decision },
+        h("b", {}, it.review.decision === "accept"
+                     ? "Accepted" : "Rejected"),
+        h("span", { class: "when" },
+          "by " + (it.review.by || "a reviewer")
+          + (it.review.at ? " · " + it.review.at : ""))));
+      if (it.review.note) {
+        c.appendChild(h("div", { class: "quote" },
+          h("b", {}, "Reviewer's note: "), it.review.note));
+      }
+    }
+
+    if (!it.item_id) {
+      c.appendChild(h("p", { class: "sub", style: { margin: "0" } },
+        "This item has no stable id, so a ruling cannot be attached to it. "
+        + "Re-run the reconciliation to give it one."));
+      return c;
+    }
+
+    var acts = h("div", { class: "acts" });
+    acts.appendChild(h("button", {
+      class: "btn btn-primary", type: "button",
+      onclick: function () { rule(it, "accept", ""); }
+    }, ruled ? "Accept instead" : "Accept the explanation"));
+    acts.appendChild(h("button", {
+      class: "btn btn-danger", type: "button",
+      onclick: function () { askReject(it); }
+    }, ruled ? "Reject instead" : "Reject with a note…"));
+    c.appendChild(acts);
+    return c;
+  }
+
+  function askReject(it) {
+    var ta = h("textarea", { class: "note-ta",
+      placeholder: "Why is this explanation wrong? The next reader sees this.",
+      "aria-label": "Reason for rejecting" });
+    Lux.openModal({
+      title: "Reject this explanation",
+      body: h("div", {},
+        h("p", { style: { margin: "0 0 10px", font: "500 13px/1.5 var(--fb)",
+                          color: "var(--fg-2)" } },
+          "The item returns to the worklist and the month's figures are "
+          + "recomputed, so a rejection needs a reason."),
+        ta),
+      actions: [
+        { label: "Cancel", kind: "ghost",
+          onClick: function () { Lux.closeModal(); } },
+        { label: "Reject", kind: "danger", onClick: function () {
+            var note = ta.value.trim();
+            if (!note) { toast("A reason is required.", "warn"); return; }
+            Lux.closeModal();
+            rule(it, "reject", note);
+          } }
+      ]
+    });
+    setTimeout(function () { ta.focus(); }, 40);
+  }
+
+  function rule(it, decision, note) {
+    api("/api/ruling", { method: "POST", body: {
+      item_id: it.item_id, period: PERIOD, decision: decision, note: note
+    } }).then(function (r) {
+      // The endpoint answers 200 with ok:false for a refused ruling, so the
+      // body has to be read — a bare "saved" toast here would be a lie.
+      if (!r || !r.ok) { toast((r && r.error) || "The ruling was refused.", "bad"); return; }
+      toast(decision === "accept" ? "Accepted." : "Rejected.", "ok");
+      setTimeout(function () { location.reload(); }, 700);
+    }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  // ---- more than one item at this amount ------------------------------------
+  function chooserCard(hits) {
+    var c = card("Several items at this amount",
+      "The address names a period and an amount, and " + hits.length
+      + " items in " + PERIOD + " share it. Pick the one you meant — each has "
+      + "its own item id.");
+    hits.forEach(function (it) {
+      c.appendChild(h("div", { class: "cand" },
+        h("div", {},
+          h("div", { class: "d" }, it.description || "Unreconciled item"),
+          h("div", { class: "m" },
+            (it.item_id || "—") + " · " + (it.side || "—") + " · "
+            + (it.category || "uncategorised")
+            + (it.date ? " · " + it.date : ""))),
+        h("span", { class: "num", style: { font: "600 14px/1 var(--fm)" } },
+          fmtMoney(it.amount || "0"))));
+    });
+    return c;
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+
+    root.appendChild(h("a", { class: "back", href: "/month/" + PERIOD },
+                       "‹ " + (PERIOD || "month")));
+    root.appendChild(h("header", { class: "head" },
+      h("h1", {}, "Item investigation"),
+      h("p", {}, "One unreconciled line, traced back to the statement row and "
+               + "cashbook entry that produced it."),
+      h("span", { class: "ref" },
+        PERIOD ? PERIOD + " · " + fmtMoney(AMOUNT || "0") : "no item named")));
+
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session", state._error));
+      return;
+    }
+    Lux.refreshInbox(state);
+
+    if (!PERIOD || !AMOUNT) {
+      root.appendChild(emptyCard("No item in the address",
+        "This page is opened from a month statement or a run drawer, which "
+        + "supply the period and the amount. Open a month and pick a line."));
+      return;
+    }
+
+    var runs = await api("/api/runs").catch(function () { return { runs: [] }; });
+    var run = pickRun(runs.runs || []);
+    if (!run) {
+      root.appendChild(emptyCard("No run covers " + PERIOD,
+        "Nothing reconciled has been stored for this month yet. Start a run "
+        + "from the chat screen, or open the run history to see what exists."));
+      return;
+    }
+
+    var detail = await api("/api/runs/" + run.id).catch(function (e) {
+      return { ok: false, error: e.message };
+    });
+    if (!detail || !detail.ok) {
+      root.appendChild(emptyCard("Run #" + run.id + " has no stored result",
+        (detail && detail.error) || "The register row exists but its figures "
+        + "were never written."));
+      return;
+    }
+
+    var month = (detail.monthly_results || []).filter(function (m) {
+      return m.period === PERIOD;
+    })[0];
+    if (!month) {
+      var covered = (detail.monthly_results || []).map(function (m) {
+        return m.period;
+      }).join(", ");
+      root.appendChild(emptyCard(PERIOD + " is not in run #" + run.id,
+        "That run covers " + (covered || "no months") + "."));
+      return;
+    }
+
+    var hits = (month.reconciling_items || []).filter(function (it) {
+      return sameAmount(it.amount, AMOUNT);
+    });
+    if (!hits.length) {
+      root.appendChild(emptyCard("No item at this amount in " + PERIOD,
+        "Run #" + run.id + " lists "
+        + (month.reconciling_items || []).length
+        + " item(s) for this month, none of them at "
+        + fmtMoney(AMOUNT) + ". Open the month to see the worklist."));
+      return;
+    }
+
+    var stack = h("div", { class: "stack" });
+    root.appendChild(stack);
+    if (hits.length > 1) stack.appendChild(chooserCard(hits));
+    var it = hits[0];
+    stack.appendChild(itemCard(it, run));
+    stack.appendChild(causeCard(it));
+    stack.appendChild(provenanceCard(run));
+    stack.appendChild(rulingCard(it));
+  })();
+})();
+</script>
+</body>
+</html>
