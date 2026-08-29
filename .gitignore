@@ -24,6 +24,10 @@ data/
 samples/
 output/
 *.db
+# SQLite's WAL sidecars. They appear whenever the server or a test opens the
+# database (connect() sets journal_mode=WAL) and are pure runtime state.
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 
