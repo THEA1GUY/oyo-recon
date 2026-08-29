@@ -540,10 +540,9 @@ def report_page() -> HTMLResponse:
 
 @app.get("/month/{period}", response_class=HTMLResponse)
 def month_page(period: str) -> HTMLResponse:
-    """A month statement owns a real URL, so it survives a hard refresh and can
-    be sent to an auditor. The page is the same SPA; the browser reads the path
-    and renders that month."""
-    return _spa()
+    """One month's reconciliation statement at its own URL. Server-rendered
+    since Phase 4d; the page reads the period back out of its own path."""
+    return _static_page("month-statement.html", what="month statement")
 
 
 def _static_page(name: str, *, what: str) -> HTMLResponse:

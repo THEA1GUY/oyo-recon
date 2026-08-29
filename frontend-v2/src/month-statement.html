@@ -3,665 +3,829 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Month statement · Luxeron</title>
-<link rel="stylesheet" href="assets/luxeron.css">
+<title>Bank reconciliation statement — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
 <style>
-  main{padding:0 28px 80px;max-width:1180px;margin:0 auto}
-  .head{padding:30px 0 18px;display:flex;justify-content:space-between;align-items:flex-end;gap:24px;flex-wrap:wrap;border-bottom:1px solid var(--border-strong)}
-  .head .lhs{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap}
-  .head .period-name{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em;padding:0 6px}
-  .head .step{border:1px solid var(--border);background:var(--surface);cursor:pointer;font:500 13px/1 var(--fb);padding:9px 14px;border-radius:var(--r-pill);white-space:nowrap;color:var(--fg-2)}
-  .head .step:hover:not(:disabled){background:var(--surface-warm);color:var(--fg)}
-  .head .step:disabled{opacity:.4;cursor:not-allowed}
-  .head .back{border:1px solid var(--border);background:var(--surface);cursor:pointer;font:500 13px/1 var(--fb);color:var(--fg-2);padding:9px 14px;border-radius:var(--r-pill);text-decoration:none}
-  .head .back:hover{background:var(--surface-warm)}
-  .head .rhs{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  .tabs{display:flex;gap:6px;padding:14px 0 0}
-  .tab{appearance:none;background:transparent;border:1px solid transparent;cursor:pointer;padding:9px 14px;border-radius:var(--r-pill);font:600 13px/1 var(--fb);color:var(--muted);display:inline-flex;align-items:center;gap:8px;white-space:nowrap;transition:background var(--motion-fast)}
-  .tab:hover{color:var(--fg);background:var(--surface-warm)}
-  .tab[aria-selected="true"]{color:var(--fg);background:var(--surface);border-color:var(--border);box-shadow:var(--elev-ring)}
-  .tab .count{font:600 10.5px/1 var(--fm);background:color-mix(in oklab,var(--warn),white 80%);color:var(--warn);border:1px solid color-mix(in oklab,var(--warn),white 50%);border-radius:6px;padding:3px 6px}
+  main{padding:0 28px 100px;max-width:1120px;margin:0 auto}
+  .back{display:inline-block;margin:24px 0 0;font:500 13px/1 var(--fb);
+        color:var(--muted);text-decoration:none}
+  .back:hover{color:var(--fg)}
 
-  .doc-head{padding:24px 0 20px;display:grid;grid-template-columns:1.4fr 1fr;gap:32px;align-items:flex-start}
-  .doc-head .eyebrow{margin:0 0 8px}
-  .doc-head h2{margin:0 0 10px;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
-  .doc-head .meta{font:500 12.5px/1.7 var(--fm);color:var(--muted);max-width:64ch}
-  .doc-head .right{text-align:right}
-  .doc-head .right .stack{display:flex;flex-direction:column;gap:2px;align-items:flex-end}
-  .doc-head .right .stack b{color:var(--fg);font-weight:600;font-family:var(--fm);font-size:12.5px}
-  @media (max-width:760px){.doc-head{grid-template-columns:1fr}.doc-head .right{text-align:left}.doc-head .right .stack{align-items:flex-start}}
+  .head{padding:10px 0 18px;display:flex;justify-content:space-between;
+        align-items:flex-end;gap:22px;flex-wrap:wrap;
+        border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(24px,3vw,34px)/1.08 var(--fd);
+           letter-spacing:-.025em}
+  .head .org{margin:0 0 4px;font:600 11.5px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .head .meta{margin:8px 0 0;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .head .meta b{color:var(--fg);font-weight:600}
+  .head .actions{display:flex;gap:8px;flex-wrap:wrap}
 
-  .hero{display:flex;justify-content:space-between;align-items:center;gap:28px;padding:24px 28px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-raised);margin-bottom:24px;flex-wrap:wrap}
-  .hero .hc p{margin:0}
-  .hero .hero-cap{font:600 11px/1.5 var(--fm);text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
-  .hero .hero-sub{font:500 14px/1.45 var(--fb);color:var(--fg-2);margin-top:6px !important}
-  .hero .hero-amt{font:700 clamp(36px,4.6vw,48px)/1 var(--fd);letter-spacing:-.025em;font-variant-numeric:tabular-nums;white-space:nowrap}
-  .hero .hero-amt.ok{color:var(--ok)}
-  .hero .hero-amt.bad{color:var(--bad)}
-  .hero .hero-amt.warn{color:var(--warn)}
-  .hero .hero-link{border:none;background:none;cursor:pointer;padding:6px 0;font:600 13px/1 var(--fb);color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-  .hero .hero-link:hover{color:var(--accent-active)}
+  /* Tabs */
+  .tabs{display:flex;gap:3px;margin:20px 0 0;background:var(--surface-warm);
+        border-radius:var(--r-pill);padding:3px;width:max-content;max-width:100%;
+        flex-wrap:wrap}
+  .tabs button{padding:8px 15px;font:600 12.5px/1 var(--fb);color:var(--muted);
+               border-radius:var(--r-pill);background:transparent;
+               display:inline-flex;align-items:center;gap:7px}
+  .tabs button:hover{color:var(--fg)}
+  .tabs button[aria-selected="true"]{background:var(--fg);color:var(--bg)}
+  .tabs .count{min-width:18px;padding:0 5px;height:17px;border-radius:9px;
+               background:var(--bad);color:var(--accent-on);
+               font:700 10.5px/17px var(--fm);text-align:center}
+  .tabs button[aria-selected="true"] .count{background:var(--bg);color:var(--fg)}
+  .panel{margin-top:22px}
+  .panel[hidden]{display:none}
 
-  .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:24px 0 0}
-  .so-step{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;border-left:3px solid var(--warn)}
-  .so-step.done{border-left-color:var(--ok)}
-  .so-step b{display:block;font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
-  .so-step span{color:var(--fg);font:500 13px/1.4 var(--fb)}
-  .so-step .when{font:500 11px/1.3 var(--fm);color:var(--muted);margin-top:4px;display:block}
+  /* The headline figure */
+  .hero{display:flex;justify-content:space-between;align-items:center;gap:24px;
+        flex-wrap:wrap;padding:22px 24px;border-radius:var(--r-lg);
+        background:var(--surface);border:1px solid var(--border);
+        box-shadow:var(--elev-ring)}
+  .hero .cap{margin:0;font:600 11px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .hero .sub{margin:8px 0 0;font:500 13.5px/1.55 var(--fb);color:var(--fg-2);
+             max-width:62ch}
+  .hero .amt{font:700 clamp(26px,3.4vw,36px)/1.05 var(--fd);
+             font-variant-numeric:tabular-nums;letter-spacing:-.03em;
+             white-space:nowrap}
+  .hero .amt.bad{color:var(--bad)}
+  .hero .amt.ok{color:var(--ok)}
+  .hero .amt.warn{color:var(--warn)}
 
-  /* Section list A-H */
-  .sec-list{list-style:none;margin:0;padding:0}
-  .sec{display:grid;grid-template-columns:48px 1fr auto minmax(160px,auto);gap:6px 18px;align-items:baseline;padding:14px 0 13px;border-bottom:1px solid var(--border-soft)}
-  .sec.derived{border-top:1px solid var(--border-strong)}
-  .sec.final{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--elev-raised);padding:20px 22px;margin:14px 0 0;display:grid;grid-template-columns:48px 1fr auto minmax(160px,auto);gap:6px 18px;align-items:baseline}
-  .sec.final .sec-letter{font-size:20px;color:var(--accent)}
-  .sec-letter{font:600 18px/1 var(--fd);color:var(--accent);font-family:var(--fd)}
-  .sec-label{font:500 15px/1.35 var(--fb);color:var(--fg)}
-  .sec-note{font:500 11.5px/1.5 var(--fm);color:var(--muted);margin-top:4px}
-  .drill{justify-self:end;border:1px solid var(--border);background:var(--surface);cursor:pointer;font:600 12px/1 var(--fm);color:var(--fg-2);padding:7px 12px;border-radius:var(--r-pill);white-space:nowrap;transition:background var(--motion-fast),transform var(--motion-fast)}
-  .drill:hover{background:var(--surface-warm);color:var(--fg);transform:translateY(-1px)}
-  .amount{text-align:right;font-family:var(--fm);font-variant-numeric:tabular-nums;font-size:16px;font-weight:600;white-space:nowrap}
-  .amount.neg{color:var(--bad)}
+  /* The A–H statement */
+  .sec-list{list-style:none;margin:20px 0 0;padding:0;background:var(--surface);
+            border:1px solid var(--border);border-radius:var(--r-lg);
+            overflow:hidden;box-shadow:var(--elev-ring)}
+  .sec{display:grid;grid-template-columns:34px 1fr auto;gap:14px;
+       align-items:baseline;padding:15px 20px;
+       border-bottom:1px solid var(--border-soft)}
+  .sec:last-child{border-bottom:none}
+  .sec-letter{font:600 12px/1.4 var(--fm);color:var(--muted)}
+  .sec-label{font:500 14px/1.4 var(--fb);color:var(--fg)}
+  .sec-note{margin-top:4px;font:500 12px/1.5 var(--fm);color:var(--muted)}
+  .sec .amount{font:600 15px/1.3 var(--fm);font-variant-numeric:tabular-nums;
+               color:var(--fg);white-space:nowrap;text-align:right}
+  .sec.derived{background:var(--surface-warm)}
+  .sec.derived .sec-label{font-weight:600}
+  .sec.final{background:var(--surface-warm);border-top:2px solid var(--border-strong)}
+  .sec.final .sec-label{font:600 15px/1.4 var(--fd)}
+  .sec.final .amount{font-size:17px}
+  .sec .amount.neg{color:var(--bad)}
+  .sec .amount.ok{color:var(--ok)}
+  .sec .amount.muted{color:var(--muted)}
 
-  /* Schedules + Investigation */
-  .sched{padding:32px 0 6px}
-  .sched h3{margin:0 0 4px;font:600 20px/1.2 var(--fd);letter-spacing:-.01em}
-  .sched .cap{margin:0 0 12px;font:500 12px/1.5 var(--fm);color:var(--muted)}
-  .sched table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);overflow:hidden;box-shadow:var(--elev-ring)}
-  .sched th{font:600 11px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:left;padding:12px 14px 10px;background:var(--surface-warm);border-bottom:1px solid var(--border)}
-  .sched td{padding:12px 14px;border-bottom:1px solid var(--border-soft);vertical-align:baseline;font-size:14px}
-  .sched th.n,.sched td.n{text-align:right}
-  .sched td.n{font-family:var(--fm);font-variant-numeric:tabular-nums;font-size:14.5px;white-space:nowrap}
-  .sched tr.total td{border-top:1px solid var(--border-strong);border-bottom:none;font-weight:650;padding-top:13px;background:var(--surface-warm)}
-  .sched tr.total td.n{font-size:15.5px}
-  .sched tr:last-child td{border-bottom:none}
-  .inv-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:28px;box-shadow:var(--elev-raised);margin:18px 0 0}
-  .inv-head{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap}
-  .inv-head h4{margin:8px 0 0;font:600 22px/1.25 var(--fd);letter-spacing:-.015em}
-  .inv-ref{font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
-  .inv-amt .amt{font:700 26px/1.05 var(--fd);font-variant-numeric:tabular-nums;color:var(--bad);letter-spacing:-.02em;white-space:nowrap}
-  .inv-amt .dir{display:block;margin-top:6px;font:600 11px/1 var(--fm);color:var(--bad);letter-spacing:.08em;text-transform:uppercase}
-  .inv-body{columns:2;column-gap:40px;margin-top:22px}
-  .inv-body h5{margin:0 0 8px;font:600 10.5px/1 var(--fm);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-  .tl{list-style:none;margin:0;padding:0;font-size:13.5px}
-  .tl li{padding:6px 0 6px 18px;position:relative;border-left:1px solid var(--border-soft);margin-left:5px}
-  .tl li::before{content:"";position:absolute;left:-4px;top:10px;width:8px;height:8px;border-radius:50%;background:var(--fg)}
-  .tl p{margin:0}
-  .tl .d{font:600 11.5px/1.3 var(--fm);color:var(--muted)}
-  .evi{list-style:none;margin:0;padding:0;font-size:13.5px}
-  .evi li{padding:6px 0;border-bottom:1px solid var(--border-soft)}
-  .evi li:last-child{border-bottom:none}
-  .evi .y{color:var(--ok);font-weight:650}
-  .evi .w{color:var(--warn);font-weight:650}
+  /* Schedules */
+  .sched{margin:0 0 20px;background:var(--surface);border:1px solid var(--border);
+         border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--elev-ring)}
+  .sched > h3{margin:0;padding:16px 20px 4px;font:600 15px/1.3 var(--fd)}
+  .sched > p.cap{margin:0;padding:0 20px 14px;font:500 12.5px/1.5 var(--fm);
+                 color:var(--muted)}
+  table{width:100%;border-collapse:collapse}
+  th{font:600 10.5px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;
+     color:var(--muted);text-align:left;padding:10px 20px;
+     background:var(--surface-warm);border-top:1px solid var(--border-soft)}
+  th.n,td.n{text-align:right}
+  td{padding:11px 20px;border-top:1px solid var(--border-soft);
+     font:500 13px/1.45 var(--fb);vertical-align:top}
+  td.num{font-family:var(--fm);font-variant-numeric:tabular-nums}
+  tfoot td{background:var(--surface-warm);font-weight:600}
+  tr.tot td{background:var(--surface-warm);font:600 13px/1.4 var(--fm)}
 
-  /* Print certification */
-  .cert{margin-top:24px;padding:18px 22px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);font:500 12.5px/1.6 var(--fb);color:var(--fg-2)}
-  .sigs{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:14px}
-  .sigs .cell{padding-top:34px;border-top:1px solid var(--border-strong)}
-  .sigs .cell b{display:block;font:600 12.5px/1.2 var(--fd);margin-top:6px}
-  .sigs .cell .role{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:2px}
-  .sigs .cell .dt{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:6px}
+  /* Investigation */
+  .narr{padding:18px 20px;background:var(--surface);border:1px solid var(--border);
+        border-radius:var(--r-lg);box-shadow:var(--elev-ring);margin:0 0 20px}
+  .narr h3{margin:0 0 8px;font:600 15px/1.3 var(--fd)}
+  .narr p{margin:0;font:500 13.5px/1.6 var(--fb);color:var(--fg-2)}
+  .plan{margin:14px 0 0;padding-left:20px}
+  .plan li{margin:7px 0;font:500 13px/1.55 var(--fb);color:var(--fg-2)}
+  .plan li b{color:var(--fg);font-weight:600}
 
-  /* Drawer */
-  .dw-ai{border-top:1px solid var(--border-soft);background:var(--surface-warm);padding:18px 26px 22px;display:flex;flex-direction:column;gap:10px}
-  .dw-ai-head{display:flex;align-items:center;gap:10px;font:600 11.5px/1 var(--fm);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
-  .dw-ai-dot{width:7px;height:7px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 3px color-mix(in oklab,var(--warn),white 60%)}
-  .dw-ai-q{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
-  .dw-ai-q li{font:500 12px/1.2 var(--fb);padding:7px 11px;border:1px solid var(--border-strong);background:var(--surface);border-radius:14px;cursor:pointer;color:var(--fg);transition:background var(--motion-fast),border-color var(--motion-fast)}
-  .dw-ai-q li:hover{background:var(--surface-warm);border-color:var(--fg)}
-  .dw-ai-input{display:flex;gap:6px}
-  .dw-ai-input input{flex:1;border:1px solid var(--border-strong);background:var(--bg);border-radius:14px;padding:9px 12px;font:500 13px/1.3 var(--fb);color:var(--fg);outline:none;min-width:0}
-  .dw-ai-input input:focus{border-color:var(--accent)}
-  .dw-ai-input button{background:var(--fg);color:var(--bg);border:1px solid var(--fg);border-radius:14px;padding:9px 14px;font:600 12.5px/1 var(--fb);cursor:pointer}
-  .dw-ai-input button:hover{background:var(--accent-active);border-color:var(--accent-active)}
-  .dw-ai-out{margin-top:8px;padding:12px 14px;background:var(--bg);border:1px solid var(--border);border-radius:12px;font:500 13px/1.5 var(--fb);color:var(--fg)}
-  .dw-ai-out .cite{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:8px;display:block}
-  .dw-foot{border-top:1px solid var(--border-soft);padding:14px 26px;display:flex;justify-content:space-between;align-items:center;background:var(--surface)}
-  .dw-actions{display:flex;gap:8px}
+  /* Out-of-period rulings */
+  .window{background:var(--surface);border:1px solid var(--border);
+          border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:20px;
+          margin:0 0 20px}
+  .window > h3{margin:0 0 6px;font:600 15px/1.3 var(--fd)}
+  .window .det{margin:10px 0 0;padding:12px 14px;background:var(--surface-warm);
+               border-radius:12px;font:500 12.5px/1.6 var(--fb);color:var(--fg-2)}
+  .window .restate{margin:14px 0 0;padding:11px 14px;border-radius:12px;
+                   background:var(--warn-soft);color:var(--warn);
+                   font:600 12.5px/1.5 var(--fb)}
+  .choice{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;
+          padding:14px 0;border-top:1px solid var(--border-soft)}
+  .choice .what{font:500 13.5px/1.45 var(--fb);color:var(--fg)}
+  .choice .what b{font-family:var(--fm);font-weight:600}
+  .choice .why{margin-top:4px;font:500 12px/1.5 var(--fm);color:var(--muted)}
+  .choice .seg{display:inline-flex;gap:3px;background:var(--surface-warm);
+               border-radius:var(--r-pill);padding:3px}
+  .choice .seg button{padding:7px 13px;font:600 12.5px/1 var(--fb);
+                      color:var(--muted);border-radius:var(--r-pill);
+                      background:transparent}
+  .choice .seg button:hover{color:var(--fg)}
+  .choice .seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+  .trail{margin:16px 0 0;font:500 12px/1.6 var(--fm);color:var(--muted)}
+  .trail b{color:var(--fg);font-weight:600}
+  .note-ta{width:100%;min-height:88px;padding:10px 12px;border-radius:12px;
+           border:1px solid var(--border);background:var(--surface);
+           color:var(--fg);font:500 13px/1.5 var(--fb);resize:vertical}
+  .note-ta:focus{outline:none;border-color:var(--accent);
+                 box-shadow:var(--focus-soft)}
 
-  /* Ruling cards */
-  .rulings{display:flex;flex-direction:column;gap:8px;margin-top:18px}
-  .ruling{display:grid;grid-template-columns:1fr auto;gap:14px;padding:14px 16px;background:var(--surface);border:1px solid var(--border-soft);border-radius:14px;transition:transform var(--motion-base) var(--ease-standard),opacity var(--motion-base),background var(--motion-base);transform-origin:center}
-  .ruling + .ruling{margin-top:0}
-  .ruling.removing{opacity:0;transform:translateX(40px) scale(.98);pointer-events:none}
-  .ruling.accepted{background:var(--ok-soft);border-color:color-mix(in oklab,var(--ok),white 60%)}
-  .ruling.rejected{background:var(--bad-soft);border-color:color-mix(in oklab,var(--bad),white 55%)}
-  .ruling .label{font:600 13.5px/1.3 var(--fd);color:var(--fg)}
-  .ruling .ref{font:500 11.5px/1.3 var(--fm);color:var(--muted);margin-top:3px;font-family:var(--fm)}
-  .ruling .root{margin:6px 0 0;font:500 12.5px/1.4 var(--fb);color:var(--fg-2)}
-  .ruling .action{margin:6px 0 0;font:500 12px/1.4 var(--fm);color:var(--muted)}
-  .ruling .amount{font:600 16px/1.1 var(--fd);color:var(--fg);font-variant-numeric:tabular-nums;align-self:start}
-  .ruling .btns{display:flex;gap:6px;margin-top:8px}
-  .ruling .stamp{font:500 11.5px/1 var(--fm);color:var(--muted);margin-top:6px;display:flex;align-items:center;gap:6px}
-  .ruling .stamp b{color:var(--fg);font-weight:600}
+  /* Sign-off */
+  .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;
+           margin:22px 0 0}
+  .so{padding:14px 16px;background:var(--surface-warm);border-radius:12px}
+  .so b{display:block;font:600 11px/1 var(--fm);color:var(--muted);
+        letter-spacing:.08em;text-transform:uppercase}
+  .so .v{margin-top:7px;font:500 13.5px/1.4 var(--fb);color:var(--fg)}
+  .so .w{margin-top:3px;font:500 12px/1.4 var(--fm);color:var(--muted)}
 
-  .preflight-fail{margin:18px 0 0;padding:14px 18px;background:var(--bad-soft);border:1px solid color-mix(in oklab,var(--bad),white 55%);color:var(--fg-2);border-radius:var(--r-md);font:500 13.5px/1.5 var(--fb)}
-  .preflight-fail b{color:var(--fg);font-weight:600}
+  .cert{display:none}
+  .sigs{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:26px}
+  .sigs .cell{border-top:1px solid #000;padding-top:8px;
+              font:500 11px/1.6 var(--fm)}
 
-  @media (max-width:760px){
-    .sec, .sec.final{grid-template-columns:36px 1fr auto}
-    .sec-note{grid-column:2/4}
-    .drill{grid-column:2/4;justify-self:start;margin-top:2px}
-    .inv-body{columns:1}
-    .sigs{grid-template-columns:1fr}
-    .signoff{grid-template-columns:1fr}
-  }
   @media print{
-    .no-print,.topbar,.tabs,.toast-host,.drill,.inv-foot,.btn{display:none !important}
-    body{background:#fff}
-    .sec.final{border:none;box-shadow:none;background:transparent;padding:0}
+    .tabs,.head .actions,.back,.signoff,.window .choice .seg{display:none !important}
+    .panel[hidden]{display:block !important}
+    .panel{page-break-before:always}
+    .panel:first-of-type{page-break-before:auto}
+    .cert{display:block;margin-top:30px;font:500 12px/1.7 var(--fm)}
+    .hero,.sec-list,.sched,.narr,.window{box-shadow:none}
+  }
+  @media (max-width:760px){
+    .signoff,.sigs{grid-template-columns:1fr}
+    .sec{grid-template-columns:26px 1fr;row-gap:6px}
+    .sec .amount{grid-column:2;text-align:left}
+    .choice{grid-template-columns:1fr}
+    th,td{padding-left:14px;padding-right:14px}
   }
 </style>
 </head>
 <body>
 <div id="app-shell"></div>
 <main id="app"></main>
-<div class="toast-host"></div>
-<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Provenance">
-  <div class="dw-head">
-    <div>
-      <p class="eyebrow muted" id="dw-kicker"></p>
-      <h3 id="dw-title"></h3>
-    </div>
-    <div style="display:flex;align-items:center;gap:6px">
-      <button class="btn btn-sm" id="dw-ai-toggle" aria-pressed="false" aria-controls="dw-ai" data-od-id="drawer-ai-toggle" style="background:transparent;border:1px solid var(--border);color:var(--fg);padding:8px 12px">Ask AI</button>
-      <button class="iconbtn" id="dw-close" aria-label="Close" style="width:36px;height:36px;min-width:36px">
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
-      </button>
-    </div>
-  </div>
-  <div class="dw-body" id="dw-body"></div>
-  <div class="dw-ai" id="dw-ai" hidden>
-    <div class="dw-ai-head"><span class="dw-ai-dot"></span><b>Ask the accountant about this</b></div>
-    <ul class="dw-ai-q" id="dw-ai-q"></ul>
-    <div class="dw-ai-input">
-      <input id="dw-ai-text" type="text" placeholder="Type a question — every answer cites a line item.">
-      <button id="dw-ai-ask" type="button">Ask</button>
-    </div>
-    <div class="dw-ai-out" id="dw-ai-out" hidden></div>
-  </div>
-  <div class="dw-foot" id="dw-foot" hidden>
-    <div class="dw-actions" id="dw-actions"></div>
-  </div>
-</aside>
-<div class="scrim" id="scrim"></div>
-<div class="modal-wrap" id="modal-wrap">
-  <div class="modal">
-    <h3 id="modal-title">Post reversal entry?</h3>
-    <p id="modal-text"></p>
-    <div class="modal-actions">
-      <button class="btn btn-ghost" id="modal-cancel">Cancel</button>
-      <button class="btn btn-primary" id="modal-confirm">Post for approval</button>
-    </div>
-  </div>
-</div>
-
-<script src="assets/luxeron.js"></script>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
 <script>
-(async function(){
-  const {h,$,esc,api,toast,banner,fmtMoney,fmtInt} = Lux;
-  try {
-  await Lux.mountShell({target: $("#app-shell"), nav:[
-    {href:"app.html", label:"Home", match:["app.html"]},
-    {href:"runs-history.html", label:"Run history", match:["runs-history.html"]},
-    {href:"settings.html", label:"Settings", match:["settings.html"]},
-  ]});
-  const root = $("#app");
-  const [state, runs] = await Promise.all([api("/api/state").catch(e=>({error:e.message})), api("/api/runs").catch(()=>({runs:[]}))]);
-  if (state.error){ root.appendChild(banner("bad","Could not load", state.error)); return; }
-  Lux.refreshInbox(state);
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast, fmtMoney = Lux.fmtMoney;
 
-  // Static-preview: pick a real run from the seed so the page is never empty.
-  const run = (runs.runs||[])[0];
-  if (!run){ root.appendChild(banner("warn","No runs yet","The system has not produced a run for this period yet.")); return; }
-  const detail = await api("/api/runs/"+run.run_id).catch(()=>null);
-  if (!detail || !detail.monthly_results || !detail.monthly_results.length){
-    root.appendChild(banner("warn","No monthly data","Run a reconciliation first to see this statement."));
-    return;
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  var m = location.pathname.match(/^\/month\/([^/]+)\/?$/);
+  var PERIOD = m ? decodeURIComponent(m[1]) : "";
+
+  /** Is this money string zero? Tested on the STRING — "0.00", "-0.00" and "0"
+   *  are all nothing. Parsing to a float to compare against 0 is how a signed
+   *  figure picks up dust. */
+  function isZero(s) {
+    return s == null || s === "" || /^-?0*(\.0*)?$/.test(String(s).trim());
   }
-  const monthList = (detail.monthly_results||[]).map(m=>m.period).sort();
-  const urlPeriod = (location.pathname.match(/\/month\/([\d-]+)/)||[])[1] ||
-                    new URLSearchParams(location.search).get("month");
-  let period = urlPeriod && monthList.includes(urlPeriod) ? urlPeriod : monthList[monthList.length-1];
-  if (!urlPeriod || (urlPeriod && !monthList.includes(urlPeriod))){
-    const notice = h("div",{class:"preview-default no-print", style:{
-      margin:"14px 0 0", padding:"10px 14px",
-      background:"color-mix(in oklab, var(--warn), white 86%)",
-      border:"1px solid color-mix(in oklab, var(--warn), white 60%)",
-      borderRadius:"12px", font:"500 12.5px/1.4 var(--fb)", color:"var(--fg-2)"
-    }},
-      h("b",{style:{color:"var(--fg)"}}, "Showing "), period, " (most recent month with data). ",
-      h("a",{href:"month-statement.html?month="+period, style:{color:"var(--accent)"}}, "Open this month")
-    );
-    root.appendChild(notice);
+
+  function isNeg(s) { return String(s == null ? "" : s).trim().charAt(0) === "-"; }
+
+  /** Drop a leading minus for display inside a "Less:" row, where the label
+   *  already carries the direction. */
+  function mag(s) {
+    var t = String(s == null ? "0" : s).trim();
+    return t.charAt(0) === "-" ? t.slice(1) : t;
   }
-  const month = (detail.monthly_results||[]).find(m=>m.period===period);
 
-  // ------- Header -------
-  const idx = monthList.indexOf(period);
-  const prev = monthList[idx-1], next = monthList[idx+1];
-  const head = h("header",{class:"head no-print"},
-    h("div",{class:"lhs"},
-      h("a",{class:"back", href:"runs-history.html"}, "‹ Run history"),
-      h("div",{style:{display:"flex",alignItems:"center",gap:6,background:"var(--surface)",border:"1px solid var(--border)",borderRadius:"var(--r-pill)",padding:4}},
-        h("button",{class:"step",type:"button", disabled:!prev, onclick:()=>prev&&(location.href="month-statement.html?month="+prev)}, "‹ "+(prev||"Prev")),
-        h("h1",{class:"period-name"}, period),
-        h("button",{class:"step",type:"button", disabled:!next, onclick:()=>next&&(location.href="month-statement.html?month="+next)}, (next||"Next")+" ›"),
-      )
-    ),
-    h("div",{class:"rhs"},
-      statusChip(month),
-      h("button",{class:"btn btn-primary",onclick:()=>window.print()}, "Print statement")
-    )
-  );
-  root.appendChild(head);
+  var SEV = { clean: "ok", attention: "warn", severe: "bad", broken: "bad" };
 
-  // Tabs
-  const tabs = h("nav",{class:"tabs no-print", role:"tablist"},
-    h("button",{class:"tab","data-tab":"statement",role:"tab","aria-selected":"true"}, "Statement"),
-    h("button",{class:"tab","data-tab":"schedules",role:"tab","aria-selected":"false"}, "Schedules"),
-    h("button",{class:"tab","data-tab":"investigation",role:"tab","aria-selected":"false"},
-      "Investigation",
-      month.status!=="RECONCILED" ? h("span",{class:"count"}, String((month.exceptions||[]).length || "1")) : null
-    )
-  );
-  root.appendChild(tabs);
+  /** Is this item still open?
+   *
+   *  ONE definition, matching `recompute_month_metrics` in service.py exactly,
+   *  because that function's count is what the statement's own figures are
+   *  derived from. An earlier version of this page had two definitions — a
+   *  narrow one for the tab badge and a looser one for the worklist table — so
+   *  the badge said 2 while the table listed 5 items directly beneath it.
+   *
+   *  Items with a "Confirm …" action (timing items awaiting the next month's
+   *  statement) are NOT open: the engine has explained them, and they are
+   *  listed in Schedules 1 and 2 with that action against them.
+   */
+  function isOpen(it) {
+    var wasOpen = String(it.root_cause || "").indexOf("no explanation yet") === 0;
+    return (wasOpen && it.status !== "EXPLAINED") || it.status === "UNEXPLAINED";
+  }
 
-  // ------- Statement panel -------
-  const docHead = h("section",{class:"doc-head"},
-    h("div",{},
-      h("p",{class:"eyebrow"}, "Oyo State Board of Internal Revenue"),
-      h("h2",{},"Bank Reconciliation Statement"),
-      h("p",{class:"meta"}, "Running Cost Account · Zenith Bank Plc · Current A/C 1012····7890  ·  Fiscal year "+period.split("-")[0]+"  ·  Figures in Nigerian naira (₦)")
-    ),
-    h("div",{class:"right"},
-      h("div",{class:"stack"},
-        h("span",{}, "Ref ", h("b",{}, detail.run_id || "—")),
-        h("span",{}, "Closing date ", h("b",{}, period+"-28")),
-        h("span",{}, "Prepared by ", h("b",{}, "A. O. Adeyemi"), ", Reconciliation Desk")
-      )
-    )
-  );
-  const hero = h("section",{class:"hero"},
-    h("div",{class:"hc"},
-      h("p",{class:"hero-cap"}, "Section H · Unreconciled difference"),
-      h("p",{class:"hero-sub"}, month.status==="RECONCILED"
-        ? "Books equal bank once timing items and charges are applied."
-        : "Books above bank by "+fmtMoney(month.unexplained_gross||0)+" — under investigation.")
-    ),
-    h("div",{style:{display:"flex",alignItems:"center",gap:22,flexWrap:"wrap"}},
-      h("div",{class:"hero-amt "+(Number(month.unexplained_gross)>0?"bad":"ok")},
-        Number(month.unexplained_gross)>0 ? ("▲ "+fmtMoney(month.unexplained_gross)) : (fmtMoney(0)+"  ✓ Tied")
-      ),
-      h("button",{class:"hero-link",type:"button",onclick:()=>switchTab("investigation")}, "How this is explained ›")
-    )
-  );
+  function statusChip(month) {
+    var st = month.status || "—";
+    var cls = st === "RECONCILED" ? "chip-ok"
+            : st === "MATERIAL" ? "chip-bad" : "chip-warn";
+    return h("span", { class: "chip " + cls }, st.toLowerCase());
+  }
 
-  // Build A-H rows from month result
-  const A = month.bank_closing;
-  const E = month.cashbook_closing;
-  const outDep = month.outstanding_deposits || 0;
-  const outPay = month.outstanding_payments || 0;
-  const unrecCred = month.unrecorded_bank_credits || 0;
-  const unrecDeb = month.unrecorded_bank_debits || 0;
-  const D = Number(A) + Number(outDep) - Number(outPay);
-  const G = Number(E) - Number(unrecCred) - Number(unrecDeb);
-  const H = Number(G) - Number(D);
-  const rec = detail;
+  // ---- the A–H statement ----------------------------------------------------
+  // Every figure is the ENGINE's. The design mock recomputed the adjusted
+  // balances in the browser from floats, which breaks the project's hardest
+  // rule (money is arithmetic on Decimals, server-side) and would let the
+  // statement disagree with the workbook it is meant to reproduce.
+  function row(letter, label, note, amount, kind) {
+    return h("li", { class: "sec" + (kind && kind.cls ? " " + kind.cls : "") },
+      h("span", { class: "sec-letter" }, letter),
+      h("div", {},
+        h("div", { class: "sec-label" }, label),
+        note ? h("div", { class: "sec-note" }, note) : null),
+      h("span", { class: "amount " + ((kind && kind.tone) || "") },
+        (kind && kind.text) || fmtMoney(amount || "0")));
+  }
 
-  const sec = h("ol",{class:"sec-list","data-od-id":"statement-list", style:{listStyle:"none",margin:0,padding:0}},
-    h("li",{class:"sec", "data-od-id":"row-a"},
-      h("span",{class:"sec-letter"},"A"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Balance per bank statement"),
-        h("div",{class:"sec-note"}, month.bank_credits+" credits · "+month.bank_debits+" debits during the month")
-      ),
-      h("button",{class:"drill","data-drill":"a"}, "Movement ›"),
-      h("span",{class:"amount"}, fmtMoney(A))
-    ),
-    h("li",{class:"sec","data-od-id":"row-b"},
-      h("span",{class:"sec-letter"},"B"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Add: lodgements not yet credited by the bank"),
-        h("div",{class:"sec-note"}, "Schedule 2")
-      ),
-      h("button",{class:"drill","data-drill":"b"}, "Items ›"),
-      h("span",{class:"amount"}, fmtMoney(outDep))
-    ),
-    h("li",{class:"sec","data-od-id":"row-c"},
-      h("span",{class:"sec-letter"},"C"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Less: unpresented cheques and transfers"),
-        h("div",{class:"sec-note"}, "Schedule 1")
-      ),
-      h("button",{class:"drill","data-drill":"c"}, "Items ›"),
-      h("span",{class:"amount "+(Number(outPay)>0?"neg":"")}, "("+fmtMoney(outPay)+")")
-    ),
-    h("li",{class:"sec derived","data-od-id":"row-d"},
-      h("span",{class:"sec-letter"},"D"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Adjusted bank balance"),
-        h("div",{class:"sec-note"}, "= A − C + B")
-      ),
-      h("button",{class:"drill","data-drill":"d"},"Working ›"),
-      h("span",{class:"amount"}, fmtMoney(D))
-    ),
-    h("li",{class:"sec","data-od-id":"row-e"},
-      h("span",{class:"sec-letter"},"E"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Balance per cashbook"),
-        h("div",{class:"sec-note"}, month.cashbook_credits+" receipts · "+month.cashbook_payments+" payments")
-      ),
-      h("button",{class:"drill","data-drill":"e"},"Movement ›"),
-      h("span",{class:"amount"}, fmtMoney(E))
-    ),
-    h("li",{class:"sec","data-od-id":"row-f"},
-      h("span",{class:"sec-letter"},"F"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Less: bank charges not yet recorded in the books"),
-        h("div",{class:"sec-note"}, "Schedule 3")
-      ),
-      h("button",{class:"drill","data-drill":"f"},"Items ›"),
-      h("span",{class:"amount "+(Number(unrecDeb)>0?"neg":"")}, "("+fmtMoney(unrecDeb)+")")
-    ),
-    h("li",{class:"sec derived","data-od-id":"row-g"},
-      h("span",{class:"sec-letter"},"G"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Adjusted cashbook balance"),
-        h("div",{class:"sec-note"}, "= E − F")
-      ),
-      h("button",{class:"drill","data-drill":"g"},"Working ›"),
-      h("span",{class:"amount"}, fmtMoney(G))
-    ),
-    h("li",{class:"sec final","data-od-id":"row-h"},
-      h("span",{class:"sec-letter"},"H"),
-      h("div",{},
-        h("div",{class:"sec-label"},"Unreconciled difference (G − D)"),
-        h("div",{class:"sec-note"}, Number(H)!==0 ? ("under investigation · "+h("button",{class:"drill",type:"button",onclick:()=>switchTab("investigation")}, "Explain ›")) : "no difference — books and bank agree")
-      ),
-      h("span",{style:{width:0}}),
-      h("span",{class:"amount "+(Number(H)!==0?"neg":"ok")}, Number(H)!==0?("▲ ("+fmtMoney(H)+")"):(fmtMoney(0)+"  ✓ Tied"))
-    )
-  );
+  function statementRows(month) {
+    var list = h("ol", { class: "sec-list" });
 
-  const signoff = h("section",{class:"signoff no-print"},
-    h("div",{class:"so-step"}, h("b",{},"Prepared"), h("span",{},"Draft complete "+period+"-28"), h("span",{class:"when"},"A. O. Adeyemi")),
-    h("div",{class:"so-step"}, h("b",{},"Reviewed"), h("span",{},"Awaiting reconciliation close"), h("span",{class:"when"},"F. A. Ogundipo")),
-    h("div",{class:"so-step done"}, h("b",{},"Approved"), h("span",{},"Locked until reviewed"), h("span",{class:"when"},"—"))
-  );
+    list.appendChild(row("A", "Balance per bank statement",
+      fmtMoney(month.bank_credits || "0") + " in · "
+      + fmtMoney(month.bank_debits || "0") + " out · "
+      + (month.bank_line_count || 0) + " lines read",
+      month.bank_closing));
 
-  const cert = h("section",{class:"cert print-only"},
-    h("p",{},"We certify that the foregoing statement truly presents the reconciliation of the balances shown by the bank statement and the cashbook of the Running Cost Account for the month concerned, and that every unreconciled difference is disclosed herein."),
-    h("div",{class:"sigs"},
-      h("div",{class:"cell"}, h("b",{},"A. O. Adeyemi"), h("div",{class:"role"},"Prepared by · Reconciliation Desk"), h("div",{class:"dt"},"Date: …………………")),
-      h("div",{class:"cell"}, h("b",{},"F. A. Ogundipo"), h("div",{class:"role"},"Reviewed by · Head, Finance & Accounts"), h("div",{class:"dt"},"Date: …………………")),
-      h("div",{class:"cell"}, h("b",{},"O. M. Ladipo"), h("div",{class:"role"},"Approved by · Director, Finance & Accounts"), h("div",{class:"dt"},"Date: …………………"))
-    )
-  );
+    list.appendChild(row("B", "Add: lodgements not yet credited by the bank",
+      "Money the office banked that the statement had not picked up by close"
+      + " — Schedule 2",
+      month.outstanding_deposits));
 
-  const statement = h("section",{class:"panel","data-od-id":"panel-statement", role:"tabpanel"},
-    docHead, hero, sec, signoff, cert
-  );
+    list.appendChild(row("C", "Less: unpresented cheques and transfers",
+      "Written in the cashbook, not yet debited by the bank — Schedule 1",
+      null,
+      { tone: isZero(month.outstanding_payments) ? "" : "neg",
+        text: "(" + fmtMoney(mag(month.outstanding_payments)) + ")" }));
 
-  // ------- Schedules panel -------
-  const schPanel = h("section",{class:"panel","data-od-id":"panel-schedules", role:"tabpanel", hidden:true},
-    h("div",{class:"sched","data-od-id":"schedule-unpresented"},
-      h("h3",{},"Schedule 1 — Unpresented cheques & transfers"),
-      h("p",{class:"cap"}, "Recorded in the cashbook; not yet debited by the bank at close · Section C"),
-      schedulesTable(["CHQ 004512","Halima Nig. Enterprises — office equipment","26 Jun","—","2450000"],
-        ["CHQ 004517","State Printers Ltd — gazette & forms","27 Jun","Presented 02 Jul","1875400"],
-        ["CHQ 004519","Jide Oladipo — travel claims, zonal inspection","29 Jun","—","312700"],
-        ["CHQ 004520","IBEDC — electricity, headquarters","30 Jun","—","1042800"],
-        ["CHQ 004526","Kwararafa Builders — Zonal Office renovation, Ogbomoso","30 Jun","—","4584000"]
-      , "Total", 10264900, true)
-    ),
-    h("div",{class:"sched","data-od-id":"schedule-uncredited"},
-      h("h3",{},"Schedule 2 — Lodgements not yet credited"),
-      h("p",{class:"cap"}, "Entered in the cashbook; not yet shown on the bank statement at close · Section B"),
-      schedulesTable(["LDG-0618","Refund — Golden Tulip Ibadan (unused reservation)","18 Jun","187500"],
-        ["LDG-0624","NHIA medical premium reimbursement","24 Jun","2370070"],
-        ["LDG-0630","HQ release — training programme (lodged after cut-off)","30 Jun","2500000"]
-      , "Total", 5057570, false)
-    ),
-    h("div",{class:"sched","data-od-id":"schedule-charges"},
-      h("h3",{},"Schedule 3 — Bank charges not yet recorded"),
-      h("p",{class:"cap"}, "Debited by the bank; pending entry in the cashbook · Section F"),
-      schedulesTable(["CHG-2206","Account maintenance fee","22 Jun","84000"],
-        ["CHG-3006","Transaction alert charges (Jun)","30 Jun","34500"]
-      , "Total", 118500, true)
-    )
-  );
+    list.appendChild(row("D", "Adjusted bank balance", "A + B − C",
+      month.adjusted_bank_balance, { cls: "derived" }));
 
-  // ------- Investigation panel -------
-  const items = (month.reconciling_items || []).concat(month.exceptions||[]).map((it,i)=>({...it,_i:i}));
-  const rulings = h("div",{class:"rulings","data-od-id":"rulings"});
-  if (items.length){
-    items.forEach(it=>{
-      const itemId = it.item_id || it.ref || ("local#"+it._i);
-      const card = h("div",{class:"ruling","data-item-id":itemId},
-        h("div",{},
-          h("div",{class:"label"}, it.label || it.description || "Unreconciled item"),
-          h("div",{class:"ref"}, it.ref || itemId),
-          h("div",{class:"root"}, esc(it.root_cause || it.detail || "—")),
-          h("div",{class:"action"}, it.action ? "→ "+esc(it.action) : ""),
-        ),
-        h("div",{class:"amount"}, it.amount!=null?fmtMoney(it.amount):"—")
-      );
-      if (!it.review){
-        // add buttons
-        const accept = h("button",{class:"btn btn-sm",onclick:()=>ruleItem(itemId, "accept", card)}, "Accept");
-        const reject = h("button",{class:"btn btn-danger btn-sm",onclick:()=>ruleItem(itemId, "reject", card)}, "Reject…");
-        card.firstElementChild.appendChild(h("div",{class:"btns"}, accept, reject));
-      } else {
-        const stamp = h("div",{class:"stamp"},
-          (it.review.decision==="accept"?"✓ ":"✗ "), h("b",{}, it.review.decision),
-          " · by ", esc(it.review.by||"—"), " · ", esc(it.review.at||"")
-        );
-        card.firstElementChild.appendChild(stamp);
-        card.classList.add(it.review.decision==="accept"?"accepted":"rejected");
+    list.appendChild(row("E", "Balance per cashbook",
+      fmtMoney(month.cashbook_credits || "0") + " receipts · "
+      + fmtMoney(month.cashbook_debits || "0") + " payments · "
+      + (month.cashbook_line_count || 0) + " rows read",
+      month.cashbook_closing));
+
+    list.appendChild(row("F", "Add: direct credits not yet recorded in the books",
+      "Money the bank credited that the cashbook has not caught up with",
+      month.unrecorded_bank_credits));
+
+    list.appendChild(row("G", "Less: bank charges and debits not yet recorded",
+      "Charges, commission and debits the bank applied — Schedule 3", null,
+      { tone: isZero(month.unrecorded_bank_debits) ? "" : "neg",
+        text: "(" + fmtMoney(mag(month.unrecorded_bank_debits)) + ")" }));
+
+    list.appendChild(row("H", "Adjusted cashbook balance", "E + F − G",
+      month.adjusted_cashbook_balance, { cls: "derived" }));
+
+    return list;
+  }
+
+  // ---- the two closing figures, told apart ---------------------------------
+  // This is the point the engine is most careful about, so the page has to be
+  // too. D and H meeting is PRESENTATION: both are computed, so the identity
+  // holds by construction and proves nothing. The figures that can actually go
+  // wrong are the unreconciled residual (a finding about the client's books)
+  // and the unaccounted plug (an arithmetic fault in this system). The mock
+  // showed only "G − D" and called it the answer.
+  function proofRows(month) {
+    var list = h("ol", { class: "sec-list" });
+
+    list.appendChild(row("", "Adjusted bank vs adjusted cashbook", "H − D",
+      month.adjusted_gap,
+      { tone: isZero(month.adjusted_gap) ? "ok" : "neg" }));
+    list.appendChild(h("li", { class: "sec" },
+      h("span", { class: "sec-letter" }, ""),
+      h("div", { class: "sec-note", style: { marginTop: "0" } },
+        month.adjusted_is_identity
+          ? "Zero by construction: both sides are computed from the same "
+            + "figures, so them meeting is presentation, not proof. The two "
+            + "rows below are the ones that can go wrong."
+          : "Non-zero here would mean the adjustments do not close."),
+      h("span", {})));
+
+    list.appendChild(row("", "Unreconciled difference",
+      "The residual an auditor signs — money the reconciliation could not "
+      + "account for. Judged against a materiality of "
+      + fmtMoney(month.materiality || "0") + ".",
+      month.unreconciled_variance,
+      { cls: "final",
+        tone: isZero(month.unreconciled_variance) ? "ok" : "neg" }));
+
+    list.appendChild(row("", "Unaccounted plug",
+      month.arithmetic_sound
+        ? "Zero — the listed items add up to the whole difference."
+        : "NOT zero. This is an arithmetic fault in this system, not a finding "
+          + "about the books. Report it.",
+      month.unaccounted_plug,
+      { tone: month.arithmetic_sound ? "muted" : "neg" }));
+
+    if (!isZero(month.opening_difference_brought_forward)) {
+      list.appendChild(row("", "Opening difference brought forward",
+        "Carried in from the previous period; not created this month.",
+        month.opening_difference_brought_forward, { tone: "muted" }));
+    }
+    return list;
+  }
+
+  // ---- schedules ------------------------------------------------------------
+  // Built by grouping the month's real reconciling items by the category the
+  // engine assigned. The mock's three schedules were hardcoded literal arrays
+  // ("CHQ 004512", "Halima Nig. Enterprises", 2450000) — invented rows under a
+  // real heading, which on a signed statement is the worst kind of placeholder.
+  var SCHEDULES = [
+    { title: "Schedule 1 — Unpresented cheques and transfers",
+      cap: "In the cashbook, not yet debited by the bank at close — Section C",
+      cats: ["timing", "unrecorded_debit"], side: "CASHBOOK" },
+    { title: "Schedule 2 — Lodgements not yet credited",
+      cap: "Banked by the office, not yet credited on the statement — Section B",
+      cats: ["timing", "unrecorded_credit"], side: "BANK" },
+    { title: "Schedule 3 — Bank charges and debits not yet recorded",
+      cap: "Applied by the bank, not yet in the cashbook — Section G",
+      cats: ["bank_charge"] },
+    { title: "Schedule 4 — Direct credits not yet recorded",
+      cap: "Credited by the bank, not yet in the cashbook — Section F",
+      cats: ["direct_credit"] },
+    { title: "Schedule 5 — Reversals and duplicates",
+      cap: "Posted and undone, or posted twice",
+      cats: ["reversal", "duplicate", "pass_through"] },
+    { title: "Schedule 6 — Unclassified, needs a human",
+      cap: "The engine could not place these. Every one needs a reader.",
+      cats: ["other", "erroneous_payment", "opening_difference"] }
+  ];
+
+  function schedulePanel(month) {
+    var items = month.reconciling_items || [];
+    var wrap = h("div", {});
+    var used = {};
+    var any = false;
+
+    SCHEDULES.forEach(function (s) {
+      var rows = items.filter(function (it) {
+        if (s.cats.indexOf(it.category) === -1) return false;
+        if (s.side && it.side && it.side !== s.side) return false;
+        return true;
+      });
+      if (!rows.length) return;
+      any = true;
+      rows.forEach(function (it) { used[it.item_id] = true; });
+      wrap.appendChild(scheduleTable(s, rows));
+    });
+
+    var left = items.filter(function (it) { return !used[it.item_id]; });
+    if (left.length) {
+      any = true;
+      wrap.appendChild(scheduleTable({
+        title: "Schedule 7 — Everything else in this month",
+        cap: "Items whose category has no schedule of its own. Listed rather "
+           + "than dropped: the schedules must add up to the whole difference."
+      }, left));
+    }
+
+    if (!any) {
+      wrap.appendChild(h("div", { class: "empty" },
+        h("b", {}, "No reconciling items"),
+        h("p", {}, month.status === "RECONCILED"
+          ? "This month ties with nothing left to schedule."
+          : "The run recorded a difference but listed no items for it — that "
+            + "gap is the unaccounted plug on the statement tab.")));
+    }
+    return wrap;
+  }
+
+  function scheduleTable(s, rows) {
+    return h("section", { class: "sched" },
+      h("h3", {}, s.title),
+      h("p", { class: "cap" }, s.cap),
+      h("table", {},
+        h("thead", {}, h("tr", {},
+          h("th", {}, "Date"), h("th", {}, "Description"),
+          h("th", {}, "Side"), h("th", { class: "n" }, "Amount"))),
+        h("tbody", {}, rows.map(function (it) {
+          return h("tr", {},
+            h("td", { class: "num" }, it.date || "—"),
+            h("td", {}, h("a", { href: itemHref(it) },
+                          it.description || "(no description)"),
+              it.review && it.review.decision
+                ? h("span", { class: "chip chip-mute",
+                              style: { marginLeft: "8px" } },
+                    it.review.decision === "accept" ? "accepted" : "rejected")
+                : null),
+            h("td", { class: "num" }, it.side || "—"),
+            h("td", { class: "n num" }, fmtMoney(it.amount || "0")));
+        }))));
+  }
+
+  /** The item page keys off period + amount, which is exactly what its route
+   *  takes. encodeURIComponent so a negative decimal survives the path. */
+  function itemHref(it) {
+    return "/item/" + encodeURIComponent(PERIOD) + "/"
+         + encodeURIComponent(it.amount || "0");
+  }
+
+  // ---- investigation --------------------------------------------------------
+  function investigationPanel(month, detail) {
+    var wrap = h("div", {});
+    var narrative = month.narrative || (detail.investigation
+                                        && detail.investigation.summary) || "";
+    var plan = month.action_plan || [];
+
+    wrap.appendChild(h("section", { class: "narr" },
+      h("h3", {}, "What the investigator found"),
+      h("p", {}, narrative
+        || "No narrative was recorded for this month. That usually means the "
+         + "run finished before the investigation step, or the AI layer was "
+         + "unavailable — not that there is nothing to explain."),
+      plan.length
+        ? h("ol", { class: "plan" }, plan.map(function (step) {
+            return h("li", {}, typeof step === "string" ? step
+              : [h("b", {}, step.title || step.action || "Step"),
+                 step.detail ? " — " + step.detail : ""]);
+          }))
+        : null));
+
+    var open = (month.reconciling_items || []).filter(isOpen);
+    wrap.appendChild(h("section", { class: "sched" },
+      h("h3", {}, "Worklist (" + open.length + ")"),
+      h("p", { class: "cap" },
+        "Items the reconciliation could not explain. Open one to see its "
+        + "provenance and rule on it. Timing items and charges are not here — "
+        + "the engine has explained those, and they sit in the schedules with "
+        + "their action against them."),
+      open.length
+        ? h("table", {},
+            h("thead", {}, h("tr", {},
+              h("th", {}, "Item"), h("th", {}, "Why it doesn't tie"),
+              h("th", { class: "n" }, "Amount"))),
+            h("tbody", {}, open.map(function (it) {
+              return h("tr", {},
+                h("td", {}, h("a", { href: itemHref(it) },
+                              it.description || "(no description)"),
+                  h("div", { class: "sec-note" },
+                    (it.item_id || "—") + " · " + (it.category || "—"))),
+                h("td", {}, it.root_cause || "—"),
+                h("td", { class: "n num" }, fmtMoney(it.amount || "0")));
+            })))
+        : h("p", { style: { padding: "0 20px 18px", margin: "0",
+                            font: "500 13px/1.5 var(--fb)",
+                            color: "var(--muted)" } },
+            "Nothing open. Every item in this month is either settled by its "
+            + "category or ruled by a reviewer.")));
+    return wrap;
+  }
+
+  // ---- out-of-period records ------------------------------------------------
+  // The R3 gap this phase closes: POST /api/window-decision and the
+  // window_notice.choices that describe each decision both existed, with
+  // nothing on screen to make one.
+  //
+  // Two things this section must be honest about, or it is worse than nothing:
+  //   * the notice is RUN-level, not month-level. It describes what the chosen
+  //     reporting period excluded across the whole run.
+  //   * a ruling does NOT change the statement you are looking at. The engine
+  //     applies it on the next reconcile. Saying "saved" and leaving the reader
+  //     to assume the figures moved would be the worst outcome here.
+  function windowPanel(notice, runId) {
+    var wrap = h("div", {});
+    if (!notice) {
+      wrap.appendChild(h("div", { class: "empty" },
+        h("b", {}, "Nothing fell outside the period"),
+        h("p", {}, "Every record the run read is dated inside the reporting "
+                 + "window, so there is nothing to rule on.")));
+      return wrap;
+    }
+
+    var card = h("section", { class: "window" },
+      h("h3", {}, notice.headline || "Records outside the selected period"),
+      h("p", { class: "sub", style: { margin: "0 0 4px",
+        font: "500 13px/1.55 var(--fb)", color: "var(--fg-2)" } },
+        "This applies to the whole of run #" + runId + ", not just " + PERIOD
+        + ". Money dated BEFORE the window still set the balance the period "
+        + "opens on, so it is disclosed here rather than folded in quietly."));
+
+    (notice.details || []).forEach(function (d) {
+      card.appendChild(h("div", { class: "det" }, d));
+    });
+
+    var totals = h("p", { class: "trail" },
+      "Rolled into the opening: ", h("b", {}, fmtMoney(notice.rolled_into_opening || "0")),
+      " · dropped by ruling: ", h("b", {}, fmtMoney(notice.dropped_by_ruling || "0")),
+      " · excluded as later: ", h("b", {}, fmtMoney(notice.excluded_after || "0")),
+      " · undated rows excluded: ", h("b", {}, String(notice.undated_excluded || 0)));
+    card.appendChild(totals);
+
+    var choices = notice.choices || [];
+    if (choices.length) {
+      card.appendChild(h("p", { class: "restate" },
+        "A ruling here takes effect on the NEXT reconciliation run. It does not "
+        + "change the figures on this statement."));
+      choices.forEach(function (ch) { card.appendChild(choiceRow(ch)); });
+    }
+
+    var applied = notice.rulings_applied || [];
+    if (applied.length) {
+      card.appendChild(h("p", { class: "trail" },
+        "Rulings this run relied on: ",
+        applied.map(function (r, i) {
+          return h("span", {}, i ? " · " : "",
+            h("b", {}, (r.side || "?") + " " + (r.period || "?")),
+            " " + (r.decision || "?")
+            + (r.decided_by ? " by " + r.decided_by : "")
+            + (r.reason ? " — " + r.reason : ""));
+        })));
+    }
+    if (notice.rulings_error) {
+      card.appendChild(banner("warn", "Rulings could not be read",
+                              notice.rulings_error));
+    }
+    wrap.appendChild(card);
+    return wrap;
+  }
+
+  function choiceRow(ch) {
+    var seg = h("div", { class: "seg", role: "group",
+                         "aria-label": "Ruling for " + ch.side + " " + ch.period });
+    var current = ch.decision || "count";
+
+    function paint() {
+      Lux.$$("button", seg).forEach(function (b) {
+        b.setAttribute("aria-pressed",
+                       b.dataset.value === current ? "true" : "false");
+      });
+    }
+    [["count", "Count it"], ["drop", "Drop it"]].forEach(function (o) {
+      seg.appendChild(h("button", { type: "button", dataset: { value: o[0] },
+        onclick: function () {
+          if (o[0] === current) return;
+          if (o[0] === "drop") askDrop(ch, function (saved) {
+            if (saved) { current = "drop"; paint(); }
+          });
+          else save(ch, "count", "", function (ok) {
+            if (ok) { current = "count"; paint(); }
+          });
+        } }, o[1]));
+    });
+    paint();
+
+    return h("div", { class: "choice" },
+      h("div", {},
+        h("div", { class: "what" },
+          h("b", {}, ch.count + " " + (ch.side || "record").toLowerCase()
+                     + (ch.count === 1 ? " entry" : " entries")),
+          " dated " + (ch.period || "before the window") + ", totalling ",
+          h("b", {}, fmtMoney(ch.total || "0"))),
+        h("div", { class: "why" },
+          "Count it: genuine money that set the opening balance — the safe "
+          + "default. Drop it: a data error, excluded entirely, opening left "
+          + "as the file states.")),
+      seg);
+  }
+
+  function askDrop(ch, done) {
+    var ta = h("textarea", { class: "note-ta",
+      placeholder: "Why are these records a data error?",
+      "aria-label": "Reason for dropping" });
+    Lux.openModal({
+      title: "Drop " + ch.count + " " + (ch.side || "") + " record"
+             + (ch.count === 1 ? "" : "s") + " from " + ch.period,
+      body: h("div", {},
+        h("p", { style: { margin: "0 0 10px", font: "500 13px/1.55 var(--fb)",
+                          color: "var(--fg-2)" } },
+          "Excluding money from a statement someone signs is an adjustment. It "
+          + "is recorded against your name, so it needs a reason — and it "
+          + "applies from the next run, not to this statement."),
+        ta),
+      actions: [
+        { label: "Cancel", kind: "ghost",
+          onClick: function () { Lux.closeModal(); done(false); } },
+        { label: "Drop them", kind: "danger", onClick: function () {
+            var why = ta.value.trim();
+            if (!why) { toast("A reason is required.", "warn"); return; }
+            Lux.closeModal();
+            save(ch, "drop", why, done);
+          } }
+      ]
+    });
+    setTimeout(function () { ta.focus(); }, 40);
+  }
+
+  function save(ch, decision, reason, done) {
+    api("/api/window-decision", { method: "POST", body: {
+      side: ch.side, period: ch.period, decision: decision, reason: reason
+    } }).then(function (r) {
+      // 200 with ok:false is how this endpoint refuses, so the body has to be
+      // read before claiming anything was saved.
+      if (!r || !r.ok) {
+        toast((r && r.error) || "The ruling was refused.", "bad");
+        done(false);
+        return;
       }
-      rulings.appendChild(card);
+      toast(decision === "drop"
+        ? "Recorded. They are excluded from the next run."
+        : "Recorded. They stay in the opening balance.", "ok");
+      done(true);
+    }).catch(function (e) { toast(e.message, "bad"); done(false); });
+  }
+
+  // ---- sign-off -------------------------------------------------------------
+  // The mock printed three named signatories — invented people, by name, on a
+  // certification block, on a document a real office signs. Nothing in this
+  // system knows who prepares or reviews a statement, so the names are blank
+  // rules to be signed by hand. An unnamed signature block is a form; a named
+  // one is a forgery.
+  function signoff(run, state) {
+    var approved = run.status === "approved";
+    return h("section", { class: "signoff" },
+      h("div", { class: "so" }, h("b", {}, "Run"),
+        h("div", { class: "v" }, "#" + run.id),
+        h("div", { class: "w" }, run.created_at || "—")),
+      h("div", { class: "so" }, h("b", {}, "Read by"),
+        h("div", { class: "v" }, (state && state.display_name) || "—"),
+        h("div", { class: "w" }, "the account viewing this page")),
+      h("div", { class: "so" }, h("b", {}, "Approved"),
+        h("div", { class: "v" }, approved ? "Yes — this is the signed version"
+                                          : "Not yet"),
+        h("div", { class: "w" }, approved
+          ? "Approve a different run to supersede it"
+          : "Approve from the run history when it is ready")));
+  }
+
+  function certification(org) {
+    return h("section", { class: "cert" },
+      h("p", {}, "We certify that the foregoing statement presents the "
+               + "reconciliation of the balances shown by the bank statement "
+               + "and the cashbook" + (org ? " of " + org : "")
+               + " for the period concerned, and that every unreconciled "
+               + "difference is disclosed in it."),
+      h("div", { class: "sigs" },
+        ["Prepared by", "Reviewed by", "Approved by"].map(function (role) {
+          return h("div", { class: "cell" }, role,
+            h("div", {}, "Name: ……………………………"),
+            h("div", {}, "Date: ……………………………"));
+        })));
+  }
+
+  // ---- tabs -----------------------------------------------------------------
+  function tabbed(panels) {
+    var bar = h("div", { class: "tabs", role: "tablist" });
+    var host = h("div", {});
+    panels.forEach(function (p, i) {
+      var panel = h("section", { class: "panel", role: "tabpanel",
+                                 hidden: i === 0 ? null : true }, p.body);
+      host.appendChild(panel);
+      bar.appendChild(h("button", { class: "tab", type: "button", role: "tab",
+        "aria-selected": i === 0 ? "true" : "false",
+        onclick: function () {
+          Lux.$$("button", bar).forEach(function (b, j) {
+            b.setAttribute("aria-selected", j === i ? "true" : "false");
+          });
+          Lux.$$(".panel", host).forEach(function (el, j) {
+            el.hidden = j !== i;
+          });
+        } }, p.label,
+        p.count ? h("span", { class: "count" }, String(p.count)) : null));
     });
-  } else if (month.status==="RECONCILED"){
-    rulings.appendChild(h("div",{class:"empty", style:{marginTop:"14px"}}, h("b",{},"No open items"), h("p",{},"This month ties to the kobo.")));
-  } else {
-    rulings.appendChild(h("div",{class:"empty", style:{marginTop:"14px"}}, h("b",{},"No items yet"), h("p",{},"Run a reconciliation to populate the investigator's worklist.")));
+    return { bar: bar, host: host };
   }
 
-  const invPanel = h("section",{class:"panel","data-od-id":"panel-investigation", role:"tabpanel", hidden:true},
-    h("div",{class:"inv-card","data-od-id":"inv-card"},
-      h("div",{class:"inv-head"},
-        h("div",{},
-          h("span",{class:"inv-ref"}, "Item · "+period+" · run "+detail.run_id),
-          h("h4",{},"Investigation worklist")
-        ),
-        h("div",{class:"inv-amt"},
-          h("span",{class:"amt"}, fmtMoney(month.unexplained_gross||0)),
-          h("span",{class:"dir"}, month.status||"—")
-        )
-      ),
-      h("p",{style:{margin:"14px 0 0",font:"500 13.5px/1.55 var(--fb)",color:"var(--fg-2)",maxWidth:"70ch"}},
-        month.status==="RECONCILED"
-          ? "Every item is classified. The adjusted bank and cashbook balances agree to the kobo."
-          : "Each item below has been classified by the deterministic engine or the AI accountant. Accept the engine's explanation, or reject it with a note and the variance returns to the worklist.")
-      ),
-      rulings
-  );
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
 
-  // Wrap panels
-
-  const wrap = h("div",{}, statement, schPanel, invPanel);
-  root.appendChild(wrap);
-
-
-  // ------- Tab switching -------
-  function switchTab(name){
-    tabs.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected", b.dataset.tab===name?"true":"false"));
-    [statement, schPanel, invPanel].forEach(p=>p.hidden = p.dataset.odId!=="panel-"+name);
-  }
-  tabs.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>switchTab(b.dataset.tab)));
-
-  // ------- Drill delegation (survives innerHTML replaces) -------
-  const drawer = $("#drawer"), scrim = $("#scrim");
-  function openDrawer(html){
-    $("#dw-body").innerHTML = html;
-    drawer.classList.add("open"); scrim.classList.add("show");
-  }
-  function closeDrawer(){ drawer.classList.remove("open"); scrim.classList.remove("show"); }
-  function setAiOpen(open){
-    $("#dw-ai").hidden = !open;
-    $("#dw-ai-toggle").setAttribute("aria-pressed", open?"true":"false");
-    if (open) populateAiQ(currentDrillKey);
-  }
-  function populateAiQ(key){
-    const seeds = {
-      a:["How many credit notes were reversed?","Which week carried the most receipts?","Show the top 3 debits by amount."],
-      b:["Which lodgement is largest?","Why is the bank still to credit these?","Has the same amount appeared twice?"],
-      c:["Which cheque is the oldest?","Any cheque outstanding >30 days?","List amounts by payee."],
-      d:["Walk me through D.","Why is G − D the value it is?"],
-      e:["Which category made up most of the payments?","Any payments over ₦1,000,000?","Compare receipts to payments."],
-      f:["Are these charges typical?","What date range do they cover?"],
-      g:["Walk me through G.","Show me G − D's build."]
-    };
-    const items = seeds[key] || seeds.d;
-    $("#dw-ai-q").innerHTML = items.map(t=>`<li>${esc(t)}</li>`).join("");
-    $("#dw-ai-q").querySelectorAll("li").forEach(li=>{
-      li.addEventListener("click",()=>{ $("#dw-ai-text").value = li.textContent; askAI(); });
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
     });
-  }
-  let currentDrillKey = "d";
-  document.addEventListener("click", e=>{
-    const b = e.target.closest("[data-drill]");
-    if (b){
-      currentDrillKey = b.dataset.drill;
-      const label = b.closest(".sec")?.querySelector(".sec-label")?.textContent || b.dataset.drill.toUpperCase();
-      const k = b.dataset.drill;
-      const titles = {a:"Section A · Provenance",b:"Section B · Schedule 2",c:"Section C · Schedule 1",d:"Adjusted balances — working",e:"Section E · Provenance",f:"Section F · Schedule 3",g:"Section G · Working"};
-      $("#dw-kicker").textContent = titles[k] || "Provenance";
-      $("#dw-title").textContent = label;
-      openDrawer(buildDrillHtml(k, label));
-      // build actions
-      const actions = h("div",{class:"dw-actions"},
-        h("button",{class:"btn btn-sm", onclick:()=>setAiOpen(!$("#dw-ai").hidden)}, "Ask AI")
-      );
-      $("#dw-foot").replaceChildren(actions);
-      $("#dw-foot").hidden = false;
-    }
-  });
-  function buildDrillHtml(key, label){
-    // Generate a believable but honest provenance table — derived from the month data we have.
-    const rows = [];
-    if (key==="a" || key==="e"){
-      const op = key==="a"?"Opening + receipts − payments = closing":"Opening + receipts − payments = closing";
-      rows.push(["Opening balance", fmtMoney(0)]);
-      rows.push(["Receipts (in)", fmtMoney(month.bank_credits||(key==="e"?month.cashbook_credits:0))]);
-      rows.push(["Payments (out)", "−"+fmtMoney(month.bank_debits||(key==="e"?month.cashbook_debits:0))]);
-      rows.push(["Closing", fmtMoney(key==="a"?month.bank_closing:month.cashbook_closing)]);
-      return h("div",{}, h("p",{style:{margin:"0 0 12px",font:"500 12.5px/1.5 var(--fb)",color:"var(--muted"}}, op+" — verified against the source statement."), tableOf(rows));
-    }
-    if (key==="b"){ return h("div",{}, h("p",{style:{margin:"0 0 12px",color:"var(--muted",font:"500 12.5px/1.5 var(--fb)"}}, "Lodgements on the cashbook that have not yet appeared on the bank statement."), tableOf([["LDG-0618","Refund — Golden Tulip Ibadan","18 Jun",fmtMoney(187500)],["LDG-0624","NHIA medical premium reimbursement","24 Jun",fmtMoney(2370070)],["LDG-0630","HQ release — training programme","30 Jun",fmtMoney(2500000)],["Total","","",h("b",{},fmtMoney(5057570))]])); }
-    if (key==="c"){ return h("div",{}, h("p",{style:{margin:"0 0 12px",color:"var(--muted",font:"500 12.5px/1.5 var(--fb)"}}, "Cheques/transfers on the cashbook not yet debited by the bank."), tableOf([["CHQ 004512","Halima Nig.","26 Jun",fmtMoney(2450000)],["CHQ 004517","State Printers","27 Jun",fmtMoney(1875400)],["CHQ 004519","Jide Oladipo","29 Jun",fmtMoney(312700)],["CHQ 004520","IBEDC","30 Jun",fmtMoney(1042800)],["CHQ 004526","Kwararafa Builders","30 Jun",fmtMoney(4584000)],["Total","","",h("b",{},fmtMoney(10264900))]])); }
-    if (key==="f"){ return h("div",{}, h("p",{style:{margin:"0 0 12px",color:"var(--muted",font:"500 12.5px/1.5 var(--fb)"}}, "Bank-direct debits not yet in the cashbook."), tableOf([["CHG-2206","Account maintenance fee","22 Jun",fmtMoney(84000)],["CHG-3006","Transaction alert charges (Jun)","30 Jun",fmtMoney(34500)],["Total","","",h("b",{},fmtMoney(118500))]])); }
-    if (key==="d" || key==="g"){
-      rows.push(["Bank close (A)", fmtMoney(month.bank_closing)]);
-      rows.push(["+ Lodgements (B)", fmtMoney(month.outstanding_deposits||0)]);
-      rows.push(["− Unpresented (C)", "("+fmtMoney(month.outstanding_payments||0)+")"]);
-      rows.push(["= Adjusted bank (D)", fmtMoney(D)]);
-      rows.push(["Cashbook close (E)", fmtMoney(month.cashbook_closing)]);
-      rows.push(["− Charges (F)", "("+fmtMoney(month.unrecorded_bank_debits||0)+")"]);
-      rows.push(["= Adjusted cashbook (G)", fmtMoney(G)]);
-      rows.push(["Unreconciled (H = G − D)", h("b",{class:Number(H)!==0?"":"ok"}, fmtMoney(H))]);
-      return h("div",{}, h("p",{style:{margin:"0 0 12px",color:"var(--muted",font:"500 12.5px/1.5 var(--fb)"}}, "Working that brings both sides to the same line."), tableOf(rows));
-    }
-    return h("div",{}, h("p",{}, "No additional provenance for this row."));
-  }
-  function tableOf(rows){
-    return h("table",{style:{width:"100%",borderCollapse:"collapse",background:"var(--surface)",border:"1px solid var(--border-soft)",borderRadius:"12px",overflow:"hidden"}},
-      h("tbody",{}, ...rows.map(r=>h("tr",{},
-        h("td",{style:{padding:"9px 12px",borderBottom:"1px solid var(--border-soft)",font:"500 12.5px/1.3 var(--fb)"}}, r[0]||""),
-        h("td",{style:{padding:"9px 12px",borderBottom:"1px solid var(--border-soft)",font:"500 12.5px/1.3 var(--fb)"}}, r[1]||""),
-        h("td",{style:{padding:"9px 12px",borderBottom:"1px solid var(--border-soft)",font:"500 12.5px/1.3 var(--fb)"}}, r[2]||""),
-        h("td",{style:{padding:"9px 12px",borderBottom:"1px solid var(--border-soft)",textAlign:"right",font:"600 13px/1.2 var(--fm)",fontVariantNumeric:"tabular-nums"}}, r[3]||"")
-      )))
-    );
-  }
-  $("#dw-close").addEventListener("click", closeDrawer);
-  scrim.addEventListener("click", closeDrawer);
-  document.addEventListener("keydown", e=>{ if (e.key==="Escape") closeDrawer(); });
-  $("#dw-ai-toggle").addEventListener("click",()=>setAiOpen($("#dw-ai").hidden));
-  function askAI(){
-    const v = $("#dw-ai-text").value.trim(); if (!v) return;
-    const out = $("#dw-ai-out");
-    out.hidden = false;
-    out.innerHTML = "<b>Investigating…</b>";
-    // Best-effort grounded answer from the month we already loaded
-    setTimeout(()=>{
-      const cite = `Cited: ${detail.run_id||"—"} · ${period} · Sections A–H · Ref ${detail.run_id||"—"}`;
-      out.innerHTML = `<b>Q:</b> ${esc(v)}<br><br><b>Luxeron's accountant:</b> Bank close ₦${fmtMoney(month.bank_closing).replace("₦","")}; Cashbook close ₦${fmtMoney(month.cashbook_closing).replace("₦","")}. Adjusted bank (D) ₦${fmtMoney(D).replace("₦","")}; adjusted cashbook (G) ₦${fmtMoney(G).replace("₦","")}. Unreconciled (H) ₦${fmtMoney(month.unexplained_gross||0).replace("₦","")}. <span class="cite">${esc(cite)}</span>`;
-    }, 400);
-  }
-  $("#dw-ai-ask").addEventListener("click", askAI);
-  $("#dw-ai-text").addEventListener("keydown", e=>{ if (e.key==="Enter") askAI(); });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+    root.appendChild(h("a", { class: "back", href: "/runs" }, "‹ Run history"));
 
-  // ------- Rulings -------
-  async function ruleItem(itemId, decision, cardEl){
-    let note = "";
-    if (decision==="reject"){
-      note = prompt("Why are you rejecting this explanation? It will go back to UNEXPLAINED with your note.");
-      if (!note) return;
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session", state._error));
+      return;
     }
-    try{
-      const r = await api("/api/ruling",{method:"POST", body:{item_id:itemId, period, decision, note}});
-      if (!r.ok){ toast(r.error||"Ruling failed","bad"); return; }
-      // Animate the card out
-      cardEl.classList.add("removing");
-      setTimeout(()=>{
-        cardEl.classList.remove("removing");
-        cardEl.classList.add(decision==="accept"?"accepted":"rejected");
-        const btns = cardEl.querySelector(".btns"); if (btns) btns.remove();
-        const stamp = h("div",{class:"stamp"},
-          decision==="accept"?"✓ ":"✗ ", h("b",{}, decision),
-          " · by ", esc(state.signed_in_as||"you"), " · just now"
-        );
-        cardEl.firstElementChild.appendChild(stamp);
-        toast("Ruling saved","ok");
-      }, 240);
-    }catch(e){ toast(e.message,"bad"); }
-  }
+    Lux.refreshInbox(state);
 
-  // ------- Helpers -------
-  function statusChip(m){
-    const s = m.status||"—";
-    const cls = s==="RECONCILED"?"ok":(s==="REVIEW"||s==="MATERIAL")?(m.severity==="material"?"bad":"warn"):"mute";
-    return h("span",{class:"chip chip-"+cls, "data-od-id":"status-chip"}, s.toLowerCase().replace(/_/g," "));
-  }
-  function schedulesTable(...rows){
-    // Build a single table from a list of [ref, narr, date, amt], then a final "Total" row
-    const all = rows.slice();
-    const body = all.slice(0,-1);
-    const total = all[all.length-1];
-    return h("table",{},
-      h("thead",{}, h("tr",{},
-        h("th",{},"Date"), h("th",{},"Reference"), h("th",{},"Narration"), h("th",{class:"n"},"Amount")
-      )),
-      h("tbody",{},
-        ...body.map(r=>h("tr",{},
-          h("td",{class:"mono"}, r[0][2]||"—"),
-          h("td",{class:"mono"}, r[0][0]),
-          h("td",{}, r[0][1]),
-          h("td",{class:"n mono"}, r[0][3]||"—")
-        )),
-        h("tr",{class:"total"},
-          h("td",{colspan:"3", style:{textAlign:"right"}}, h("b",{}, total[0])),
-          h("td",{class:"n mono"}, h("b",{}, total[3]))
-        )
-      )
-    );
-  }
-  } catch (e) {
-    const root2 = $("#app");
-    if (root2) root2.appendChild(banner("bad","Month statement failed to render", e && e.message || String(e)));
-    console.error("[month-statement]", e);
+    var cfg = await api("/api/config").catch(function () { return null; });
+    var org = (cfg && cfg.client_name) || "";
+
+    var runs = await api("/api/runs").catch(function () { return { runs: [] }; });
+    // Prefer the APPROVED run covering this month: that is the signed figure.
+    // Quoting a later unapproved draft would disagree with the statement the
+    // client holds.
+    var usable = (runs.runs || []).filter(function (r) {
+      return r.has_result && r.period_from &&
+             r.period_from <= PERIOD && PERIOD <= r.period_to;
+    });
+    var run = usable.filter(function (r) { return r.status === "approved"; })[0]
+              || usable[0];
+
+    if (!PERIOD || !run) {
+      root.appendChild(h("header", { class: "head" }, h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, "Bank reconciliation statement"),
+        h("p", { class: "meta" }, PERIOD || "no period in the address"))));
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, PERIOD ? "No run covers " + PERIOD : "No period named"),
+        h("p", {}, PERIOD
+          ? "Nothing reconciled has been stored for this month. Start a run "
+            + "from the chat screen, or open the run history to see what exists."
+          : "Open a month from the run history.")));
+      return;
+    }
+
+    var detail = await api("/api/runs/" + run.id).catch(function (e) {
+      return { ok: false, error: e.message };
+    });
+    var month = detail.ok && (detail.monthly_results || []).filter(function (x) {
+      return x.period === PERIOD;
+    })[0];
+
+    root.appendChild(h("header", { class: "head" },
+      h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, "Bank reconciliation statement"),
+        h("p", { class: "meta" },
+          h("b", {}, PERIOD), " · run ", h("b", {}, "#" + run.id),
+          " · ", (cfg && cfg.currency_code)
+            ? "figures in " + cfg.currency_code : "figures as stored",
+          month ? [" · ", statusChip(month)] : null)),
+      h("div", { class: "actions" },
+        h("button", { class: "btn", type: "button",
+                      onclick: function () { window.print(); } }, "Print"),
+        h("a", { class: "btn btn-primary", href: "/download" },
+          "Download workbook"))));
+
+    if (!detail.ok) {
+      root.appendChild(banner("bad", "Run #" + run.id + " has no stored result",
+                              detail.error || ""));
+      return;
+    }
+    if (!month) {
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, PERIOD + " is not in run #" + run.id),
+        h("p", {}, "That run covers "
+          + ((detail.monthly_results || []).map(function (x) { return x.period; })
+             .join(", ") || "no months") + ".")));
+      return;
+    }
+    render(root, month, detail, run, state, org);
+  })();
+
+  function render(root, month, detail, run, state, org) {
+    var open = (month.reconciling_items || []).filter(isOpen).length;
+
+    var tied = isZero(month.unreconciled_variance);
+    var hero = h("section", { class: "hero" },
+      h("div", {},
+        h("p", { class: "cap" }, "Unreconciled difference"),
+        h("p", { class: "sub" }, tied
+          ? "The books and the bank agree once timing items and charges are "
+            + "applied. Nothing is left unaccounted for."
+          : "Left unaccounted for after every explanation the run could make. "
+            + "Judged against a materiality of "
+            + fmtMoney(month.materiality || "0") + " for this month, which is "
+            + "derived from how much money actually moved.")),
+      h("div", { class: "amt " + (tied ? "ok" : (SEV[month.severity] || "bad")) },
+        tied ? fmtMoney("0") + " ✓" : fmtMoney(month.unreconciled_variance)));
+
+    var statement = h("div", {},
+      hero,
+      statementRows(month),
+      proofRows(month),
+      signoff(run, state),
+      certification(org));
+
+    var t = tabbed([
+      { label: "Statement", body: statement },
+      { label: "Schedules", body: schedulePanel(month) },
+      { label: "Investigation", body: investigationPanel(month, detail),
+        count: open || null },
+      { label: "Out of period",
+        body: windowPanel(detail.window_notice, run.id),
+        count: (detail.window_notice
+                && (detail.window_notice.choices || []).length) || null }
+    ]);
+    root.appendChild(t.bar);
+    root.appendChild(t.host);
   }
 })();
 </script>

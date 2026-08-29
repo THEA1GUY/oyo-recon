@@ -716,6 +716,56 @@ def test_a_window_decision_cannot_claim_someone_elses_name(monkeypatch, tmp_path
     assert got[("cashbook", "2024-08")]["decided_by"] == "Ada Nwosu"
 
 
+def test_month_statement_is_server_rendered(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/month/2026-02")
+    assert resp.status_code == 200
+    assert "<div class=\"app\">" not in resp.text
+    assert "<title>Bank reconciliation statement — Luxeron</title>" in resp.text
+    assert "no-store" in resp.headers.get("cache-control", "")
+
+
+def test_the_statement_page_invents_no_signatories(monkeypatch, tmp_path):
+    """The design mock printed three named signatories on the certification
+    block of a document a real office signs. Nothing in this system knows who
+    prepares or reviews a statement, so the names must be blank rules."""
+    _tmp_output(monkeypatch, tmp_path)
+    page = _client().get("/month/2026-02").text
+    for invented in ("Adeyemi", "Ogundipo", "Ladipo", "Zenith Bank",
+                     "1012····7890"):
+        assert invented not in page, invented
+    assert "Name: " in page              # a form to sign, not a forgery
+
+
+def test_the_statement_page_does_no_money_arithmetic(monkeypatch, tmp_path):
+    """Money is arithmetic on Decimals, server-side. The mock computed the
+    adjusted balances in JavaScript with Number(), which both breaks that rule
+    and lets the statement disagree with the workbook it reproduces."""
+    _tmp_output(monkeypatch, tmp_path)
+    page = _client().get("/month/2026-02").text
+    script = page[page.index("<script src=\"/static/luxeron.js\">"):]
+    for banned in ("parseFloat", "parseInt", "Number("):
+        assert banned not in script, banned
+    # it reads the engine's own adjusted figures instead
+    assert "adjusted_bank_balance" in script
+    assert "adjusted_cashbook_balance" in script
+    assert "unaccounted_plug" in script
+
+
+def test_the_statement_page_has_one_definition_of_open(monkeypatch, tmp_path):
+    """The tab badge and the worklist table sit inches apart, so they must count
+    the same thing. They briefly did not — the badge said 2 while the table
+    beneath it listed 5 — because each had its own filter. Both now go through
+    isOpen(), which mirrors recompute_month_metrics in service.py."""
+    _tmp_output(monkeypatch, tmp_path)
+    page = _client().get("/month/2026-02").text
+    script = page[page.index("<script src=\"/static/luxeron.js\">"):]
+    assert script.count("function isOpen(") == 1
+    # nothing else may filter the item list for openness
+    assert script.count("no explanation yet") == 1
+    assert script.count(".filter(isOpen)") == 2      # badge and worklist
+
+
 def test_item_page_is_server_rendered(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     resp = _client().get("/item/2026-02/-681500.00")
@@ -844,7 +894,7 @@ def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
     """
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    for path in ("/", "/report", "/month/2025-01"):
+    for path in ("/", "/report"):
         resp = c.get(path)
         assert resp.status_code == 200
         assert "<div class=\"app\">" in resp.text

@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bank reconciliation statement — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 100px;max-width:1120px;margin:0 auto}
+  .back{display:inline-block;margin:24px 0 0;font:500 13px/1 var(--fb);
+        color:var(--muted);text-decoration:none}
+  .back:hover{color:var(--fg)}
+
+  .head{padding:10px 0 18px;display:flex;justify-content:space-between;
+        align-items:flex-end;gap:22px;flex-wrap:wrap;
+        border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(24px,3vw,34px)/1.08 var(--fd);
+           letter-spacing:-.025em}
+  .head .org{margin:0 0 4px;font:600 11.5px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .head .meta{margin:8px 0 0;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .head .meta b{color:var(--fg);font-weight:600}
+  .head .actions{display:flex;gap:8px;flex-wrap:wrap}
+
+  /* Tabs */
+  .tabs{display:flex;gap:3px;margin:20px 0 0;background:var(--surface-warm);
+        border-radius:var(--r-pill);padding:3px;width:max-content;max-width:100%;
+        flex-wrap:wrap}
+  .tabs button{padding:8px 15px;font:600 12.5px/1 var(--fb);color:var(--muted);
+               border-radius:var(--r-pill);background:transparent;
+               display:inline-flex;align-items:center;gap:7px}
+  .tabs button:hover{color:var(--fg)}
+  .tabs button[aria-selected="true"]{background:var(--fg);color:var(--bg)}
+  .tabs .count{min-width:18px;padding:0 5px;height:17px;border-radius:9px;
+               background:var(--bad);color:var(--accent-on);
+               font:700 10.5px/17px var(--fm);text-align:center}
+  .tabs button[aria-selected="true"] .count{background:var(--bg);color:var(--fg)}
+  .panel{margin-top:22px}
+  .panel[hidden]{display:none}
+
+  /* The headline figure */
+  .hero{display:flex;justify-content:space-between;align-items:center;gap:24px;
+        flex-wrap:wrap;padding:22px 24px;border-radius:var(--r-lg);
+        background:var(--surface);border:1px solid var(--border);
+        box-shadow:var(--elev-ring)}
+  .hero .cap{margin:0;font:600 11px/1 var(--fm);color:var(--muted);
+             letter-spacing:.09em;text-transform:uppercase}
+  .hero .sub{margin:8px 0 0;font:500 13.5px/1.55 var(--fb);color:var(--fg-2);
+             max-width:62ch}
+  .hero .amt{font:700 clamp(26px,3.4vw,36px)/1.05 var(--fd);
+             font-variant-numeric:tabular-nums;letter-spacing:-.03em;
+             white-space:nowrap}
+  .hero .amt.bad{color:var(--bad)}
+  .hero .amt.ok{color:var(--ok)}
+  .hero .amt.warn{color:var(--warn)}
+
+  /* The A–H statement */
+  .sec-list{list-style:none;margin:20px 0 0;padding:0;background:var(--surface);
+            border:1px solid var(--border);border-radius:var(--r-lg);
+            overflow:hidden;box-shadow:var(--elev-ring)}
+  .sec{display:grid;grid-template-columns:34px 1fr auto;gap:14px;
+       align-items:baseline;padding:15px 20px;
+       border-bottom:1px solid var(--border-soft)}
+  .sec:last-child{border-bottom:none}
+  .sec-letter{font:600 12px/1.4 var(--fm);color:var(--muted)}
+  .sec-label{font:500 14px/1.4 var(--fb);color:var(--fg)}
+  .sec-note{margin-top:4px;font:500 12px/1.5 var(--fm);color:var(--muted)}
+  .sec .amount{font:600 15px/1.3 var(--fm);font-variant-numeric:tabular-nums;
+               color:var(--fg);white-space:nowrap;text-align:right}
+  .sec.derived{background:var(--surface-warm)}
+  .sec.derived .sec-label{font-weight:600}
+  .sec.final{background:var(--surface-warm);border-top:2px solid var(--border-strong)}
+  .sec.final .sec-label{font:600 15px/1.4 var(--fd)}
+  .sec.final .amount{font-size:17px}
+  .sec .amount.neg{color:var(--bad)}
+  .sec .amount.ok{color:var(--ok)}
+  .sec .amount.muted{color:var(--muted)}
+
+  /* Schedules */
+  .sched{margin:0 0 20px;background:var(--surface);border:1px solid var(--border);
+         border-radius:var(--r-lg);overflow:hidden;box-shadow:var(--elev-ring)}
+  .sched > h3{margin:0;padding:16px 20px 4px;font:600 15px/1.3 var(--fd)}
+  .sched > p.cap{margin:0;padding:0 20px 14px;font:500 12.5px/1.5 var(--fm);
+                 color:var(--muted)}
+  table{width:100%;border-collapse:collapse}
+  th{font:600 10.5px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;
+     color:var(--muted);text-align:left;padding:10px 20px;
+     background:var(--surface-warm);border-top:1px solid var(--border-soft)}
+  th.n,td.n{text-align:right}
+  td{padding:11px 20px;border-top:1px solid var(--border-soft);
+     font:500 13px/1.45 var(--fb);vertical-align:top}
+  td.num{font-family:var(--fm);font-variant-numeric:tabular-nums}
+  tfoot td{background:var(--surface-warm);font-weight:600}
+  tr.tot td{background:var(--surface-warm);font:600 13px/1.4 var(--fm)}
+
+  /* Investigation */
+  .narr{padding:18px 20px;background:var(--surface);border:1px solid var(--border);
+        border-radius:var(--r-lg);box-shadow:var(--elev-ring);margin:0 0 20px}
+  .narr h3{margin:0 0 8px;font:600 15px/1.3 var(--fd)}
+  .narr p{margin:0;font:500 13.5px/1.6 var(--fb);color:var(--fg-2)}
+  .plan{margin:14px 0 0;padding-left:20px}
+  .plan li{margin:7px 0;font:500 13px/1.55 var(--fb);color:var(--fg-2)}
+  .plan li b{color:var(--fg);font-weight:600}
+
+  /* Out-of-period rulings */
+  .window{background:var(--surface);border:1px solid var(--border);
+          border-radius:var(--r-lg);box-shadow:var(--elev-ring);padding:20px;
+          margin:0 0 20px}
+  .window > h3{margin:0 0 6px;font:600 15px/1.3 var(--fd)}
+  .window .det{margin:10px 0 0;padding:12px 14px;background:var(--surface-warm);
+               border-radius:12px;font:500 12.5px/1.6 var(--fb);color:var(--fg-2)}
+  .window .restate{margin:14px 0 0;padding:11px 14px;border-radius:12px;
+                   background:var(--warn-soft);color:var(--warn);
+                   font:600 12.5px/1.5 var(--fb)}
+  .choice{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;
+          padding:14px 0;border-top:1px solid var(--border-soft)}
+  .choice .what{font:500 13.5px/1.45 var(--fb);color:var(--fg)}
+  .choice .what b{font-family:var(--fm);font-weight:600}
+  .choice .why{margin-top:4px;font:500 12px/1.5 var(--fm);color:var(--muted)}
+  .choice .seg{display:inline-flex;gap:3px;background:var(--surface-warm);
+               border-radius:var(--r-pill);padding:3px}
+  .choice .seg button{padding:7px 13px;font:600 12.5px/1 var(--fb);
+                      color:var(--muted);border-radius:var(--r-pill);
+                      background:transparent}
+  .choice .seg button:hover{color:var(--fg)}
+  .choice .seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+  .trail{margin:16px 0 0;font:500 12px/1.6 var(--fm);color:var(--muted)}
+  .trail b{color:var(--fg);font-weight:600}
+  .note-ta{width:100%;min-height:88px;padding:10px 12px;border-radius:12px;
+           border:1px solid var(--border);background:var(--surface);
+           color:var(--fg);font:500 13px/1.5 var(--fb);resize:vertical}
+  .note-ta:focus{outline:none;border-color:var(--accent);
+                 box-shadow:var(--focus-soft)}
+
+  /* Sign-off */
+  .signoff{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;
+           margin:22px 0 0}
+  .so{padding:14px 16px;background:var(--surface-warm);border-radius:12px}
+  .so b{display:block;font:600 11px/1 var(--fm);color:var(--muted);
+        letter-spacing:.08em;text-transform:uppercase}
+  .so .v{margin-top:7px;font:500 13.5px/1.4 var(--fb);color:var(--fg)}
+  .so .w{margin-top:3px;font:500 12px/1.4 var(--fm);color:var(--muted)}
+
+  .cert{display:none}
+  .sigs{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:26px}
+  .sigs .cell{border-top:1px solid #000;padding-top:8px;
+              font:500 11px/1.6 var(--fm)}
+
+  @media print{
+    .tabs,.head .actions,.back,.signoff,.window .choice .seg{display:none !important}
+    .panel[hidden]{display:block !important}
+    .panel{page-break-before:always}
+    .panel:first-of-type{page-break-before:auto}
+    .cert{display:block;margin-top:30px;font:500 12px/1.7 var(--fm)}
+    .hero,.sec-list,.sched,.narr,.window{box-shadow:none}
+  }
+  @media (max-width:760px){
+    .signoff,.sigs{grid-template-columns:1fr}
+    .sec{grid-template-columns:26px 1fr;row-gap:6px}
+    .sec .amount{grid-column:2;text-align:left}
+    .choice{grid-template-columns:1fr}
+    th,td{padding-left:14px;padding-right:14px}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast, fmtMoney = Lux.fmtMoney;
+
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  var m = location.pathname.match(/^\/month\/([^/]+)\/?$/);
+  var PERIOD = m ? decodeURIComponent(m[1]) : "";
+
+  /** Is this money string zero? Tested on the STRING — "0.00", "-0.00" and "0"
+   *  are all nothing. Parsing to a float to compare against 0 is how a signed
+   *  figure picks up dust. */
+  function isZero(s) {
+    return s == null || s === "" || /^-?0*(\.0*)?$/.test(String(s).trim());
+  }
+
+  function isNeg(s) { return String(s == null ? "" : s).trim().charAt(0) === "-"; }
+
+  /** Drop a leading minus for display inside a "Less:" row, where the label
+   *  already carries the direction. */
+  function mag(s) {
+    var t = String(s == null ? "0" : s).trim();
+    return t.charAt(0) === "-" ? t.slice(1) : t;
+  }
+
+  var SEV = { clean: "ok", attention: "warn", severe: "bad", broken: "bad" };
+
+  /** Is this item still open?
+   *
+   *  ONE definition, matching `recompute_month_metrics` in service.py exactly,
+   *  because that function's count is what the statement's own figures are
+   *  derived from. An earlier version of this page had two definitions — a
+   *  narrow one for the tab badge and a looser one for the worklist table — so
+   *  the badge said 2 while the table listed 5 items directly beneath it.
+   *
+   *  Items with a "Confirm …" action (timing items awaiting the next month's
+   *  statement) are NOT open: the engine has explained them, and they are
+   *  listed in Schedules 1 and 2 with that action against them.
+   */
+  function isOpen(it) {
+    var wasOpen = String(it.root_cause || "").indexOf("no explanation yet") === 0;
+    return (wasOpen && it.status !== "EXPLAINED") || it.status === "UNEXPLAINED";
+  }
+
+  function statusChip(month) {
+    var st = month.status || "—";
+    var cls = st === "RECONCILED" ? "chip-ok"
+            : st === "MATERIAL" ? "chip-bad" : "chip-warn";
+    return h("span", { class: "chip " + cls }, st.toLowerCase());
+  }
+
+  // ---- the A–H statement ----------------------------------------------------
+  // Every figure is the ENGINE's. The design mock recomputed the adjusted
+  // balances in the browser from floats, which breaks the project's hardest
+  // rule (money is arithmetic on Decimals, server-side) and would let the
+  // statement disagree with the workbook it is meant to reproduce.
+  function row(letter, label, note, amount, kind) {
+    return h("li", { class: "sec" + (kind && kind.cls ? " " + kind.cls : "") },
+      h("span", { class: "sec-letter" }, letter),
+      h("div", {},
+        h("div", { class: "sec-label" }, label),
+        note ? h("div", { class: "sec-note" }, note) : null),
+      h("span", { class: "amount " + ((kind && kind.tone) || "") },
+        (kind && kind.text) || fmtMoney(amount || "0")));
+  }
+
+  function statementRows(month) {
+    var list = h("ol", { class: "sec-list" });
+
+    list.appendChild(row("A", "Balance per bank statement",
+      fmtMoney(month.bank_credits || "0") + " in · "
+      + fmtMoney(month.bank_debits || "0") + " out · "
+      + (month.bank_line_count || 0) + " lines read",
+      month.bank_closing));
+
+    list.appendChild(row("B", "Add: lodgements not yet credited by the bank",
+      "Money the office banked that the statement had not picked up by close"
+      + " — Schedule 2",
+      month.outstanding_deposits));
+
+    list.appendChild(row("C", "Less: unpresented cheques and transfers",
+      "Written in the cashbook, not yet debited by the bank — Schedule 1",
+      null,
+      { tone: isZero(month.outstanding_payments) ? "" : "neg",
+        text: "(" + fmtMoney(mag(month.outstanding_payments)) + ")" }));
+
+    list.appendChild(row("D", "Adjusted bank balance", "A + B − C",
+      month.adjusted_bank_balance, { cls: "derived" }));
+
+    list.appendChild(row("E", "Balance per cashbook",
+      fmtMoney(month.cashbook_credits || "0") + " receipts · "
+      + fmtMoney(month.cashbook_debits || "0") + " payments · "
+      + (month.cashbook_line_count || 0) + " rows read",
+      month.cashbook_closing));
+
+    list.appendChild(row("F", "Add: direct credits not yet recorded in the books",
+      "Money the bank credited that the cashbook has not caught up with",
+      month.unrecorded_bank_credits));
+
+    list.appendChild(row("G", "Less: bank charges and debits not yet recorded",
+      "Charges, commission and debits the bank applied — Schedule 3", null,
+      { tone: isZero(month.unrecorded_bank_debits) ? "" : "neg",
+        text: "(" + fmtMoney(mag(month.unrecorded_bank_debits)) + ")" }));
+
+    list.appendChild(row("H", "Adjusted cashbook balance", "E + F − G",
+      month.adjusted_cashbook_balance, { cls: "derived" }));
+
+    return list;
+  }
+
+  // ---- the two closing figures, told apart ---------------------------------
+  // This is the point the engine is most careful about, so the page has to be
+  // too. D and H meeting is PRESENTATION: both are computed, so the identity
+  // holds by construction and proves nothing. The figures that can actually go
+  // wrong are the unreconciled residual (a finding about the client's books)
+  // and the unaccounted plug (an arithmetic fault in this system). The mock
+  // showed only "G − D" and called it the answer.
+  function proofRows(month) {
+    var list = h("ol", { class: "sec-list" });
+
+    list.appendChild(row("", "Adjusted bank vs adjusted cashbook", "H − D",
+      month.adjusted_gap,
+      { tone: isZero(month.adjusted_gap) ? "ok" : "neg" }));
+    list.appendChild(h("li", { class: "sec" },
+      h("span", { class: "sec-letter" }, ""),
+      h("div", { class: "sec-note", style: { marginTop: "0" } },
+        month.adjusted_is_identity
+          ? "Zero by construction: both sides are computed from the same "
+            + "figures, so them meeting is presentation, not proof. The two "
+            + "rows below are the ones that can go wrong."
+          : "Non-zero here would mean the adjustments do not close."),
+      h("span", {})));
+
+    list.appendChild(row("", "Unreconciled difference",
+      "The residual an auditor signs — money the reconciliation could not "
+      + "account for. Judged against a materiality of "
+      + fmtMoney(month.materiality || "0") + ".",
+      month.unreconciled_variance,
+      { cls: "final",
+        tone: isZero(month.unreconciled_variance) ? "ok" : "neg" }));
+
+    list.appendChild(row("", "Unaccounted plug",
+      month.arithmetic_sound
+        ? "Zero — the listed items add up to the whole difference."
+        : "NOT zero. This is an arithmetic fault in this system, not a finding "
+          + "about the books. Report it.",
+      month.unaccounted_plug,
+      { tone: month.arithmetic_sound ? "muted" : "neg" }));
+
+    if (!isZero(month.opening_difference_brought_forward)) {
+      list.appendChild(row("", "Opening difference brought forward",
+        "Carried in from the previous period; not created this month.",
+        month.opening_difference_brought_forward, { tone: "muted" }));
+    }
+    return list;
+  }
+
+  // ---- schedules ------------------------------------------------------------
+  // Built by grouping the month's real reconciling items by the category the
+  // engine assigned. The mock's three schedules were hardcoded literal arrays
+  // ("CHQ 004512", "Halima Nig. Enterprises", 2450000) — invented rows under a
+  // real heading, which on a signed statement is the worst kind of placeholder.
+  var SCHEDULES = [
+    { title: "Schedule 1 — Unpresented cheques and transfers",
+      cap: "In the cashbook, not yet debited by the bank at close — Section C",
+      cats: ["timing", "unrecorded_debit"], side: "CASHBOOK" },
+    { title: "Schedule 2 — Lodgements not yet credited",
+      cap: "Banked by the office, not yet credited on the statement — Section B",
+      cats: ["timing", "unrecorded_credit"], side: "BANK" },
+    { title: "Schedule 3 — Bank charges and debits not yet recorded",
+      cap: "Applied by the bank, not yet in the cashbook — Section G",
+      cats: ["bank_charge"] },
+    { title: "Schedule 4 — Direct credits not yet recorded",
+      cap: "Credited by the bank, not yet in the cashbook — Section F",
+      cats: ["direct_credit"] },
+    { title: "Schedule 5 — Reversals and duplicates",
+      cap: "Posted and undone, or posted twice",
+      cats: ["reversal", "duplicate", "pass_through"] },
+    { title: "Schedule 6 — Unclassified, needs a human",
+      cap: "The engine could not place these. Every one needs a reader.",
+      cats: ["other", "erroneous_payment", "opening_difference"] }
+  ];
+
+  function schedulePanel(month) {
+    var items = month.reconciling_items || [];
+    var wrap = h("div", {});
+    var used = {};
+    var any = false;
+
+    SCHEDULES.forEach(function (s) {
+      var rows = items.filter(function (it) {
+        if (s.cats.indexOf(it.category) === -1) return false;
+        if (s.side && it.side && it.side !== s.side) return false;
+        return true;
+      });
+      if (!rows.length) return;
+      any = true;
+      rows.forEach(function (it) { used[it.item_id] = true; });
+      wrap.appendChild(scheduleTable(s, rows));
+    });
+
+    var left = items.filter(function (it) { return !used[it.item_id]; });
+    if (left.length) {
+      any = true;
+      wrap.appendChild(scheduleTable({
+        title: "Schedule 7 — Everything else in this month",
+        cap: "Items whose category has no schedule of its own. Listed rather "
+           + "than dropped: the schedules must add up to the whole difference."
+      }, left));
+    }
+
+    if (!any) {
+      wrap.appendChild(h("div", { class: "empty" },
+        h("b", {}, "No reconciling items"),
+        h("p", {}, month.status === "RECONCILED"
+          ? "This month ties with nothing left to schedule."
+          : "The run recorded a difference but listed no items for it — that "
+            + "gap is the unaccounted plug on the statement tab.")));
+    }
+    return wrap;
+  }
+
+  function scheduleTable(s, rows) {
+    return h("section", { class: "sched" },
+      h("h3", {}, s.title),
+      h("p", { class: "cap" }, s.cap),
+      h("table", {},
+        h("thead", {}, h("tr", {},
+          h("th", {}, "Date"), h("th", {}, "Description"),
+          h("th", {}, "Side"), h("th", { class: "n" }, "Amount"))),
+        h("tbody", {}, rows.map(function (it) {
+          return h("tr", {},
+            h("td", { class: "num" }, it.date || "—"),
+            h("td", {}, h("a", { href: itemHref(it) },
+                          it.description || "(no description)"),
+              it.review && it.review.decision
+                ? h("span", { class: "chip chip-mute",
+                              style: { marginLeft: "8px" } },
+                    it.review.decision === "accept" ? "accepted" : "rejected")
+                : null),
+            h("td", { class: "num" }, it.side || "—"),
+            h("td", { class: "n num" }, fmtMoney(it.amount || "0")));
+        }))));
+  }
+
+  /** The item page keys off period + amount, which is exactly what its route
+   *  takes. encodeURIComponent so a negative decimal survives the path. */
+  function itemHref(it) {
+    return "/item/" + encodeURIComponent(PERIOD) + "/"
+         + encodeURIComponent(it.amount || "0");
+  }
+
+  // ---- investigation --------------------------------------------------------
+  function investigationPanel(month, detail) {
+    var wrap = h("div", {});
+    var narrative = month.narrative || (detail.investigation
+                                        && detail.investigation.summary) || "";
+    var plan = month.action_plan || [];
+
+    wrap.appendChild(h("section", { class: "narr" },
+      h("h3", {}, "What the investigator found"),
+      h("p", {}, narrative
+        || "No narrative was recorded for this month. That usually means the "
+         + "run finished before the investigation step, or the AI layer was "
+         + "unavailable — not that there is nothing to explain."),
+      plan.length
+        ? h("ol", { class: "plan" }, plan.map(function (step) {
+            return h("li", {}, typeof step === "string" ? step
+              : [h("b", {}, step.title || step.action || "Step"),
+                 step.detail ? " — " + step.detail : ""]);
+          }))
+        : null));
+
+    var open = (month.reconciling_items || []).filter(isOpen);
+    wrap.appendChild(h("section", { class: "sched" },
+      h("h3", {}, "Worklist (" + open.length + ")"),
+      h("p", { class: "cap" },
+        "Items the reconciliation could not explain. Open one to see its "
+        + "provenance and rule on it. Timing items and charges are not here — "
+        + "the engine has explained those, and they sit in the schedules with "
+        + "their action against them."),
+      open.length
+        ? h("table", {},
+            h("thead", {}, h("tr", {},
+              h("th", {}, "Item"), h("th", {}, "Why it doesn't tie"),
+              h("th", { class: "n" }, "Amount"))),
+            h("tbody", {}, open.map(function (it) {
+              return h("tr", {},
+                h("td", {}, h("a", { href: itemHref(it) },
+                              it.description || "(no description)"),
+                  h("div", { class: "sec-note" },
+                    (it.item_id || "—") + " · " + (it.category || "—"))),
+                h("td", {}, it.root_cause || "—"),
+                h("td", { class: "n num" }, fmtMoney(it.amount || "0")));
+            })))
+        : h("p", { style: { padding: "0 20px 18px", margin: "0",
+                            font: "500 13px/1.5 var(--fb)",
+                            color: "var(--muted)" } },
+            "Nothing open. Every item in this month is either settled by its "
+            + "category or ruled by a reviewer.")));
+    return wrap;
+  }
+
+  // ---- out-of-period records ------------------------------------------------
+  // The R3 gap this phase closes: POST /api/window-decision and the
+  // window_notice.choices that describe each decision both existed, with
+  // nothing on screen to make one.
+  //
+  // Two things this section must be honest about, or it is worse than nothing:
+  //   * the notice is RUN-level, not month-level. It describes what the chosen
+  //     reporting period excluded across the whole run.
+  //   * a ruling does NOT change the statement you are looking at. The engine
+  //     applies it on the next reconcile. Saying "saved" and leaving the reader
+  //     to assume the figures moved would be the worst outcome here.
+  function windowPanel(notice, runId) {
+    var wrap = h("div", {});
+    if (!notice) {
+      wrap.appendChild(h("div", { class: "empty" },
+        h("b", {}, "Nothing fell outside the period"),
+        h("p", {}, "Every record the run read is dated inside the reporting "
+                 + "window, so there is nothing to rule on.")));
+      return wrap;
+    }
+
+    var card = h("section", { class: "window" },
+      h("h3", {}, notice.headline || "Records outside the selected period"),
+      h("p", { class: "sub", style: { margin: "0 0 4px",
+        font: "500 13px/1.55 var(--fb)", color: "var(--fg-2)" } },
+        "This applies to the whole of run #" + runId + ", not just " + PERIOD
+        + ". Money dated BEFORE the window still set the balance the period "
+        + "opens on, so it is disclosed here rather than folded in quietly."));
+
+    (notice.details || []).forEach(function (d) {
+      card.appendChild(h("div", { class: "det" }, d));
+    });
+
+    var totals = h("p", { class: "trail" },
+      "Rolled into the opening: ", h("b", {}, fmtMoney(notice.rolled_into_opening || "0")),
+      " · dropped by ruling: ", h("b", {}, fmtMoney(notice.dropped_by_ruling || "0")),
+      " · excluded as later: ", h("b", {}, fmtMoney(notice.excluded_after || "0")),
+      " · undated rows excluded: ", h("b", {}, String(notice.undated_excluded || 0)));
+    card.appendChild(totals);
+
+    var choices = notice.choices || [];
+    if (choices.length) {
+      card.appendChild(h("p", { class: "restate" },
+        "A ruling here takes effect on the NEXT reconciliation run. It does not "
+        + "change the figures on this statement."));
+      choices.forEach(function (ch) { card.appendChild(choiceRow(ch)); });
+    }
+
+    var applied = notice.rulings_applied || [];
+    if (applied.length) {
+      card.appendChild(h("p", { class: "trail" },
+        "Rulings this run relied on: ",
+        applied.map(function (r, i) {
+          return h("span", {}, i ? " · " : "",
+            h("b", {}, (r.side || "?") + " " + (r.period || "?")),
+            " " + (r.decision || "?")
+            + (r.decided_by ? " by " + r.decided_by : "")
+            + (r.reason ? " — " + r.reason : ""));
+        })));
+    }
+    if (notice.rulings_error) {
+      card.appendChild(banner("warn", "Rulings could not be read",
+                              notice.rulings_error));
+    }
+    wrap.appendChild(card);
+    return wrap;
+  }
+
+  function choiceRow(ch) {
+    var seg = h("div", { class: "seg", role: "group",
+                         "aria-label": "Ruling for " + ch.side + " " + ch.period });
+    var current = ch.decision || "count";
+
+    function paint() {
+      Lux.$$("button", seg).forEach(function (b) {
+        b.setAttribute("aria-pressed",
+                       b.dataset.value === current ? "true" : "false");
+      });
+    }
+    [["count", "Count it"], ["drop", "Drop it"]].forEach(function (o) {
+      seg.appendChild(h("button", { type: "button", dataset: { value: o[0] },
+        onclick: function () {
+          if (o[0] === current) return;
+          if (o[0] === "drop") askDrop(ch, function (saved) {
+            if (saved) { current = "drop"; paint(); }
+          });
+          else save(ch, "count", "", function (ok) {
+            if (ok) { current = "count"; paint(); }
+          });
+        } }, o[1]));
+    });
+    paint();
+
+    return h("div", { class: "choice" },
+      h("div", {},
+        h("div", { class: "what" },
+          h("b", {}, ch.count + " " + (ch.side || "record").toLowerCase()
+                     + (ch.count === 1 ? " entry" : " entries")),
+          " dated " + (ch.period || "before the window") + ", totalling ",
+          h("b", {}, fmtMoney(ch.total || "0"))),
+        h("div", { class: "why" },
+          "Count it: genuine money that set the opening balance — the safe "
+          + "default. Drop it: a data error, excluded entirely, opening left "
+          + "as the file states.")),
+      seg);
+  }
+
+  function askDrop(ch, done) {
+    var ta = h("textarea", { class: "note-ta",
+      placeholder: "Why are these records a data error?",
+      "aria-label": "Reason for dropping" });
+    Lux.openModal({
+      title: "Drop " + ch.count + " " + (ch.side || "") + " record"
+             + (ch.count === 1 ? "" : "s") + " from " + ch.period,
+      body: h("div", {},
+        h("p", { style: { margin: "0 0 10px", font: "500 13px/1.55 var(--fb)",
+                          color: "var(--fg-2)" } },
+          "Excluding money from a statement someone signs is an adjustment. It "
+          + "is recorded against your name, so it needs a reason — and it "
+          + "applies from the next run, not to this statement."),
+        ta),
+      actions: [
+        { label: "Cancel", kind: "ghost",
+          onClick: function () { Lux.closeModal(); done(false); } },
+        { label: "Drop them", kind: "danger", onClick: function () {
+            var why = ta.value.trim();
+            if (!why) { toast("A reason is required.", "warn"); return; }
+            Lux.closeModal();
+            save(ch, "drop", why, done);
+          } }
+      ]
+    });
+    setTimeout(function () { ta.focus(); }, 40);
+  }
+
+  function save(ch, decision, reason, done) {
+    api("/api/window-decision", { method: "POST", body: {
+      side: ch.side, period: ch.period, decision: decision, reason: reason
+    } }).then(function (r) {
+      // 200 with ok:false is how this endpoint refuses, so the body has to be
+      // read before claiming anything was saved.
+      if (!r || !r.ok) {
+        toast((r && r.error) || "The ruling was refused.", "bad");
+        done(false);
+        return;
+      }
+      toast(decision === "drop"
+        ? "Recorded. They are excluded from the next run."
+        : "Recorded. They stay in the opening balance.", "ok");
+      done(true);
+    }).catch(function (e) { toast(e.message, "bad"); done(false); });
+  }
+
+  // ---- sign-off -------------------------------------------------------------
+  // The mock printed three named signatories — invented people, by name, on a
+  // certification block, on a document a real office signs. Nothing in this
+  // system knows who prepares or reviews a statement, so the names are blank
+  // rules to be signed by hand. An unnamed signature block is a form; a named
+  // one is a forgery.
+  function signoff(run, state) {
+    var approved = run.status === "approved";
+    return h("section", { class: "signoff" },
+      h("div", { class: "so" }, h("b", {}, "Run"),
+        h("div", { class: "v" }, "#" + run.id),
+        h("div", { class: "w" }, run.created_at || "—")),
+      h("div", { class: "so" }, h("b", {}, "Read by"),
+        h("div", { class: "v" }, (state && state.display_name) || "—"),
+        h("div", { class: "w" }, "the account viewing this page")),
+      h("div", { class: "so" }, h("b", {}, "Approved"),
+        h("div", { class: "v" }, approved ? "Yes — this is the signed version"
+                                          : "Not yet"),
+        h("div", { class: "w" }, approved
+          ? "Approve a different run to supersede it"
+          : "Approve from the run history when it is ready")));
+  }
+
+  function certification(org) {
+    return h("section", { class: "cert" },
+      h("p", {}, "We certify that the foregoing statement presents the "
+               + "reconciliation of the balances shown by the bank statement "
+               + "and the cashbook" + (org ? " of " + org : "")
+               + " for the period concerned, and that every unreconciled "
+               + "difference is disclosed in it."),
+      h("div", { class: "sigs" },
+        ["Prepared by", "Reviewed by", "Approved by"].map(function (role) {
+          return h("div", { class: "cell" }, role,
+            h("div", {}, "Name: ……………………………"),
+            h("div", {}, "Date: ……………………………"));
+        })));
+  }
+
+  // ---- tabs -----------------------------------------------------------------
+  function tabbed(panels) {
+    var bar = h("div", { class: "tabs", role: "tablist" });
+    var host = h("div", {});
+    panels.forEach(function (p, i) {
+      var panel = h("section", { class: "panel", role: "tabpanel",
+                                 hidden: i === 0 ? null : true }, p.body);
+      host.appendChild(panel);
+      bar.appendChild(h("button", { class: "tab", type: "button", role: "tab",
+        "aria-selected": i === 0 ? "true" : "false",
+        onclick: function () {
+          Lux.$$("button", bar).forEach(function (b, j) {
+            b.setAttribute("aria-selected", j === i ? "true" : "false");
+          });
+          Lux.$$(".panel", host).forEach(function (el, j) {
+            el.hidden = j !== i;
+          });
+        } }, p.label,
+        p.count ? h("span", { class: "count" }, String(p.count)) : null));
+    });
+    return { bar: bar, host: host };
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+    root.appendChild(h("a", { class: "back", href: "/runs" }, "‹ Run history"));
+
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session", state._error));
+      return;
+    }
+    Lux.refreshInbox(state);
+
+    var cfg = await api("/api/config").catch(function () { return null; });
+    var org = (cfg && cfg.client_name) || "";
+
+    var runs = await api("/api/runs").catch(function () { return { runs: [] }; });
+    // Prefer the APPROVED run covering this month: that is the signed figure.
+    // Quoting a later unapproved draft would disagree with the statement the
+    // client holds.
+    var usable = (runs.runs || []).filter(function (r) {
+      return r.has_result && r.period_from &&
+             r.period_from <= PERIOD && PERIOD <= r.period_to;
+    });
+    var run = usable.filter(function (r) { return r.status === "approved"; })[0]
+              || usable[0];
+
+    if (!PERIOD || !run) {
+      root.appendChild(h("header", { class: "head" }, h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, "Bank reconciliation statement"),
+        h("p", { class: "meta" }, PERIOD || "no period in the address"))));
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, PERIOD ? "No run covers " + PERIOD : "No period named"),
+        h("p", {}, PERIOD
+          ? "Nothing reconciled has been stored for this month. Start a run "
+            + "from the chat screen, or open the run history to see what exists."
+          : "Open a month from the run history.")));
+      return;
+    }
+
+    var detail = await api("/api/runs/" + run.id).catch(function (e) {
+      return { ok: false, error: e.message };
+    });
+    var month = detail.ok && (detail.monthly_results || []).filter(function (x) {
+      return x.period === PERIOD;
+    })[0];
+
+    root.appendChild(h("header", { class: "head" },
+      h("div", {},
+        org ? h("p", { class: "org" }, org) : null,
+        h("h1", {}, "Bank reconciliation statement"),
+        h("p", { class: "meta" },
+          h("b", {}, PERIOD), " · run ", h("b", {}, "#" + run.id),
+          " · ", (cfg && cfg.currency_code)
+            ? "figures in " + cfg.currency_code : "figures as stored",
+          month ? [" · ", statusChip(month)] : null)),
+      h("div", { class: "actions" },
+        h("button", { class: "btn", type: "button",
+                      onclick: function () { window.print(); } }, "Print"),
+        h("a", { class: "btn btn-primary", href: "/download" },
+          "Download workbook"))));
+
+    if (!detail.ok) {
+      root.appendChild(banner("bad", "Run #" + run.id + " has no stored result",
+                              detail.error || ""));
+      return;
+    }
+    if (!month) {
+      root.appendChild(h("div", { class: "empty", style: { marginTop: "24px" } },
+        h("b", {}, PERIOD + " is not in run #" + run.id),
+        h("p", {}, "That run covers "
+          + ((detail.monthly_results || []).map(function (x) { return x.period; })
+             .join(", ") || "no months") + ".")));
+      return;
+    }
+    render(root, month, detail, run, state, org);
+  })();
+
+  function render(root, month, detail, run, state, org) {
+    var open = (month.reconciling_items || []).filter(isOpen).length;
+
+    var tied = isZero(month.unreconciled_variance);
+    var hero = h("section", { class: "hero" },
+      h("div", {},
+        h("p", { class: "cap" }, "Unreconciled difference"),
+        h("p", { class: "sub" }, tied
+          ? "The books and the bank agree once timing items and charges are "
+            + "applied. Nothing is left unaccounted for."
+          : "Left unaccounted for after every explanation the run could make. "
+            + "Judged against a materiality of "
+            + fmtMoney(month.materiality || "0") + " for this month, which is "
+            + "derived from how much money actually moved.")),
+      h("div", { class: "amt " + (tied ? "ok" : (SEV[month.severity] || "bad")) },
+        tied ? fmtMoney("0") + " ✓" : fmtMoney(month.unreconciled_variance)));
+
+    var statement = h("div", {},
+      hero,
+      statementRows(month),
+      proofRows(month),
+      signoff(run, state),
+      certification(org));
+
+    var t = tabbed([
+      { label: "Statement", body: statement },
+      { label: "Schedules", body: schedulePanel(month) },
+      { label: "Investigation", body: investigationPanel(month, detail),
+        count: open || null },
+      { label: "Out of period",
+        body: windowPanel(detail.window_notice, run.id),
+        count: (detail.window_notice
+                && (detail.window_notice.choices || []).length) || null }
+    ]);
+    root.appendChild(t.bar);
+    root.appendChild(t.host);
+  }
+})();
+</script>
+</body>
+</html>
