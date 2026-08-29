@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start a reconciliation — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 100px;max-width:1040px;margin:0 auto}
+  .head{padding:30px 0 18px;border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(26px,3.2vw,36px)/1.08 var(--fd);
+           letter-spacing:-.025em}
+  .head p{margin:8px 0 0;color:var(--fg-2);font-size:14.5px;max-width:66ch}
+  .stack{display:grid;gap:18px;margin-top:24px}
+  .card > h3{margin:0;font:600 16px/1.3 var(--fd)}
+  .card > p.sub{margin:6px 0 16px;color:var(--fg-2);font:500 13px/1.55 var(--fb)}
+  .step{display:inline-block;min-width:22px;height:22px;border-radius:11px;
+        background:var(--fg);color:var(--bg);font:700 11.5px/22px var(--fm);
+        text-align:center;margin-right:9px}
+  .card.done > h3 .step{background:var(--ok)}
+
+  /* Files */
+  .drop{display:block;padding:26px;border:1.5px dashed var(--border-strong);
+        border-radius:var(--r-lg);text-align:center;cursor:pointer;
+        background:var(--surface-warm);transition:border-color var(--motion-fast)}
+  .drop:hover,.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+  .drop b{display:block;font:600 14px/1.4 var(--fb);color:var(--fg)}
+  .drop span{display:block;margin-top:5px;font:500 12.5px/1.5 var(--fm);
+             color:var(--muted)}
+  .drop input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .files{margin-top:14px}
+  .frow{display:grid;grid-template-columns:1fr auto auto;gap:12px;
+        align-items:center;padding:12px 0;border-top:1px solid var(--border-soft)}
+  .frow .n{font:500 13px/1.4 var(--fm);color:var(--fg);word-break:break-all}
+  .frow .n em{display:block;margin-top:3px;font:500 11.5px/1.4 var(--fm);
+              color:var(--muted);font-style:normal}
+  .roles{display:inline-flex;gap:3px;background:var(--surface-warm);
+         border-radius:var(--r-pill);padding:3px}
+  .roles button{padding:6px 10px;font:600 11.5px/1 var(--fb);color:var(--muted);
+                border-radius:var(--r-pill);background:transparent}
+  .roles button:hover{color:var(--fg)}
+  .roles button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+
+  /* Preflight */
+  .flag{display:flex;gap:11px;align-items:flex-start;padding:11px 14px;
+        border-radius:12px;margin:0 0 8px;font:500 12.5px/1.55 var(--fb)}
+  .flag.error{background:var(--bad-soft);color:var(--bad)}
+  .flag.warn{background:var(--warn-soft);color:var(--warn)}
+  .flag.info{background:var(--info-soft);color:var(--info)}
+  .flag .body{color:var(--fg-2)}
+  .flag b{color:var(--fg);font-weight:600}
+  .flag .files{margin-top:4px;font:500 11.5px/1.5 var(--fm);color:var(--muted)}
+
+  /* Plan */
+  .plan-text{padding:16px 18px;background:var(--surface-warm);border-radius:14px;
+             font:500 13px/1.7 var(--fm);color:var(--fg-2);white-space:pre-wrap;
+             max-height:420px;overflow:auto}
+  .plan-text.empty{color:var(--muted);font-style:italic;white-space:normal}
+  .plan-acts{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+             margin-top:14px}
+  .revise{display:flex;gap:8px;flex:1;min-width:280px}
+  .revise input{flex:1;appearance:none;border:1px solid var(--border);
+                border-radius:var(--r-pill);padding:10px 15px;
+                background:var(--surface);color:var(--fg);
+                font:500 13.5px/1.3 var(--fb);outline:none}
+  .revise input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  .gate{margin:14px 0 0;padding:11px 14px;border-radius:12px;
+        background:var(--surface-warm);font:500 12.5px/1.55 var(--fm);
+        color:var(--muted)}
+  .gate.ok{background:var(--ok-soft);color:var(--ok);font-weight:600}
+
+  /* Run */
+  .range{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;
+         margin:0 0 14px}
+  .range label{font:600 10.5px/1 var(--fm);color:var(--muted);
+               letter-spacing:.08em;text-transform:uppercase;display:block;
+               margin-bottom:6px}
+  .range select{font:500 13px/1.4 var(--fb);color:var(--fg);
+                background:var(--surface);border:1px solid var(--border);
+                border-radius:12px;padding:9px 12px;outline:none}
+  .range select:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+
+  .ticker{list-style:none;margin:0;padding:0;display:grid;gap:0;position:relative}
+  .ticker::before{content:"";position:absolute;left:11px;top:8px;bottom:8px;
+                  width:2px;background:var(--border-soft)}
+  .ticker li{position:relative;padding:7px 0 14px 36px;
+             font:500 13.5px/1.45 var(--fb);color:var(--muted)}
+  .ticker li::before{content:"";position:absolute;left:4px;top:9px;width:15px;
+                     height:15px;border-radius:50%;background:var(--surface);
+                     border:2px solid var(--border-strong)}
+  .ticker li.done{color:var(--fg-2)}
+  .ticker li.done::before{background:var(--ok);border-color:var(--ok)}
+  .ticker li.active{color:var(--fg);font-weight:600}
+  .ticker li.active::before{background:var(--accent);border-color:var(--accent);
+                            box-shadow:0 0 0 4px var(--accent-soft)}
+  .ticker li.failed{color:var(--bad)}
+  .ticker li.failed::before{background:var(--bad);border-color:var(--bad)}
+  .elapsed{margin:10px 0 0;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+
+  /* Engagement profile */
+  .prof{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:4px}
+  .ph{padding:11px 14px;background:var(--surface-warm);border-radius:12px}
+  .ph .k{display:block;font:600 10.5px/1 var(--fm);color:var(--muted);
+         letter-spacing:.08em;text-transform:uppercase}
+  .ph .v{display:block;margin-top:6px;font:500 13.5px/1.4 var(--fb);color:var(--fg)}
+  @media (max-width:700px){
+    .prof{grid-template-columns:1fr}
+    .frow{grid-template-columns:1fr;gap:8px}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      toast = Lux.toast;
+
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/chat", label: "New run", match: ["/chat"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  var ROLES = [["statement", "Statement"], ["cashbook", "Cashbook"],
+               ["adhoc", "Supporting"], ["ignore", "Ignore"],
+               ["auto", "Auto"]];
+
+  var STATE = null;         // last /api/state
+  var stopPoll = null;
+  var lastRunState = null;  // so a finished run is announced once, not per poll
+
+  function card(step, title, sub) {
+    var c = h("section", { class: "card" },
+      h("h3", {}, step ? h("span", { class: "step" }, step) : null, title));
+    if (sub) c.appendChild(h("p", { class: "sub" }, sub));
+    return c;
+  }
+
+  function refresh() {
+    return api("/api/state").then(function (s) { STATE = s; return s; });
+  }
+
+  // ---- 1 · files ------------------------------------------------------------
+  function filesCard(state) {
+    var c = card("1", "Drop your files",
+      "The bank statement and the cashbook are the two the run needs. Anything "
+      + "else you add is read as supporting material. Nothing is parsed until "
+      + "you build a plan, so dropping files is cheap.");
+
+    var input = h("input", { type: "file", multiple: true,
+                             id: "file-input", onchange: function (e) {
+                               upload(e.target.files);
+                             } });
+    var drop = h("label", { class: "drop", for: "file-input" },
+      h("b", {}, "Choose files, or drop them here"),
+      h("span", {}, "PDF statements, Excel or CSV cashbooks"),
+      input);
+    ["dragenter", "dragover"].forEach(function (ev) {
+      drop.addEventListener(ev, function (e) {
+        e.preventDefault(); drop.classList.add("over");
+      });
+    });
+    ["dragleave", "drop"].forEach(function (ev) {
+      drop.addEventListener(ev, function (e) {
+        e.preventDefault(); drop.classList.remove("over");
+      });
+    });
+    drop.addEventListener("drop", function (e) {
+      if (e.dataTransfer && e.dataTransfer.files) upload(e.dataTransfer.files);
+    });
+    c.appendChild(drop);
+    c.appendChild(h("div", { class: "files", id: "files-list" },
+                    fileRows(state)));
+    return c;
+  }
+
+  function fileRows(state) {
+    var files = (state.inputs && state.inputs.files) || [];
+    if (!files.length) {
+      return h("p", { style: { margin: "14px 0 0", font: "500 13px/1.5 var(--fb)",
+                               color: "var(--muted)" } },
+        "Nothing uploaded yet.");
+    }
+    var wrap = h("div", {});
+    files.forEach(function (f) {
+      var seg = h("div", { class: "roles", role: "group",
+                           "aria-label": "Role for " + f.name });
+      function paint(active) {
+        Lux.$$("button", seg).forEach(function (b) {
+          b.setAttribute("aria-pressed",
+                         b.dataset.role === active ? "true" : "false");
+        });
+      }
+      ROLES.forEach(function (r) {
+        seg.appendChild(h("button", { type: "button", dataset: { role: r[0] },
+          onclick: function () { setRole(f.name, r[0], paint); } }, r[1]));
+      });
+      // "auto" is the absence of a pin, so it is what shows when nothing was
+      // chosen — otherwise every unpinned file would look explicitly set.
+      paint(f.pinned ? f.role : "auto");
+
+      wrap.appendChild(h("div", { class: "frow" },
+        h("div", { class: "n" }, f.name,
+          h("em", {}, f.pinned ? "pinned as " + f.role
+                               : "read as " + f.role + " from its name")),
+        seg,
+        h("button", { class: "btn", type: "button",
+          onclick: function () { remove(f.name); } }, "Remove")));
+    });
+    return wrap;
+  }
+
+  function upload(fileList) {
+    if (!fileList || !fileList.length) return;
+    var fd = new FormData();
+    for (var i = 0; i < fileList.length; i++) fd.append("files", fileList[i]);
+    toast("Uploading " + fileList.length + " file(s)…", "info");
+    // Sent as multipart, so this is the one call that does NOT go through
+    // Lux.api's JSON body handling.
+    fetch("/api/upload", { method: "POST", body: fd,
+                           credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j.ok) { toast(j.error || "Upload failed.", "bad"); return; }
+        toast("Saved " + (j.saved != null ? j.saved : "") + " file(s).", "ok");
+        refresh().then(redraw);
+      })
+      .catch(function (e) { toast("Upload failed: " + e.message, "bad"); });
+  }
+
+  function setRole(name, role, paint) {
+    api("/api/role", { method: "POST", body: { name: name, role: role } })
+      .then(function (r) {
+        if (!r.ok) { toast(r.error || "Could not set the role.", "bad"); return; }
+        paint(role);
+        toast(role === "auto" ? "Back to reading it from the name."
+                             : "Pinned as " + role + ".", "ok");
+        refresh().then(redraw);
+      }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  function remove(name) {
+    Lux.openModal({
+      title: "Remove " + name + "?",
+      body: "It is deleted from the data folder. Upload it again if you need it.",
+      actions: [
+        { label: "Keep it", kind: "ghost",
+          onClick: function () { Lux.closeModal(); } },
+        { label: "Remove", kind: "danger", onClick: function () {
+            Lux.closeModal();
+            api("/api/remove", { method: "POST", body: { name: name } })
+              .then(function (r) {
+                if (!r.ok) { toast(r.error || "Could not remove it.", "bad"); return; }
+                toast("Removed.", "ok");
+                refresh().then(redraw);
+              }).catch(function (e) { toast(e.message, "bad"); });
+          } }
+      ]
+    });
+  }
+
+  // ---- 2 · preflight --------------------------------------------------------
+  function preflightCard(state) {
+    var pf = (state.inputs && state.inputs.preflight) || null;
+    var c = card("2", "Preflight",
+      "Name-level checks before anything is parsed: is a core file missing, is "
+      + "a month duplicated, is something mislabelled. Cheap, so it runs on "
+      + "every view.");
+    if (!pf) {
+      c.appendChild(h("p", { style: { margin: "0", font: "500 13px/1.5 var(--fb)",
+                                      color: "var(--muted)" } },
+        "No preflight result — the data folder could not be read."));
+      return c;
+    }
+    var flags = pf.flags || [];
+    if (!flags.length) {
+      c.appendChild(h("div", { class: "flag info" },
+        h("div", { class: "body" }, h("b", {}, "Nothing flagged. "),
+          "The file names look consistent. That is not a guarantee about their "
+          + "contents — parsing happens when you build the plan.")));
+      return c;
+    }
+    flags.forEach(function (fl) {
+      var sev = fl.severity === "error" ? "error"
+              : fl.severity === "warn" ? "warn" : "info";
+      c.appendChild(h("div", { class: "flag " + sev },
+        h("div", { class: "body" },
+          h("b", {}, (fl.kind || "check").replace(/_/g, " ")), " — " + fl.message,
+          fl.month ? h("div", { class: "files" }, "month: " + fl.month) : null,
+          (fl.files || []).length
+            ? h("div", { class: "files" }, (fl.files || []).join(", "))
+            : null)));
+    });
+    return c;
+  }
+
+  // ---- 3 · plan and approve -------------------------------------------------
+  function planCard(state) {
+    var plan = state.plan || {};
+    var c = card("3", "Plan and approve",
+      "The plan says what the run will read and in what order. Nothing "
+      + "reconciles until you approve it — that gate is the point: an "
+      + "unreviewed plan produces an unreviewable statement.");
+    if (plan.approved) c.className = "card done";
+
+    var text = h("div", { class: "plan-text" + (plan.text ? "" : " empty") },
+      plan.text
+        || (plan.exists
+              ? "A plan is saved but its text is not cached. Rebuild it to see "
+                + "the draft."
+              : "No plan yet. Build a draft, read it, then approve it."));
+    c.appendChild(text);
+
+    var revise = h("input", { type: "text",
+      placeholder: "Revise it — e.g. \"only March to June\", \"treat the WAGES "
+                 + "sheet as supporting\"",
+      "aria-label": "Revise the plan",
+      onkeydown: function (e) {
+        if (e.key === "Enter") { e.preventDefault(); sendRevision(revise); }
+      } });
+
+    var acts = h("div", { class: "plan-acts" },
+      h("button", { class: "btn btn-primary", type: "button",
+        onclick: function () { build(null); } },
+        plan.exists ? "Rebuild from scratch" : "Build the draft plan"),
+      plan.exists
+        ? h("button", { class: "btn", type: "button",
+            onclick: function () { approve(); } },
+            plan.approved ? "Re-approve" : "Approve the plan")
+        : null,
+      h("div", { class: "revise" }, revise,
+        h("button", { class: "btn", type: "button",
+          onclick: function () { sendRevision(revise); } }, "Revise")));
+    c.appendChild(acts);
+
+    c.appendChild(h("p", { class: "gate" + (plan.approved ? " ok" : "") },
+      plan.approved
+        ? "Approved — the run is unlocked."
+        : plan.exists
+            ? "Not approved yet. Reconciliation stays locked until it is."
+            : "Build a plan first. Reconciliation is locked until one is "
+              + "approved."));
+    return c;
+  }
+
+  function sendRevision(input) {
+    var feedback = input.value.trim();
+    if (!feedback) { toast("Say what to change first.", "warn"); return; }
+    build(feedback);
+  }
+
+  /** Build or redraft the plan. `feedback` continues the running discussion —
+   *  the server loads the thread so the AI remembers what was agreed. A build
+   *  with no feedback deliberately starts fresh and clears it. */
+  function build(feedback) {
+    toast((feedback ? "Redrafting" : "Building")
+          + " the plan — this calls the AI and can take a minute…", "info");
+    api("/api/plan", { method: "POST",
+                       body: feedback ? { feedback: feedback } : {} })
+      .then(function (r) {
+        if (!r.ok) {
+          toast("The plan step failed: " + (r.error || "no reason given"), "bad");
+          return;
+        }
+        toast(feedback ? "Redrafted." : "Draft plan built.", "ok");
+        refresh().then(redraw);
+      }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  function approve() {
+    api("/api/approve", { method: "POST" }).then(function (r) {
+      if (!r.ok) { toast(r.error || "Could not approve.", "bad"); return; }
+      toast("Approved. The run is unlocked.", "ok");
+      refresh().then(redraw);
+    }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  // ---- 4 · run --------------------------------------------------------------
+  var PHASES = [
+    ["parse", "Read the statement and the cashbook"],
+    ["plan", "Work the plan"],
+    ["reconcile", "Reconcile month by month, then investigate the residual"],
+    ["sign", "Write the workbook"]
+  ];
+
+  function runCard(state) {
+    var c = card("4", "Run the reconciliation",
+      "A full run reads every file and then engages the AI on what is left "
+      + "over, which takes anywhere from a few minutes to an hour. It runs in "
+      + "the background — you can close this tab and the run continues.");
+
+    var from = h("select", { "aria-label": "From month" });
+    var to = h("select", { "aria-label": "To month" });
+    c.appendChild(h("div", { class: "range" },
+      h("div", {}, h("label", {}, "From"), from),
+      h("div", {}, h("label", {}, "To"), to),
+      h("button", { class: "btn btn-primary", type: "button",
+        disabled: state.plan && state.plan.approved ? null : true,
+        onclick: function () { start(from.value, to.value); } },
+        "Start the run")));
+
+    var ticker = h("ol", { class: "ticker", id: "ticker" });
+    var elapsed = h("p", { class: "elapsed", id: "elapsed" });
+    c.appendChild(ticker);
+    c.appendChild(elapsed);
+    paintTicker(ticker, elapsed, null);
+
+    Lux.loadPeriods().then(function (d) {
+      var months = (d && d.periods) || (Array.isArray(d) ? d : []);
+      if (!months.length) {
+        from.appendChild(h("option", { value: "" }, "no months detected"));
+        to.appendChild(h("option", { value: "" }, "no months detected"));
+        return;
+      }
+      // Default to the whole detected span, which is what a full run means.
+      months.forEach(function (p) {
+        from.appendChild(h("option", { value: p }, p));
+        to.appendChild(h("option", { value: p }, p));
+      });
+      from.value = months[0];
+      to.value = months[months.length - 1];
+    }).catch(function () {
+      from.appendChild(h("option", { value: "" }, "could not read months"));
+    });
+
+    watch(ticker, elapsed);
+    return c;
+  }
+
+  function paintTicker(ticker, elapsed, st) {
+    var phases = Lux.inferPhases(st || {});
+    ticker.replaceChildren();
+    PHASES.forEach(function (p) {
+      ticker.appendChild(h("li", { class: phases[p[0]] }, p[1]));
+    });
+    var state = (st && st.state) || "idle";
+    if (!st || state === "idle") {
+      elapsed.textContent = "No run in progress.";
+      return;
+    }
+    if (state === "failed") {
+      elapsed.textContent = "The run failed: " + (st.error || "no reason given");
+      return;
+    }
+    var secs = st.elapsed_seconds;
+    elapsed.textContent = (state === "running" ? "Running" : "Finished")
+      + (secs != null ? " · " + Lux.fmtElapsed(secs) : "")
+      + (st.window && st.window.length === 2
+           ? " · " + st.window[0] + " to " + st.window[1] : "");
+  }
+
+  /** Follow the background run. The poller reads the ticket's `state`, which is
+   *  the key /api/reconcile/status actually sends.
+   *
+   *  Only a CHANGE of state announces anything. Without that guard the page
+   *  loops: a finished run makes onDone fire, which redraws, which builds a
+   *  fresh run card, which starts a new poll that immediately sees the same
+   *  finished run and fires onDone again — a toast and a refetch every second,
+   *  for as long as the tab is open.
+   */
+  function watch(ticker, elapsed) {
+    if (stopPoll) stopPoll();
+    stopPoll = Lux.pollReconcile({
+      onUpdate: function (st) { paintTicker(ticker, elapsed, st); },
+      onDone: function (st) {
+        paintTicker(ticker, elapsed, st);
+        var now = (st && st.state) || "idle";
+        if (now === lastRunState) return;
+        var was = lastRunState;
+        lastRunState = now;
+        if (now === "failed") {
+          toast("The run failed: " + (st.error || "no reason given"), "bad");
+        } else if (now === "done" && was === "running") {
+          toast("Run finished. Open the run history to read it.", "ok");
+          refresh().then(redraw);
+        }
+      }
+    });
+  }
+
+  function start(from, to) {
+    if (!(STATE && STATE.plan && STATE.plan.approved)) {
+      toast("Approve the plan first — the run is gated on it.", "warn");
+      return;
+    }
+    api("/api/reconcile", { method: "POST",
+                            body: { period_from: from, period_to: to } })
+      .then(function (r) {
+        if (!r.ok) { toast(r.error || "Could not start the run.", "bad"); return; }
+        toast("Started. This page follows it; you can also close the tab.", "ok");
+        redraw();
+      }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  // ---- engagement profile ---------------------------------------------------
+  // Only fields the deployment actually holds, all from /api/config. The mock
+  // also printed an entity type, an accounting basis and a three-name sign-off
+  // chain: none of those exist anywhere in this system, and the settings page
+  // already lists "accounting profile" under what is not built yet.
+  function profileCard(cfg) {
+    var c = card("", "Engagement profile",
+      "Who this run is for. The AI reads this when it explains a residual and "
+      + "the workbook prints it, so it is worth a glance before a run against a "
+      + "new statement set. Change it in the server environment, not here.");
+    if (!cfg) {
+      c.appendChild(banner("warn", "Could not read the configuration",
+                           "Check the server is running."));
+      return c;
+    }
+    var grid = h("div", { class: "prof" });
+    [["Organisation", cfg.client_name],
+     ["Country", cfg.client_country],
+     ["Reporting currency",
+      ((cfg.currency_symbol || "") + " " + (cfg.currency_code || "")).trim()],
+     ["Engagement context", cfg.client_context]
+    ].forEach(function (p) {
+      grid.appendChild(h("div", { class: "ph" },
+        h("span", { class: "k" }, p[0]),
+        h("span", { class: "v" }, p[1] || "(not set)")));
+    });
+    c.appendChild(grid);
+    c.appendChild(h("p", { class: "gate" },
+      "Set with ORG_NAME, ORG_COUNTRY, ORG_CONTEXT and ORG_CURRENCY_* in the "
+      + "server's .env, then restart. A browser cannot change what a statement "
+      + "claims about who it is for."));
+    return c;
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  var CFG = null;
+  var ROOT = null;
+
+  function redraw() {
+    if (!ROOT || !STATE) return;
+    var stack = $("#stack");
+    stack.replaceChildren(
+      filesCard(STATE),
+      preflightCard(STATE),
+      planCard(STATE),
+      runCard(STATE),
+      profileCard(CFG));
+  }
+
+  (async function () {
+    Lux.theme.init();
+    ROOT = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+
+    ROOT.appendChild(h("header", { class: "head" },
+      h("h1", {}, "Start a reconciliation"),
+      h("p", {}, "Four steps: drop the files, read the preflight, approve a "
+               + "plan, run it. The run is the slow part and happens in the "
+               + "background.")));
+
+    if (state._error) {
+      ROOT.appendChild(banner("bad", "Could not load your session", state._error));
+      return;
+    }
+    STATE = state;
+    Lux.refreshInbox(state);
+    if (state.error) {
+      ROOT.appendChild(banner("warn", "Problem reading the data folder",
+                              state.error));
+    }
+
+    ROOT.appendChild(h("div", { class: "stack", id: "stack" }));
+    CFG = await api("/api/config").catch(function () { return null; });
+    redraw();
+  })();
+})();
+</script>
+</body>
+</html>

@@ -106,6 +106,29 @@ def test_fmt_elapsed_formats_seconds_minutes_hours():
     assert out == "1s|1m 5s|1h 1m"
 
 
+def test_infer_phases_reads_the_key_the_api_actually_sends():
+    """/api/reconcile/status returns the background ticket, whose key is
+    `state` — not `status` or `phase`. Reading only those two meant a running
+    reconciliation mapped to all-pending, and pollReconcile called onDone on the
+    first poll: the ticker never advanced and the page announced a result while
+    the run was still going."""
+    out = _node(
+        f"const {{inferPhases}}=require({json.dumps(str(JS))});"
+        f"process.stdout.write(JSON.stringify(inferPhases({{state:'running'}})))"
+    )
+    assert json.loads(out) == {
+        "parse": "done", "plan": "done", "reconcile": "active", "sign": "pending"
+    }
+
+
+def test_poll_reconcile_keeps_polling_while_the_state_is_running():
+    """The guard has to test the same key inferPhases does, or the two disagree
+    about whether a run is finished."""
+    src = JS.read_text(encoding="utf-8")
+    assert '_runState(st) === "running"' in src
+    assert "st.state || st.phase || st.status" in src
+
+
 def test_infer_phases_maps_status_to_strip():
     out = _node(
         f"const {{inferPhases}}=require({json.dumps(str(JS))});"

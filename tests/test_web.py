@@ -1004,3 +1004,41 @@ def test_models_post_saves_and_clears_pick(monkeypatch, tmp_path):
     # bad roles are refused
     r = c.post("/api/models", json={"role": "not-a-role", "model": "x"}).json()
     assert r["ok"] is False
+
+
+# ---- the new-run page (Phase 4e) ------------------------------------------------
+
+def test_chat_page_is_server_rendered(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/chat")
+    assert resp.status_code == 200
+    assert "<div class=\"app\">" not in resp.text
+    assert "<title>Start a reconciliation — Luxeron</title>" in resp.text
+    assert "no-store" in resp.headers.get("cache-control", "")
+
+
+def test_the_new_run_page_invents_no_engagement_profile(monkeypatch, tmp_path):
+    """The mock printed an entity type, an accounting basis and a three-name
+    sign-off chain. None of those exist anywhere in this system, and the
+    settings page already lists "accounting profile" as not built."""
+    _tmp_output(monkeypatch, tmp_path)
+    page = _client().get("/chat").text
+    for invented in ("parastatal", "modified accrual", "Adeyemi", "Ogundipo",
+                     "Ladipo"):
+        assert invented not in page, invented
+
+
+def test_every_ported_page_offers_the_same_nav(monkeypatch, tmp_path):
+    """A reader who lands on any page must be able to reach the rest. Each page
+    carries its own NAV array, so they drift silently unless something checks —
+    /runs was missing from settings.html for a whole phase for exactly this
+    reason."""
+    _tmp_output(monkeypatch, tmp_path)
+    c = _client()
+    routes = ("/chat", "/runs", "/settings", "/month/2026-02",
+              "/item/2026-02/-1.00")
+    for route in routes:
+        page = c.get(route).text
+        for href in ('href: "/"', 'href: "/chat"', 'href: "/report"',
+                     'href: "/runs"', 'href: "/settings"'):
+            assert href in page, f"{route} nav is missing {href}"

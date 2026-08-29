@@ -551,7 +551,12 @@
           lastSig = sig;
           opts.onUpdate && opts.onUpdate(st);
         }
-        if (st && (st.status === "running" || st.status === "planning" || st.phase)) {
+        // `state` is what /api/reconcile/status actually returns (the ticket's
+        // own key). Reading only `status` meant a running reconciliation looked
+        // finished on the very first poll: onDone fired immediately, the ticker
+        // never advanced, and the page announced a result while the run was
+        // still going. `status`/`phase` are kept in case a caller passes them.
+        if (_runState(st) === "running" || _runState(st) === "planning") {
           setTimeout(tick, 1200);
         } else {
           opts.onDone && opts.onDone(st);
@@ -564,10 +569,15 @@
     return function () { stop = true; };
   }
 
+  /** The run's state, whichever key it arrived under. */
+  function _runState(st) {
+    return (st && (st.state || st.phase || st.status)) || "";
+  }
+
   function inferPhases(status) {
     // Map backend status strings to the four phases the ticker shows.
     // Phases: parse → plan → reconcile → sign.
-    var s = (status && (status.phase || status.status)) || "";
+    var s = _runState(status);
     if (s === "open" || s === "parsing" || s === "parse") return { parse: "active", plan: "pending", reconcile: "pending", sign: "pending" };
     if (s === "planned" || s === "planning") return { parse: "done", plan: "active", reconcile: "pending", sign: "pending" };
     if (s === "reconciling" || s === "running" || s === "reconcile") return { parse: "done", plan: "done", reconcile: "active", sign: "pending" };

@@ -1095,6 +1095,13 @@ def api_run_lines(request: Request, run_id: int, amount: str = "",
                                    user["id"] if user else None)
 
 
+@app.get("/chat", response_class=HTMLResponse)
+def chat_page() -> HTMLResponse:
+    """The new-run workflow: upload, preflight, plan, approve, run (Phase 4e).
+    Server-rendered; needs a session like every other Phase 4 page."""
+    return _static_page("chat.html", what="new run")
+
+
 @app.get("/runs", response_class=HTMLResponse)
 def runs_page() -> HTMLResponse:
     """The run archive (Phase 4b of the redesign). Server-rendered, needs a
