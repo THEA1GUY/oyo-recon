@@ -1048,13 +1048,24 @@ def api_rulings(request: Request) -> dict:
 
 
 @app.get("/api/runs/{run_a}/compare/{run_b}")
-def api_compare_runs(run_a: int, run_b: int) -> dict:
-    """Diff two runs. Being reworked for the variance-first engine (it compared
-    the retired matching runs); returns a clear notice until then rather than a
-    stale comparison."""
-    return {"ok": False,
-            "error": "Run comparison is being rebuilt for the variance-first "
-                     "engine and is temporarily unavailable."}
+def api_compare_runs(request: Request, run_a: int, run_b: int) -> dict:
+    """Diff two stored runs — what changed between two versions of the books.
+
+    Scoped to the caller: `service.compare_runs` resolves each side through
+    `get_run_result`, which treats another user's run as not existing. Without
+    the `request` this endpoint used to take no user at all, so once it did
+    anything real it would have been a side door onto someone else's figures.
+    """
+    user = _current_user(request)
+    return service.compare_runs(run_a, run_b, user["id"] if user else None)
+
+
+@app.get("/runs", response_class=HTMLResponse)
+def runs_page() -> HTMLResponse:
+    """The run archive (Phase 4b of the redesign). Server-rendered, needs a
+    session like every other Phase 4 page."""
+    return _static_page("runs-history.html", what="run history")
+
 
 
 @app.post("/api/rules/review")

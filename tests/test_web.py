@@ -342,6 +342,55 @@ def test_runs_archive_lists_and_serves_past_results(monkeypatch, tmp_path):
     assert out["ok"] is False and "no stored result" in out["error"]
 
 
+def _month(period, unexplained, status="REVIEW"):
+    return {"period": period, "status": status,
+            "unexplained_gross": unexplained, "bank_closing": "1000.00"}
+
+
+def _stored_result(months, total, verdict="RECONCILED_WITH_EXCEPTIONS"):
+    """An engine-shaped stored result, trimmed to what the archive reads."""
+    periods = [m["period"] for m in months]
+    return {"ok": True, "verdict": verdict, "monthly_results": months,
+            "year_summary": {
+                "period_from": periods[0] if periods else "",
+                "period_to": periods[-1] if periods else "",
+                "total_months": len(months),
+                "months_that_tie": sum(1 for m in months
+                                       if m["status"] == "RECONCILED"),
+                "months_needing_review": sum(1 for m in months
+                                             if m["status"] != "RECONCILED"),
+                "total_variance": total, "residual_gross": total,
+                "residual_items": len(months)}}
+
+
+def _seed_run(conn, result, label="reconcile", user_id=None):
+    rid = storage.create_run(conn, label=label, user_id=user_id)
+    if result is not None:
+        storage.save_run_result(conn, rid, json.dumps(result))
+    return rid
+
+
+def test_runs_list_carries_the_headline_figures(monkeypatch, tmp_path):
+    """The register row alone cannot answer "which run still has money
+    unaccounted for", which is the whole point of the history page."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    rid = _seed_run(conn, _stored_result(
+        [_month("2026-01", "0.00", "RECONCILED"), _month("2026-02", "4500.00")],
+        "4500.00"))
+    bare = _seed_run(conn, None)          # a run that never finished
+
+    runs = {r["id"]: r for r in _client().get("/api/runs").json()["runs"]}
+    assert runs[rid]["total_variance"] == "4500.00"
+    assert runs[rid]["months_total"] == 2
+    assert runs[rid]["months_tie"] == 1 and runs[rid]["months_review"] == 1
+    assert runs[rid]["period_from"] == "2026-01"
+    # A run with no result keeps the bare row. Inventing zeros for it would
+    # read as a clean reconciliation.
+    assert "total_variance" not in runs[bare]
+    assert runs[bare]["has_result"] == 0
+
+
 def test_run_result_roundtrip_through_sqlite(tmp_path):
     from oyorecon import storage
     conn = storage.connect(tmp_path / "t.db")
@@ -351,6 +400,134 @@ def test_run_result_roundtrip_through_sqlite(tmp_path):
     assert runs[0]["id"] == rid and runs[0]["has_result"]
     assert json.loads(storage.get_run_result(conn, rid))["ok"] is True
     assert storage.get_run_result(conn, rid + 99) is None
+
+
+# ---- comparing two runs ---------------------------------------------------------
+# Runs are immutable versions, so "what changed between these two, and did it
+# get better" is the question a reviewer actually has. The endpoint used to be a
+# stub that always answered "temporarily unavailable".
+
+def test_compare_reports_a_month_that_improved(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    a = _seed_run(conn, _stored_result([_month("2026-01", "9000.00")], "9000.00"))
+    b = _seed_run(conn, _stored_result(
+        [_month("2026-01", "1500.00")], "1500.00"))
+
+    out = _client().get(f"/api/runs/{a}/compare/{b}").json()
+    assert out["ok"] is True
+    assert out["same_coverage"] is True
+    assert out["totals"]["change"] == "improved"
+    assert out["totals"]["delta"] == "-7500.00"
+    assert out["months"][0]["period"] == "2026-01"
+    assert out["months"][0]["change"] == "improved"
+    assert out["months"][0]["delta"] == "-7500.00"
+    assert "less unreconciled" in out["summary"]
+
+
+def test_compare_judges_magnitude_not_sign(monkeypatch, tmp_path):
+    """A residual moving from -50,000 to -10,000 improved. Comparing the signed
+    numbers would call that "worsened" because -10000 > -50000."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    a = _seed_run(conn, _stored_result([_month("2026-01", "-50000.00")],
+                                       "-50000.00"))
+    b = _seed_run(conn, _stored_result([_month("2026-01", "-10000.00")],
+                                       "-10000.00"))
+    out = _client().get(f"/api/runs/{a}/compare/{b}").json()
+    assert out["totals"]["change"] == "improved"
+    assert out["months"][0]["change"] == "improved"
+
+
+def test_compare_notices_a_month_crossing_a_status_rung(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    a = _seed_run(conn, _stored_result(
+        [_month("2026-01", "300.00", "REVIEW")], "300.00"))
+    b = _seed_run(conn, _stored_result(
+        [_month("2026-01", "0.00", "RECONCILED")], "0.00"))
+    out = _client().get(f"/api/runs/{a}/compare/{b}").json()
+    m = out["months"][0]
+    assert m["status_changed"] is True
+    assert m["a_status"] == "REVIEW" and m["b_status"] == "RECONCILED"
+    assert out["months_changed"] == 1
+    assert "1 month changed status" in out["summary"]
+    # The sentence carries no raw money figure: the drawer renders the delta
+    # right below it, formatted. Two spellings of one number read as two.
+    assert "300" not in out["summary"]
+
+
+def test_compare_identical_runs_says_so(monkeypatch, tmp_path):
+    """Reproducing a run exactly is a real, reassuring answer — not an empty
+    table the reader has to interpret."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    same = _stored_result([_month("2026-01", "250.00")], "250.00")
+    a = _seed_run(conn, same)
+    b = _seed_run(conn, same)
+    out = _client().get(f"/api/runs/{a}/compare/{b}").json()
+    assert out["months_changed"] == 0
+    assert "reproduced" in out["summary"]
+    assert out["months"][0]["change"] == "unchanged"
+
+
+def test_compare_flags_different_period_coverage(monkeypatch, tmp_path):
+    """Two runs over different months have totals that are not comparable
+    like-for-like. Saying which is bigger would be a false comparison."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    a = _seed_run(conn, _stored_result([_month("2026-01", "100.00")], "100.00"))
+    b = _seed_run(conn, _stored_result(
+        [_month("2026-01", "100.00"), _month("2026-02", "8000.00")],
+        "8100.00"))
+    out = _client().get(f"/api/runs/{a}/compare/{b}").json()
+    assert out["same_coverage"] is False
+    assert "not comparable like-for-like" in out["summary"]
+    added = [m for m in out["months"] if m["period"] == "2026-02"][0]
+    assert added["change"] == "added"
+    assert added["a_status"] is None
+
+
+def test_compare_refuses_a_run_with_no_stored_result(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    a = _seed_run(conn, _stored_result([_month("2026-01", "1.00")], "1.00"))
+    bare = _seed_run(conn, None)
+    out = _client().get(f"/api/runs/{a}/compare/{bare}").json()
+    assert out["ok"] is False
+    assert f"#{bare}" in out["error"]
+
+
+def test_compare_refuses_a_run_against_itself(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    out = _client().get("/api/runs/7/compare/7").json()
+    assert out["ok"] is False
+    assert "two different runs" in out["error"]
+
+
+def test_compare_does_not_reach_another_users_run(monkeypatch, tmp_path):
+    """Comparison resolves each side through get_run_result, so it inherits the
+    ownership rule. Otherwise it is a side door onto someone else's figures."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    u1 = storage.create_user(conn, "mine", "h", "s", role="member")
+    u2 = storage.create_user(conn, "theirs", "h", "s", role="member")
+    mine = _seed_run(conn, _stored_result([_month("2026-01", "1.00")], "1.00"),
+                     user_id=u1)
+    theirs = _seed_run(conn, _stored_result([_month("2026-01", "2.00")], "2.00"),
+                       user_id=u2)
+    out = service.compare_runs(mine, theirs, user_id=u1)
+    assert out["ok"] is False
+    assert f"#{theirs}" in out["error"]
+
+
+def test_runs_page_is_server_rendered(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    resp = _client().get("/runs")
+    assert resp.status_code == 200
+    assert "<div class=\"app\">" not in resp.text
+    assert "<title>Run history — Luxeron</title>" in resp.text
+    assert "no-store" in resp.headers.get("cache-control", "")
 
 
 # ---- /api/remove ---------------------------------------------------------------

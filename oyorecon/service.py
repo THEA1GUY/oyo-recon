@@ -1402,9 +1402,212 @@ def run_reconcile(period_from: str | None = None,
     return out
 
 
+def _run_headline(result: dict | None) -> dict:
+    """The handful of figures the run-history table shows for one run.
+
+    The table has to be scannable — a reader wants to see which run left money
+    unreconciled without opening each one. Everything here comes from the
+    stored result the engine already wrote; nothing is recomputed, so a row can
+    never disagree with the statement it links to.
+
+    Money stays a STRING all the way to the browser. These are Decimals
+    serialised by the engine; parsing them into a float here to "tidy them up"
+    is how a signed figure picks up a rounding error.
+    """
+    if not result or not result.get("ok"):
+        return {}
+    ys = result.get("year_summary") or {}
+    months = result.get("monthly_results") or []
+    return {
+        "verdict": result.get("verdict") or "",
+        "period_from": ys.get("period_from") or "",
+        "period_to": ys.get("period_to") or "",
+        "months_total": ys.get("total_months") or len(months),
+        "months_tie": ys.get("months_that_tie"),
+        "months_review": ys.get("months_needing_review"),
+        # The residual an auditor signs, not the raw gap. Gross travels with it
+        # because a net of zero can hide two large offsetting items.
+        "total_variance": ys.get("total_variance"),
+        "residual_gross": ys.get("residual_gross"),
+        "residual_items": ys.get("residual_items"),
+    }
+
+
 def list_runs(user_id: int | None = None) -> list[dict]:
-    """Every past run visible to this user, newest first."""
-    return storage.list_runs(storage.connect(), user_id)
+    """Every past run visible to this user, newest first, each with the
+    headline figures from its stored result.
+
+    The register row on its own (id, label, status) cannot answer the question
+    the history page exists to answer — "which of these runs still has money
+    unaccounted for". A run with no stored result keeps the bare row: it never
+    finished, and inventing zeros for it would read as a clean month.
+    """
+    conn = storage.connect()
+    out = []
+    for row in storage.list_runs(conn, user_id):
+        run = dict(row)
+        if row.get("has_result"):
+            raw = storage.get_run_result(conn, row["id"])
+            if raw:
+                run.update(_run_headline(json.loads(raw)))
+        out.append(run)
+    return out
+
+
+def _dec(s) -> Decimal:
+    """A money string from a stored result as a Decimal.
+
+    Always via `str`: these figures were written by the engine as strings
+    precisely so they never pass through a float. A blank or absent value is
+    zero, which is what a month with nothing unreconciled looks like.
+    """
+    if s in (None, ""):
+        return Decimal("0")
+    return Decimal(str(s))
+
+
+def _movement(a: Decimal, b: Decimal) -> str:
+    """Which direction the unreconciled figure moved, from a to b.
+
+    Named from the auditor's point of view, not the arithmetic's: LESS money
+    unaccounted for is "improved" regardless of sign, so a residual going from
+    -50,000 to -10,000 improved. Magnitude is what is being judged.
+    """
+    if abs(b) == abs(a):
+        return "unchanged"
+    return "improved" if abs(b) < abs(a) else "worsened"
+
+
+def compare_runs(run_a: int, run_b: int,
+                 user_id: int | None = None) -> dict:
+    """Diff two stored runs of the same books.
+
+    Runs are immutable versions, so the question a reviewer actually has is
+    "what changed between these two, and did it get better". This answers it
+    from the two stored results — no re-running, no engine involvement, so
+    comparing an old pair years later gives the same answer it gave then.
+
+    Three kinds of change are reported, because they mean different things:
+      * a month present in both whose residual moved (work happened),
+      * a month whose status crossed a rung (REVIEW -> RECONCILED is the one
+        worth celebrating; the reverse is worth a second look),
+      * a month present in only ONE run — the two runs covered different
+        periods, so their headline totals are not comparable like-for-like and
+        the caller is told so rather than left to compare them anyway.
+
+    A run owned by another user is treated as not existing, exactly as
+    `get_run_result` does. Without that, comparison would be a way to read
+    someone else's figures through a side door.
+    """
+    if run_a == run_b:
+        return {"ok": False,
+                "error": "Pick two different runs — comparing a run with "
+                         "itself has nothing to show."}
+    res_a = get_run_result(run_a, user_id)
+    res_b = get_run_result(run_b, user_id)
+    missing = [str(r) for r, res in ((run_a, res_a), (run_b, res_b))
+               if res is None]
+    if missing:
+        return {"ok": False,
+                "error": ("No stored result for run "
+                          + " and ".join("#" + m for m in missing)
+                          + " — a run that never finished has nothing to "
+                            "compare.")}
+
+    conn = storage.connect()
+    rows = {r["id"]: r for r in storage.list_runs(conn, user_id)}
+
+    def side(run_id: int, res: dict) -> dict:
+        row = rows.get(run_id, {})
+        out = {"run_id": run_id, "created_at": row.get("created_at", ""),
+               "label": row.get("label") or "", "status": row.get("status", "")}
+        out.update(_run_headline(res))
+        return out
+
+    a, b = side(run_a, res_a), side(run_b, res_b)
+
+    months_a = {m.get("period", ""): m
+                for m in (res_a.get("monthly_results") or [])}
+    months_b = {m.get("period", ""): m
+                for m in (res_b.get("monthly_results") or [])}
+
+    months = []
+    for period in sorted(set(months_a) | set(months_b)):
+        ma, mb = months_a.get(period), months_b.get(period)
+        if ma is None or mb is None:
+            only = months_b.get(period) or months_a.get(period)
+            months.append({
+                "period": period,
+                "change": "added" if ma is None else "removed",
+                "a_status": (ma or {}).get("status"),
+                "b_status": (mb or {}).get("status"),
+                "a_unexplained": (ma or {}).get("unexplained_gross"),
+                "b_unexplained": (mb or {}).get("unexplained_gross"),
+                "delta": str(only.get("unexplained_gross") or "0"),
+                "status_changed": True,
+            })
+            continue
+        ua, ub = _dec(ma.get("unexplained_gross")), _dec(mb.get("unexplained_gross"))
+        sa, sb = ma.get("status") or "", mb.get("status") or ""
+        months.append({
+            "period": period,
+            "change": _movement(ua, ub),
+            "a_status": sa, "b_status": sb,
+            "a_unexplained": str(ma.get("unexplained_gross") or "0"),
+            "b_unexplained": str(mb.get("unexplained_gross") or "0"),
+            "delta": str(quantize(ub - ua)),
+            "status_changed": sa != sb,
+        })
+
+    ta, tb = _dec(a.get("total_variance")), _dec(b.get("total_variance"))
+    same_coverage = set(months_a) == set(months_b)
+    changed = [m for m in months
+               if m["change"] != "unchanged" or m["status_changed"]]
+
+    return {
+        "ok": True,
+        "a": a, "b": b,
+        "same_coverage": same_coverage,
+        "verdict_changed": a.get("verdict") != b.get("verdict"),
+        "totals": {"a": str(a.get("total_variance") or "0"),
+                   "b": str(b.get("total_variance") or "0"),
+                   "delta": str(quantize(tb - ta)),
+                   "change": _movement(ta, tb)},
+        "months": months,
+        "months_changed": len(changed),
+        "summary": _compare_summary(a, b, months, ta, tb, same_coverage),
+    }
+
+
+def _compare_summary(a: dict, b: dict, months: list[dict],
+                     ta: Decimal, tb: Decimal, same_coverage: bool) -> str:
+    """One sentence a reader can act on, so the drawer says something before
+    they read the table.
+
+    Deliberately carries no money figure: the caller renders the delta right
+    below this line, formatted with the tenant's currency and thousands
+    separators. A raw "1052500.00" in prose next to a formatted "₦1,052,500.00"
+    reads like two different numbers.
+    """
+    moved = [m for m in months if m["change"] in ("improved", "worsened")]
+    crossed = [m for m in months if m["status_changed"]]
+    if not same_coverage:
+        return ("These two runs cover different months, so their totals are "
+                "not comparable like-for-like — read the month rows.")
+    if not moved and not crossed:
+        return (f"Run #{b['run_id']} reproduced run #{a['run_id']} exactly: "
+                "same months, same figures.")
+    tail = ""
+    if crossed:
+        n = len(crossed)
+        tail = f"; {n} month{'' if n == 1 else 's'} changed status"
+    direction = _movement(ta, tb)
+    if direction == "unchanged":
+        return (f"Run #{b['run_id']} leaves the same amount unreconciled as "
+                f"#{a['run_id']}{tail}.")
+    verb = "less" if direction == "improved" else "more"
+    return (f"Run #{b['run_id']} leaves {verb} unreconciled than "
+            f"#{a['run_id']}{tail}.")
 
 
 def get_run_result(run_id: int, user_id: int | None = None) -> dict | None:

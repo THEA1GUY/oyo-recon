@@ -102,13 +102,7 @@
   .roadmap li{margin:8px 0;font:500 13px/1.55 var(--fb);color:var(--fg-2)}
   .roadmap li b{color:var(--fg);font-weight:600}
 
-  .skel{height:14px;border-radius:6px;margin:8px 0;
-        background:linear-gradient(90deg,color-mix(in oklab,var(--surface-warm),white 30%) 0%,
-                   var(--surface-warm) 50%,
-                   color-mix(in oklab,var(--surface-warm),white 30%) 100%);
-        background-size:200% 100%;animation:skel 1.4s linear infinite}
-  .skel.lg{height:24px}
-  @media (max-width:640px){
+    @media (max-width:640px){
     .fact{flex-direction:column;gap:4px}
     .fact .v{text-align:left}
     .pick{grid-template-columns:1fr}
@@ -127,11 +121,12 @@
   "use strict";
   var h = Lux.h, $ = Lux.$, api = Lux.api, toast = Lux.toast, banner = Lux.banner;
 
-  // Only routes that actually exist. `/runs` arrives with the run-history
-  // port; adding it here early would ship a nav link straight to a 404.
+  // Only routes that actually exist. Every entry here must resolve, or the
+  // topbar ships a link straight to a 404.
   var NAV = [
     { href: "/", label: "Home", match: ["/"] },
     { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
     { href: "/settings", label: "Settings", match: ["/settings"] }
   ];
 
@@ -189,8 +184,8 @@
       "This runs a live one-token probe, so a revoked or exhausted key shows " +
       "as unavailable instead of looking healthy.");
     var body = h("div", { id: "ai-body" },
-      h("div", { class: "skel lg", style: { width: "45%" } }),
-      h("div", { class: "skel", style: { width: "65%" } }));
+      h("div", { class: "skeleton skeleton-line lg", style: { width: "45%" } }),
+      h("div", { class: "skeleton skeleton-line", style: { width: "65%" } }));
     c.appendChild(body);
 
     api("/api/ai-status").then(function (s) {

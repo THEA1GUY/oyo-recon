@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run history — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. Deliberately duplicated in each page's head rather
+     than living in luxeron.js, which loads at the end of <body> — by then the
+     first frame is already on screen. Lux.theme.init() re-applies the same
+     value later and is idempotent. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  main{padding:0 28px 110px;max-width:1280px;margin:0 auto}
+  .head{padding:30px 0 18px;display:flex;justify-content:space-between;
+        align-items:flex-end;gap:24px;flex-wrap:wrap;
+        border-bottom:1px solid var(--border)}
+  .head h1{margin:0;font:600 clamp(28px,3.4vw,38px)/1.08 var(--fd);letter-spacing:-.025em}
+  .head p{margin:6px 0 0;color:var(--fg-2);font-size:14.5px;max-width:64ch}
+
+  .filters{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:20px}
+  .seg{display:inline-flex;gap:3px;background:var(--surface-warm);
+       border-radius:var(--r-pill);padding:3px}
+  .seg button{padding:7px 13px;font:600 12.5px/1 var(--fb);color:var(--muted);
+              border-radius:var(--r-pill);background:transparent}
+  .seg button:hover{color:var(--fg)}
+  .seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+  .search{margin-left:auto;display:flex;align-items:center;gap:8px;
+          background:var(--surface);border:1px solid var(--border);
+          border-radius:var(--r-pill);padding:8px 14px;min-width:250px}
+  .search input{appearance:none;background:none;border:none;outline:none;
+                font:500 14px/1.2 var(--fb);color:var(--fg);width:100%;padding:0}
+  .search svg{width:16px;height:16px;stroke:var(--muted);stroke-width:1.6;fill:none}
+
+  .summary{margin:14px 0 0;display:flex;flex-wrap:wrap;gap:6px 22px;padding:0;
+           list-style:none;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .summary b{color:var(--fg);font-weight:600}
+
+  .year{margin:32px 0 0}
+  .year h2{margin:0 0 4px;font:600 22px/1.2 var(--fd);letter-spacing:-.01em}
+  .year .y-meta{margin:0 0 12px;font:500 12.5px/1.5 var(--fm);color:var(--muted)}
+  .year .y-meta b{color:var(--fg);font-weight:600}
+
+  .table{background:var(--surface);border:1px solid var(--border);
+         border-radius:var(--r-lg);box-shadow:var(--elev-ring);overflow:hidden}
+  table{width:100%;border-collapse:collapse}
+  th{font:600 11px/1.3 var(--fm);letter-spacing:.08em;text-transform:uppercase;
+     color:var(--muted);text-align:left;padding:13px 16px;
+     background:var(--surface-warm);border-bottom:1px solid var(--border)}
+  th.n,td.n{text-align:right}
+  td{padding:13px 16px;border-bottom:1px solid var(--border-soft);
+     vertical-align:middle}
+  tr.row{cursor:pointer;transition:background var(--motion-fast)}
+  tr.row:hover{background:var(--surface-warm)}
+  tr.row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  tr.row:last-child td{border-bottom:none}
+  tr.row.picked{background:var(--accent-soft)}
+  .run-id{font:600 13px/1.3 var(--fm);color:var(--fg)}
+  .run-id small{font:500 11.5px/1.3 var(--fm);color:var(--muted);display:block;
+                margin-top:3px}
+  .num{font:500 13px/1.2 var(--fm);font-variant-numeric:tabular-nums}
+  .num.bad{color:var(--bad);font-weight:650}
+  .num.ok{color:var(--ok);font-weight:650}
+  .num.na{color:var(--muted)}
+  .go{font:600 12.5px/1 var(--fb);white-space:nowrap;color:var(--muted)}
+  tr.row:hover .go{color:var(--accent)}
+  .pickbox{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+
+  /* Compare bar — only appears once exactly two runs are picked. */
+  .cmpbar{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;
+          z-index:40;display:flex;align-items:center;gap:14px;padding:12px 16px;
+          background:var(--surface);border:1px solid var(--border-strong);
+          border-radius:var(--r-pill);box-shadow:var(--elev-pop);
+          font:500 13px/1.2 var(--fb);color:var(--fg-2);max-width:calc(100vw - 32px)}
+  .cmpbar b{color:var(--fg);font-family:var(--fm);font-weight:600}
+  .cmpbar[hidden]{display:none}
+
+  /* Comparison drawer */
+  .cmp-head{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;
+            align-items:center;margin:0 0 14px}
+  .cmp-side{padding:12px 14px;background:var(--surface-warm);border-radius:12px}
+  .cmp-side .who{font:600 12px/1.3 var(--fm);color:var(--muted)}
+  .cmp-side .v{font:600 15px/1.3 var(--fm);color:var(--fg);margin-top:4px;
+               font-variant-numeric:tabular-nums}
+  .cmp-arrow{font:600 15px/1 var(--fm);color:var(--muted)}
+  .cmp-delta{padding:11px 14px;border-radius:12px;font:600 13px/1.4 var(--fb);
+             margin:0 0 14px}
+  .cmp-delta.improved{background:var(--ok-soft);color:var(--ok)}
+  .cmp-delta.worsened{background:var(--bad-soft);color:var(--bad)}
+  .cmp-delta.unchanged{background:var(--surface-warm);color:var(--fg-2)}
+  .cmp-warn{padding:11px 14px;border-radius:12px;background:var(--warn-soft);
+            color:var(--warn);font:600 12.5px/1.5 var(--fb);margin:0 0 14px}
+  .cmp-tbl{width:100%;border-collapse:collapse;font:500 12.5px/1.4 var(--fm)}
+  .cmp-tbl th{padding:9px 10px;font-size:10.5px}
+  .cmp-tbl td{padding:9px 10px;border-bottom:1px solid var(--border-soft);
+              white-space:nowrap}
+  .cmp-tbl .d.improved{color:var(--ok);font-weight:650}
+  .cmp-tbl .d.worsened{color:var(--bad);font-weight:650}
+  .cmp-tbl .d.unchanged{color:var(--muted)}
+  .cmp-tbl .d.added,.cmp-tbl .d.removed{color:var(--info);font-weight:650}
+  /* The drawer is ~540px and these tables have five columns. Without this the
+     shared .table wrapper (overflow:hidden) silently CLIPS the status column —
+     the reader cannot tell a month crossed a rung, which is the point. */
+  #lux-drawer-body .table{overflow-x:auto}
+
+  /* Run detail drawer */
+  .facts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+  .m-tbl{width:100%;border-collapse:collapse;font:500 12.5px/1.4 var(--fm)}
+  .m-tbl th{padding:9px 10px;font-size:10.5px}
+  .m-tbl td{padding:9px 10px;border-bottom:1px solid var(--border-soft);
+            white-space:nowrap}
+
+  @media (max-width:820px){
+    thead{display:none}
+    tr.row{display:block;padding:12px 16px}
+    tr.row td{display:flex;justify-content:space-between;align-items:baseline;
+              gap:12px;border:none;padding:4px 0;text-align:left}
+    tr.row td::before{content:attr(data-th);font:600 10.5px/1.3 var(--fm);
+                      letter-spacing:.08em;text-transform:uppercase;
+                      color:var(--muted);flex:0 0 auto}
+    .cmp-head{grid-template-columns:1fr}
+    .cmp-arrow{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="app-shell"></div>
+<main id="app"></main>
+<div class="toast-host" aria-live="polite"></div>
+<div class="cmpbar" id="cmpbar" hidden></div>
+<script src="/static/luxeron.js"></script>
+<script>
+(function () {
+  "use strict";
+  var h = Lux.h, $ = Lux.$, api = Lux.api, banner = Lux.banner,
+      fmtMoney = Lux.fmtMoney, esc = Lux.esc;
+
+  var NAV = [
+    { href: "/", label: "Home", match: ["/"] },
+    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
+    { href: "/runs", label: "Run history", match: ["/runs"] },
+    { href: "/settings", label: "Settings", match: ["/settings"] }
+  ];
+
+  // ---- reading a run row ----------------------------------------------------
+  // Everything below derives from what /api/runs actually returns. The design
+  // mock assumed fields that do not exist (a "2026-…" run reference, per-run
+  // bank and cashbook closings, an attribution split); inventing them here
+  // would put numbers on screen that no stored result backs.
+
+  /** The state of a run, from the register row plus its stored figures. */
+  function statusOf(r) {
+    if (r.status === "approved") return "certified";
+    if (!r.has_result) return "unfinished";
+    return isZero(r.total_variance) ? "tied" : "review";
+  }
+
+  /** Is this money string zero? Compared as a STRING, never parsed to a float:
+   *  "0.00", "-0.00" and "0" are all nothing unreconciled. */
+  function isZero(s) {
+    if (s == null || s === "") return false;
+    return /^-?0*(\.0*)?$/.test(String(s).trim());
+  }
+
+  var LABELS = {
+    certified: "✓ Certified", tied: "✓ Tied",
+    review: "▲ Review", unfinished: "· No result"
+  };
+  var CHIPS = {
+    certified: "chip-ok", tied: "chip-ok",
+    review: "chip-bad", unfinished: "chip-mute"
+  };
+
+  /** The year a run belongs to, from when it was CREATED. Run ids are plain
+   *  integers, so there is no year inside them to read. */
+  function yearOf(r) {
+    var m = String(r.created_at || "").match(/(\d{4})/);
+    return m ? m[1] : "—";
+  }
+
+  function periodOf(r) {
+    if (!r.period_from) return "—";
+    return r.period_from === r.period_to
+      ? r.period_from : r.period_from + " → " + r.period_to;
+  }
+
+  // ---- state ----------------------------------------------------------------
+  var ALL = [];           // every run, newest first
+  var fYear = "all", fStatus = "all", q = "";
+  var picked = [];        // run ids staged for comparison, max 2
+
+  var yearsHolder = h("div", {});
+  var emptyBox = h("div", { class: "empty", hidden: true },
+    h("b", {}, "No runs match"),
+    h("p", {}, "Try clearing the search or picking a different year."));
+  var cmpbar = $("#cmpbar");
+
+  function visible() {
+    return ALL.filter(function (r) {
+      if (fYear !== "all" && yearOf(r) !== fYear) return false;
+      if (fStatus !== "all" && statusOf(r) !== fStatus) return false;
+      if (q) {
+        var hay = ("#" + r.id + " " + (r.label || "") + " " +
+                   periodOf(r) + " " + (r.verdict || "")).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  function counts(list) {
+    var c = { certified: 0, tied: 0, review: 0, unfinished: 0 };
+    list.forEach(function (r) { c[statusOf(r)]++; });
+    return c;
+  }
+
+  // ---- comparison staging ---------------------------------------------------
+  function togglePick(id, on) {
+    var at = picked.indexOf(id);
+    if (on && at === -1) picked.push(id);
+    if (!on && at !== -1) picked.splice(at, 1);
+    // Three is not a comparison. Picking a third drops the oldest pick rather
+    // than silently refusing, which would leave the checkbox looking broken.
+    while (picked.length > 2) picked.shift();
+    paintPicks();
+  }
+
+  function paintPicks() {
+    Lux.$$("tr.row").forEach(function (tr) {
+      var on = picked.indexOf(Number(tr.dataset.run)) !== -1;
+      tr.classList.toggle("picked", on);
+      var box = $("input.pickbox", tr);
+      if (box) box.checked = on;
+    });
+    cmpbar.hidden = picked.length !== 2;
+    if (picked.length === 2) {
+      var a = Math.min(picked[0], picked[1]), b = Math.max(picked[0], picked[1]);
+      cmpbar.replaceChildren(
+        h("span", {}, "Compare ", h("b", {}, "#" + a), " with ", h("b", {}, "#" + b)),
+        h("button", { class: "btn btn-primary", type: "button",
+                      onclick: function () { openCompare(a, b); } }, "Compare"),
+        h("button", { class: "btn", type: "button",
+                      onclick: function () { picked = []; paintPicks(); } }, "Clear"));
+    }
+  }
+
+  // ---- the table ------------------------------------------------------------
+  function renderRows() {
+    var list = visible();
+    var c = counts(list);
+    $("#c-total").textContent = list.length;
+    $("#c-cert").textContent = c.certified;
+    $("#c-review").textContent = c.review;
+    $("#c-tied").textContent = c.tied;
+    emptyBox.hidden = list.length !== 0;
+
+    var groups = {}, order = [];
+    list.forEach(function (r) {
+      var y = yearOf(r);
+      if (!groups[y]) { groups[y] = []; order.push(y); }
+      groups[y].push(r);
+    });
+    order.sort().reverse();
+
+    yearsHolder.replaceChildren();
+    order.forEach(function (y) {
+      var g = groups[y], gc = counts(g);
+      yearsHolder.appendChild(h("section", { class: "year" },
+        h("h2", {}, y),
+        h("p", { class: "y-meta" },
+          h("b", {}, String(g.length)), g.length === 1 ? " run · " : " runs · ",
+          h("b", {}, String(gc.certified)), " certified · ",
+          h("b", {}, String(gc.review)), " needing review · ",
+          h("b", {}, String(gc.unfinished)), " unfinished"),
+        h("div", { class: "table" }, h("table", {},
+          h("thead", {}, h("tr", {},
+            h("th", { style: { width: "34px" } }, ""),
+            h("th", {}, "Run"),
+            h("th", {}, "Period covered"),
+            h("th", { class: "n" }, "Months tied"),
+            h("th", { class: "n" }, "Unreconciled"),
+            h("th", {}, "Status"),
+            h("th", {}, "Created"),
+            h("th", {}, ""))),
+          h("tbody", {}, g.map(rowFor))))));
+    });
+    paintPicks();
+  }
+
+  function rowFor(r) {
+    var st = statusOf(r);
+    var money = r.has_result
+      ? h("span", { class: "num " + (isZero(r.total_variance) ? "ok" : "bad") },
+          fmtMoney(r.total_variance || "0"))
+      : h("span", { class: "num na" }, "—");
+
+    var box = h("input", {
+      type: "checkbox", class: "pickbox", "aria-label": "Pick run #" + r.id +
+        " for comparison",
+      // Only a run with stored figures can be compared; the checkbox is absent
+      // rather than present-and-dead on a run that never finished.
+      disabled: r.has_result ? null : true,
+      onclick: function (e) {
+        e.stopPropagation();
+        togglePick(r.id, e.target.checked);
+      }
+    });
+
+    var tr = h("tr", { class: "row", tabindex: "0", dataset: { run: r.id },
+                       "aria-label": "Open run #" + r.id },
+      h("td", { dataset: { th: "" } }, r.has_result ? box : ""),
+      h("td", { dataset: { th: "Run" } },
+        h("span", { class: "run-id" }, "#" + r.id,
+          h("small", {}, r.label || "(no label)"))),
+      h("td", { dataset: { th: "Period" } },
+        h("span", { class: "num" }, periodOf(r))),
+      h("td", { class: "n", dataset: { th: "Months tied" } },
+        h("span", { class: "num" + (r.months_total ? "" : " na") },
+          r.months_total ? (r.months_tie + "/" + r.months_total) : "—")),
+      h("td", { class: "n", dataset: { th: "Unreconciled" } }, money),
+      h("td", { dataset: { th: "Status" } },
+        h("span", { class: "chip " + CHIPS[st] }, LABELS[st])),
+      h("td", { dataset: { th: "Created" } },
+        h("span", { class: "num" }, r.created_at || "—")),
+      h("td", { dataset: { th: "" } }, h("span", { class: "go" }, "Open →")));
+
+    tr.addEventListener("click", function () { openRun(r.id); });
+    tr.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRun(r.id); }
+    });
+    return tr;
+  }
+
+  // ---- run detail drawer ----------------------------------------------------
+  // Both drawers below load asynchronously, so both have to cope with the
+  // reader closing the drawer (Escape, the scrim, the X) BEFORE the response
+  // lands. Without the guard the content arrives and forces the drawer back
+  // open over a reader who already dismissed it — and a second request started
+  // in the meantime would render into the first one's drawer.
+  var drawerSeq = 0;
+
+  function stillShowing(mine) {
+    if (mine !== drawerSeq) return false;          // a newer open superseded us
+    var d = document.getElementById("lux-drawer");
+    return !!d && d.classList.contains("open");    // the reader closed it
+  }
+
+  function loadingDrawer(kicker, title) {
+    Lux.openDrawer({ kicker: kicker, title: title,
+                     body: h("div", {},
+                       h("div", { class: "skeleton skeleton-line lg" }),
+                       h("div", { class: "skeleton skeleton-line" })) });
+    return ++drawerSeq;
+  }
+
+  function openRun(id) {
+    var mine = loadingDrawer("Run #" + id, "Loading…");
+    api("/api/runs/" + id).then(function (r) {
+      if (!stillShowing(mine)) return;
+      if (!r || !r.ok) {
+        Lux.openDrawer({ kicker: "Run #" + id, title: "No stored result",
+          body: h("div", { class: "empty" },
+            h("b", {}, "Nothing to show"),
+            h("p", {}, "This run is in the register but never produced a "
+                     + "result — it stopped before any month completed.")) });
+        return;
+      }
+      Lux.openDrawer({ kicker: "Run #" + id,
+                       title: r.verdict
+                         ? r.verdict.replace(/_/g, " ").toLowerCase()
+                         : "Reconciliation",
+                       body: runBody(r),
+                       actions: [{ label: "Download workbook", kind: "primary",
+                                   onClick: function () {
+                                     location.assign("/download");
+                                   } }] });
+    }).catch(function (e) {
+      if (!stillShowing(mine)) return;
+      Lux.openDrawer({ kicker: "Run #" + id, title: "Could not load",
+                       body: banner("bad", "Run #" + id, e.message) });
+    });
+  }
+
+  function runBody(r) {
+    var months = r.monthly_results || [];
+    var ys = r.year_summary || {};
+    var review = r.review || { decided: 0, accepted: 0, rejected: 0 };
+    var wrap = h("div", {});
+    if (r.summary) {
+      wrap.appendChild(h("p", { style: { margin: "0 0 12px",
+        font: "500 13px/1.55 var(--fb)", color: "var(--fg-2)" } }, r.summary));
+    }
+    wrap.appendChild(h("div", { class: "facts" },
+      h("span", { class: "chip chip-info" }, months.length + " months"),
+      h("span", { class: "chip " + (isZero(ys.total_variance)
+                                    ? "chip-ok" : "chip-bad") },
+        "Unreconciled " + fmtMoney(ys.total_variance || "0")),
+      ys.residual_items != null
+        ? h("span", { class: "chip chip-mute" }, ys.residual_items + " open items")
+        : null,
+      h("span", { class: "chip chip-mute" },
+        review.decided + " reviewed (" + review.accepted + " accepted, "
+        + review.rejected + " rejected)")));
+    wrap.appendChild(monthTable(months));
+    return wrap;
+  }
+
+  function monthTable(months) {
+    if (!months.length) {
+      return h("div", { class: "empty" }, h("b", {}, "No monthly results"),
+        h("p", {}, "This run stopped before any month completed."));
+    }
+    return h("div", { class: "table" }, h("table", { class: "m-tbl" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Month"), h("th", { class: "n" }, "Bank close"),
+        h("th", { class: "n" }, "Unreconciled"), h("th", {}, "Status"))),
+      h("tbody", {}, months.map(function (m) {
+        return h("tr", {},
+          h("td", {}, h("a", { href: "/month/" + m.period,
+                               style: { fontWeight: "600" } }, m.period)),
+          h("td", { class: "n" },
+            h("span", { class: "num" }, fmtMoney(m.bank_closing || "0"))),
+          h("td", { class: "n" },
+            h("span", { class: "num " + (isZero(m.unexplained_gross)
+                                         ? "ok" : "bad") },
+              fmtMoney(m.unexplained_gross || "0"))),
+          h("td", {}, h("span", { class: "chip " +
+              (m.status === "RECONCILED" ? "chip-ok"
+               : m.severity === "severe" ? "chip-bad" : "chip-warn") },
+            m.status || "—")));
+      }))));
+  }
+
+  // ---- comparison drawer ----------------------------------------------------
+  function openCompare(a, b) {
+    var mine = loadingDrawer("Compare", "#" + a + " vs #" + b);
+    api("/api/runs/" + a + "/compare/" + b).then(function (d) {
+      if (!stillShowing(mine)) return;
+      if (!d || !d.ok) {
+        Lux.openDrawer({ kicker: "Compare", title: "#" + a + " vs #" + b,
+          body: banner("warn", "Cannot compare these two",
+                       (d && d.error) || "Unknown reason") });
+        return;
+      }
+      Lux.openDrawer({ kicker: "Compare · " + d.months_changed
+                         + (d.months_changed === 1 ? " month changed"
+                                                   : " months changed"),
+                       title: "#" + a + " → #" + b,
+                       body: compareBody(d) });
+    }).catch(function (e) {
+      if (!stillShowing(mine)) return;
+      Lux.openDrawer({ kicker: "Compare", title: "#" + a + " vs #" + b,
+                       body: banner("bad", "Comparison failed", e.message) });
+    });
+  }
+
+  function compareBody(d) {
+    var wrap = h("div", {});
+    wrap.appendChild(h("p", { style: { margin: "0 0 14px",
+      font: "500 13.5px/1.55 var(--fb)", color: "var(--fg)" } }, d.summary));
+
+    // The coverage warning comes FIRST when it applies: without it the reader
+    // compares two totals that were never measured over the same months.
+    if (!d.same_coverage) {
+      wrap.appendChild(h("div", { class: "cmp-warn" },
+        "Different months covered — the totals below are not a like-for-like "
+        + "comparison. Read the month rows instead."));
+    }
+
+    wrap.appendChild(h("div", { class: "cmp-head" },
+      side(d.a, "Earlier"), h("div", { class: "cmp-arrow" }, "→"),
+      side(d.b, "Later")));
+
+    wrap.appendChild(h("div", { class: "cmp-delta " + d.totals.change },
+      d.totals.change === "unchanged"
+        ? "The unreconciled total did not move."
+        : "Unreconciled moved by " + fmtMoney(d.totals.delta) + " — "
+          + d.totals.change + "."));
+
+    if (d.verdict_changed) {
+      wrap.appendChild(h("p", { style: { margin: "0 0 14px",
+        font: "500 12.5px/1.5 var(--fm)", color: "var(--fg-2)" } },
+        "Verdict changed: ", h("b", {}, d.a.verdict || "—"), " → ",
+        h("b", {}, d.b.verdict || "—")));
+    }
+    wrap.appendChild(compareTable(d.months));
+    return wrap;
+  }
+
+  function side(s, when) {
+    return h("div", { class: "cmp-side" },
+      h("div", { class: "who" }, when + " · #" + s.run_id),
+      h("div", { class: "v" }, fmtMoney(s.total_variance || "0")),
+      h("div", { class: "who", style: { marginTop: "4px" } },
+        (s.months_tie != null
+          ? s.months_tie + "/" + s.months_total + " tied · " : "")
+        + (s.created_at || "")));
+  }
+
+  var CHANGE_WORD = { improved: "improved", worsened: "worse",
+                      unchanged: "same", added: "new month",
+                      removed: "dropped" };
+
+  function compareTable(months) {
+    return h("div", { class: "table" }, h("table", { class: "cmp-tbl" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Month"), h("th", { class: "n" }, "Earlier"),
+        h("th", { class: "n" }, "Later"), h("th", { class: "n" }, "Move"),
+        h("th", {}, "Status"))),
+      h("tbody", {}, months.map(function (m) {
+        var statusCell = m.change === "added"
+          ? h("span", { class: "chip chip-info" }, "only in later run")
+          : m.change === "removed"
+            ? h("span", { class: "chip chip-info" }, "only in earlier run")
+            : m.status_changed
+              ? h("span", {}, h("span", { class: "chip chip-mute" }, m.a_status),
+                              " → ",
+                              h("span", { class: "chip " +
+                                (m.b_status === "RECONCILED" ? "chip-ok"
+                                                             : "chip-warn") },
+                                m.b_status))
+              : h("span", { class: "chip chip-mute" }, m.b_status || "—");
+        return h("tr", {},
+          h("td", {}, h("a", { href: "/month/" + m.period,
+                               style: { fontWeight: "600" } }, m.period)),
+          h("td", { class: "n" }, m.a_unexplained == null
+            ? "—" : fmtMoney(m.a_unexplained)),
+          h("td", { class: "n" }, m.b_unexplained == null
+            ? "—" : fmtMoney(m.b_unexplained)),
+          h("td", { class: "n" },
+            h("span", { class: "d " + m.change }, CHANGE_WORD[m.change])),
+          h("td", {}, statusCell));
+      }))));
+  }
+
+  // ---- filters --------------------------------------------------------------
+  // The year buttons are built from the years actually present. The design
+  // hardcoded 2024/2025/2026, which would show empty years on a new
+  // deployment and silently hide runs once the calendar moves past them.
+  function filterRow() {
+    var years = [];
+    ALL.forEach(function (r) {
+      var y = yearOf(r);
+      if (years.indexOf(y) === -1) years.push(y);
+    });
+    years.sort().reverse();
+
+    var row = h("div", { class: "filters" });
+    row.appendChild(seg("Year", ["all"].concat(years),
+      function (v) { return v === "all" ? "All" : v; },
+      function () { return fYear; },
+      function (v) { fYear = v; }));
+    row.appendChild(seg("Status",
+      ["all", "certified", "tied", "review", "unfinished"],
+      function (v) { return v === "all" ? "All"
+                                        : LABELS[v].replace(/^\W+\s*/, ""); },
+      function () { return fStatus; },
+      function (v) { fStatus = v; }));
+    row.appendChild(h("label", { class: "search" },
+      h("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" },
+        h("circle", { cx: "7", cy: "7", r: "4.5", stroke: "currentColor",
+                      "stroke-width": "1.6", fill: "none" }),
+        h("path", { d: "M10.5 10.5 14 14", stroke: "currentColor",
+                    "stroke-width": "1.6", fill: "none" })),
+      h("input", { type: "search", placeholder: "Search run, label, period…",
+                   "aria-label": "Search runs",
+                   oninput: function (e) {
+                     q = e.target.value.toLowerCase().trim();
+                     renderRows();
+                   } })));
+    return row;
+  }
+
+  /** A segmented filter control. `get` is read at paint time so the two segs
+   *  never disagree with the state they filter on. */
+  function seg(label, values, labelFor, get, set) {
+    var el = h("div", { class: "seg", role: "group", "aria-label": label });
+    function paint() {
+      Lux.$$("button", el).forEach(function (b) {
+        b.setAttribute("aria-pressed",
+                       b.dataset.value === get() ? "true" : "false");
+      });
+    }
+    values.forEach(function (v) {
+      el.appendChild(h("button", { type: "button", dataset: { value: v },
+        onclick: function () { set(v); paint(); renderRows(); } }, labelFor(v)));
+    });
+    paint();
+    return el;
+  }
+
+  // ---- boot -----------------------------------------------------------------
+  (async function () {
+    Lux.theme.init();
+    var root = $("#app");
+
+    var state = await api("/api/state").catch(function (e) {
+      return { _error: e.message };
+    });
+    // The shell mounts even on failure, so a broken page can be navigated away
+    // from rather than stranding the reader on it.
+    Lux.mountShell({ target: $("#app-shell"), nav: NAV,
+                     state: state._error ? null : state });
+
+    root.appendChild(h("header", { class: "head" },
+      h("div", {},
+        h("h1", {}, "Run history"),
+        h("p", {}, "Every reconciliation run this account can see. Runs are "
+                 + "immutable versions — open one to see what it found, or "
+                 + "tick two to compare them.")),
+      h("div", {}, h("a", { class: "btn btn-primary", href: "/chat" },
+                     "+ New run"))));
+
+    if (state._error) {
+      root.appendChild(banner("bad", "Could not load your session", state._error));
+      return;
+    }
+    Lux.refreshInbox(state);
+
+    var runs = await api("/api/runs").catch(function (e) {
+      return { _error: e.message };
+    });
+    if (runs._error) {
+      root.appendChild(banner("bad", "Could not load the run archive",
+                              runs._error));
+      return;
+    }
+    ALL = runs.runs || [];
+
+    if (!ALL.length) {
+      root.appendChild(h("div", { class: "empty" },
+        h("b", {}, "No runs yet"),
+        h("p", {}, "Start one from the chat screen — upload a statement and a "
+                 + "cashbook, approve the plan, and the run lands here.")));
+      return;
+    }
+
+    root.appendChild(filterRow());
+    root.appendChild(h("ul", { class: "summary" },
+      h("li", {}, h("b", { id: "c-total" }, "0"), " runs in view"),
+      h("li", {}, h("b", { id: "c-cert" }, "0"), " certified"),
+      h("li", {}, h("b", { id: "c-tied" }, "0"), " tied"),
+      h("li", {}, h("b", { id: "c-review" }, "0"), " needing review")));
+    root.appendChild(yearsHolder);
+    root.appendChild(emptyBox);
+    renderRows();
+  })();
+})();
+</script>
+</body>
+</html>
