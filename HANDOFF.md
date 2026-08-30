@@ -4,36 +4,63 @@
 > Branch: **`redesign-v2`** (off `variance-first-investigator`). All commits
 > are on `redesign-v2` only — `variance-first-investigator` is unchanged.
 >
-> **Working tree is clean apart from this file.** Phase 4a is committed,
-> browser-verified, and mirrored into the staging area. Next up is **4b**.
+> **Phases 0–4 are all committed** (4h is `124b4fb`). Working tree is clean.
+> Next up is **Phase 5** (delete the old SPA assets).
 
 ---
 
 ## Where we are (read this first)
 
-**Phase 4a is done.** `/settings` is a real server-rendered page, it has been
-opened in a browser and every element checked, `frontend-v2/src/` is back in
-sync, and the SQLite sidecar files are gitignored. All three of the pre-commit
-items from the previous handoff are closed.
+**Phase 4 is complete and committed (4h is `124b4fb`, browser-verified).**
 
-`python -m pytest tests/ -q` → **303 passed, 18 skipped**, ~1 minute.
+- **4h — the sign-in page.** `_LOGIN_HTML` (a ~150-line string literal in
+  `web.py` with its own private blue palette) is gone. `/login` now renders
+  `oyorecon/static/login.html`, which pulls `/static/luxeron.css` like every
+  other page — so the door and the room finally match. `_login_html(next_path)`
+  keeps its two placeholders (`{org}`, `<!--NEXT-->`) and the same-origin
+  escaping contract, so the 429 and 401 call sites are unchanged.
+- **Loose end #2 is fixed in the same change.** The auth middleware's bounce
+  redirect now carries `?next=<path>` (`web.py:209`), the GET/POST `/login`
+  handlers thread it through the 429 and wrong-password re-renders, and the
+  successful-login redirect returns you there. Same-origin relative paths only;
+  `//host` and `scheme:` are dropped to `/`.
+- A new "the sign-in page (Phase 4h)" block in `tests/test_web.py` (+8) pins:
+  served-from-static, `/signup` link present, `next` still escaped, missing
+  file reported without a traceback, the bounce round-trip, the open-redirect
+  gate, `next` surviving a wrong password, and the 429 page keeping `next`.
+  `test_accounts_lock_pages_and_api` updated for `location == /login?next=…`.
 
-Next: **Phase 4b — `runs-history.html` → `/runs`, with the compare drawer.**
-See "The remaining phases" below.
+`python -m pytest tests/ -q` → **344 passed, 18 skipped**, ~75s.
+`tests/test_luxeron.py` → **24 passed** (node is on PATH — not skipped).
 
-### How to browser-test a page (worth reusing for 4b–4h)
+Browser check (system Chrome via the Node Playwright in the npx cache): dark
+mode paints `rgb(26,21,18)` with no cream flash, light paints the cream paper,
+`next` is carried into the form and after a wrong password, a wrong password
+shows the error banner, a correct one lands on the carried `/settings` with the
+`oyorecon_auth` cookie, and "Create one" reaches `/signup`. No console
+exceptions (Chrome logs the intentional 401 as a failed resource — that is the
+HTTP status of the re-rendered form, not a page error).
+
+Next: **Phase 5 — `git rm oyorecon/static/{app.js,chat.js,app.css,chat.css,index.html}`**
+now that every Phase 4 route is off `_spa()`. Then Phase 6 (deploy) and 7 (docs).
+
+### How to browser-test a page (reused through 4h)
 
 This took some working out, so it is written down. Playwright's **Python**
 package is not installed. The **Node** package is in the npx cache at
 `%LOCALAPPDATA%\npm-cache\_npx\9833c18b2d85bc59\node_modules\playwright`
-(v1.60.0) and can be `require()`d from a script by that absolute path.
+(`playwright-core` is `1.63.0-alpha`) and can be imported from a script by that
+absolute path (`import pw from "file:///…/playwright/index.mjs"`).
 
-Two gotchas:
+Launcher note (changed since 4a): `chromium.launch({ channel: "msedge" })` now
+throws a CDP `Assertion error` — Edge has auto-updated past what this Playwright
+build speaks. `channel: "chrome"` (the system Chrome in `Program Files`) works;
+the bundled `ms-playwright/chromium-1223/chrome-win64/chrome.exe` via
+`executablePath` is the fallback. `scratchpad/check_login.mjs` walks that list.
 
-1. **Playwright 1.60 wants Chromium build 1237; only 1208/1217/1223 are on
-   disk.** Do not download 120MB — launch the Edge that ships with Windows:
-   `chromium.launch({ channel: "msedge" })`.
-2. **`settings.db_path` is a frozen dataclass field and is not overridable by
+One more gotcha:
+
+1. **`settings.db_path` is a frozen dataclass field and is not overridable by
    an env var**, so a naive `uvicorn oyorecon.web:app` writes into the dev
    `oyorecon.db`. To serve against a throwaway database, copy what
    `tests/test_web.py::_tmp_output` does — `storage`, `service` and `web` each
@@ -135,7 +162,8 @@ landing on `/login`.
 
 ## Where we are overall
 
-**Phases done:** 0, 1, 2, 3a, 3b, 3c, **4a**. Next: **4b**.
+**Phases done:** 0, 1, 2, 3a, 3b, 3c, 4a, 4b, 4c, 4d, 4e, 4f, 4g, 4h.
+Next: **Phase 5**.
 
 ```
 Phase 0  ✅  branch + commit SSH runbook
@@ -146,65 +174,58 @@ Phase 3a ✅  users.email column + migration (3 tests)
 Phase 3b ✅  GET /signup + POST /api/signup (reviewed + hardened)
 Phase 3c ✅  tests/test_signup.py — 40 tests
 Phase 4a ✅  settings.html + theming, browser-verified (commit 88fe344)
-Phase 4b ⏳  runs-history.html port + compare drawer   ~45 min
-Phase 4c  …  item.html port                            ~20 min
-Phase 4d  …  month-statement.html + window-decision    ~1.5 h (largest)
-Phase 4e  …  chat.html + revise-plan input             ~1 h
-Phase 4f  …  app.html dashboard + / route split        ~1 h
-Phase 4g  …  marketing index.html, placeholders fixed  ~30 min
-Phase 4h  …  login.html with link to /signup           ~30 min
-Phase 5   …  delete old SPA assets                     ~5 min
+Phase 4b ✅  runs-history.html → /runs + real run comparison (commit cd1c528)
+Phase 4c ✅  item.html → /item + provenance, 2 audit-trail fixes (commit db30f96)
+Phase 4d ✅  month-statement.html → /month + out-of-period rulings (commit cd09814)
+Phase 4e ✅  chat.html → /chat new-run workflow + run-poller fix (commit 5b9e82c)
+Phase 4f ✅  app.html dashboard + / route split (commit 583fe2f)
+Phase 4g ✅  marketing page, invented client details removed (commit 583fe2f)
+Phase 4h ✅  login.html → /login + ?next= bounce fix (commit 124b4fb)
+Phase 5  ⏳  delete old SPA assets                     ~5 min
 Phase 6   …  deploy to droplet                         ~30 min
 Phase 7   …  README + PRD updates                      ~30 min
 ```
 
-**Test count:** 303 passing, 18 skipped. Full run takes ~1 minute.
-**Remaining:** ~5 hours of focused work.
+**Test count:** 344 passing, 18 skipped. Full run takes ~75s.
+**Remaining:** commit 4h, then Phases 5–7 (~1.5 hours).
 
 ---
 
 ## The remaining phases, with what each actually needs
 
-Source files are all present in `frontend-v2/src/` (app.html, chat.html,
-index.html, item.html, month-statement.html, runs-history.html). Each is
-ported to `oyorecon/static/` and its route switched off `_spa()`.
+**Phase 4 is complete.** Every design page in
+`frontend-v2/src/` (app.html, chat.html, item.html, login.html,
+marketing.html, month-statement.html, runs-history.html, settings.html,
+signup.html) is ported to `oyorecon/static/` and its route is off `_spa()`.
+The R3 gaps that Phase 4 was meant to close — the run-compare drawer
+(`/api/runs/{a}/compare/{b}`) and the window-decision section
+(`GET`/`POST /api/window-decision`) — both have UI now, in 4b and 4d.
 
-**4b — runs-history.html → `/runs` (new route).** The endpoints exist:
-`GET /api/runs` (`web.py:980`), `GET /api/runs/{id}` (`web.py:988`),
-`GET /api/runs/{a}/compare/{b}` (`web.py:1050`). The compare endpoint is the
-R3 gap — it has a backend and no UI. Add the compare drawer here.
-**Add `/runs` to the NAV array in every page as you go**, including
-settings.html, which currently omits it on purpose ("adding it here early
-would ship a nav link straight to a 404" — the comment is at
-`settings.html:130`).
+**5 — delete the SPA.** Every Phase 4 route is switched, so this is now
+unblocked:
 
-**4c — item.html.** Route `/item/{period}/{amount:path}` already exists at
-`web.py:580`; just swap `_spa()` for `_static_page`.
+```
+git rm oyorecon/static/app.js oyorecon/static/chat.js \
+       oyorecon/static/app.css oyorecon/static/chat.css \
+       oyorecon/static/index.html
+```
 
-**4d — month-statement.html → `/month/{period}` (`web.py:541`).** The largest
-piece. The R3 gap here is the window-decision section: `POST /api/window-decision`
-and `GET /api/window-decision` exist (`web.py:866`, `web.py:885`) with no UI.
-Build it inline on the statement.
+Then grep the tree for each name before committing — `_STATIC_FILES` in
+`web.py` still allowlists `app.js`/`chat.js`/`app.css`/`chat.css` and
+`test_web.py::test_static_assets_are_served_locally` still asserts they serve.
+Both come out in the same commit. `status.js` and `chart.umd.min.js` stay —
+the new pages use them. `index.html`'s route (`web.py:470`) is dead code once
+`/` is the 4f dashboard split; confirm nothing else reads it.
 
-**4e — chat.html → `/chat` (new route).** Needs a "Revise plan" input if the
-design does not already have one. `POST /api/plan` is at `web.py:726`.
+**6 — deploy to the droplet.** `http://165.232.99.186/` is still the old SPA.
+The droplet must have its bootstrap admin created *before* anyone hits
+`/signup` (a zero-user deployment returns 409 `no_admin_yet`).
 
-**4f — app.html dashboard.** Changes `GET /` (`web.py:527`) to choose between
-marketing and dashboard depending on whether a session exists. **Marketing must
-stay public** — do not accidentally put `/` behind auth.
-
-**4g — marketing index.html.** Placeholders must be replaced before this ships:
-`O. M. Ladipo`, `OCR/RCA/2026/06`, and the demo ₦ figures are all invented.
-
-**4h — login.html.** Replaces `_LOGIN_HTML` (`web.py:162`). Add a "Create an
-account" link to `/signup`.
-
-**5 — delete the SPA:** `git rm oyorecon/static/{app.js,chat.js,app.css,chat.css,index.html}`.
-Not before every Phase 4 route is switched.
+**7 — README + PRD.** Reflect the multi-page app and public sign-up.
 
 ---
 
-## Commits on `redesign-v2` (11, oldest first)
+## Commits on `redesign-v2` (18, oldest first)
 
 1. `docs(deploy): SSH incident runbook`
 2. `chore(frontend-v2): stage new design source`
@@ -218,6 +239,19 @@ Not before every Phase 4 route is switched.
 10. `chore: gitignore SQLite WAL sidecars` — `8844e46`
 11. `feat(static): server-rendered settings page + theming (Phase 4a)` —
     `88fe344`
+12. `feat(static): run history at /runs + real run comparison (Phase 4b)` —
+    `cd1c528`
+13. `feat(static): item investigation page + provenance, and fix two
+    audit-trail bugs (Phase 4c)` — `db30f96`
+14. `feat(static): month statement at /month + out-of-period rulings
+    (Phase 4d)` — `cd09814`
+15. `feat(static): new-run workflow at /chat, and fix the run poller
+    (Phase 4e)` — `5b9e82c`
+16. `feat(static): dashboard + public marketing page, and split /
+    (Phases 4f, 4g)` — `583fe2f`
+17. `feat(static): server-rendered sign-in page + carry the login bounce
+    (Phase 4h)` — `124b4fb`
+18. `docs: handoff reflects Phase 4 complete` — this commit
 
 ---
 
@@ -227,13 +261,12 @@ Not before every Phase 4 route is switched.
    settings.html** — the page is served by its own route and reads the file
    directly. Only assets fetched from `/static/` need allowlisting. Same will
    be true of every Phase 4 page.
-2. **The auth middleware redirects to a bare `/login`, dropping where you were
-   going.** `_login_html(next_path)` and the `next` hidden field both exist and
-   work, but `_require_login` (`web.py:176`) returns
-   `RedirectResponse("/login")` with no `?next=`, so a session that expires on
-   `/settings` sends you to `/` after signing in rather than back. Pre-existing,
-   not caused by Phase 4a, and one line to fix — but it is a nicer fix once
-   `/` is the dashboard in 4f, so it is parked until then.
+2. ✅ **FIXED in Phase 4h.** The auth middleware's bounce now builds
+   `/login?next=<path>` (`web.py:209`), the GET/POST `/login` handlers thread
+   `next` through the 429 and wrong-password re-renders, and a successful login
+   returns you to the carried path. Same-origin relative paths only — `//host`
+   and `scheme:` fall back to `/`, guarded both in the middleware and (the real
+   gate) in the POST handler.
 3. **`Lux.refreshInbox` hardcodes a `₦` sign** (`luxeron.js:497`) while the
    rest of the app reads `currency_symbol` from `/api/config`. Harmless on this
    tenant, wrong for the next one. Pre-existing.
@@ -292,16 +325,16 @@ Not before every Phase 4 route is switched.
 
 | What | Where | Status |
 |---|---|---|
-| Branch | `redesign-v2` | checked out, 11 commits ahead |
+| Branch | `redesign-v2` | checked out, 18 commits ahead, working tree clean |
 | Branch base | `variance-first-investigator` | unchanged |
 | Production CSS | `oyorecon/static/luxeron.css` | committed, dark + print palettes |
 | Production JS | `oyorecon/static/luxeron.js` | committed, 600 lines |
-| Signup page | `oyorecon/static/signup.html` | shipped at `/signup` |
-| Settings page | `oyorecon/static/settings.html` | shipped at `/settings`, browser-verified |
-| Staging area | `frontend-v2/src/` | in sync |
+| Every design page | `oyorecon/static/*.html` | shipped; each route off `_spa()` |
+| Sign-in page | `oyorecon/static/login.html` | 4h — served at `/login`, browser-verified (`124b4fb`) |
+| Staging area | `frontend-v2/src/` | in sync (login.html mirrored) |
 | Old SPA | `oyorecon/static/{app.js,chat.js,app.css,chat.css,index.html}` | untouched — Phase 5 deletes |
-| Old login | `web.py` `_LOGIN_HTML` (line 179) | still there — Phase 4h replaces |
-| Tests | 303 passing, 18 skipped | ~1 min full run |
+| Old login literal | `web.py` `_LOGIN_HTML` | **removed in 4h** |
+| Tests | 344 passing, 18 skipped | ~75s full run |
 | Live droplet | `http://165.232.99.186/` | **UNTOUCHED, still the old SPA** |
 
 **The live droplet is unaffected by any of this.** Phase 6 is the deploy.
@@ -314,15 +347,12 @@ Not before every Phase 4 route is switched.
 cd C:\Users\Asus\Documents\oyo-recon
 git branch --show-current      # redesign-v2
 git status --porcelain         # clean
-python -m pytest tests/ -q     # 303 passed, 18 skipped
+python -m pytest tests/ -q     # 344 passed, 18 skipped
 ```
 
-Then start **Phase 4b**: port `frontend-v2/src/runs-history.html` to
-`oyorecon/static/runs-history.html`, add a `/runs` route using `_static_page`,
-build the compare drawer on `GET /api/runs/{a}/compare/{b}`, add `/runs` to the
-`NAV` array in `settings.html` (and every later page), mirror back into
-`frontend-v2/src/`, and browser-check it with the recipe at the top of this
-document.
+Start **Phase 5**: delete the old SPA assets and drop their `_STATIC_FILES`
+allowlist entries + the `test_static_assets_are_served_locally` assertions in
+the same commit. See "The remaining phases" above.
 
 ---
 
