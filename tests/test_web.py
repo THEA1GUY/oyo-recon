@@ -271,7 +271,10 @@ def test_accounts_lock_pages_and_api(monkeypatch, tmp_path):
     assert r.status_code == 200 and "/signup" in r.text
     for guarded in ("/report", "/runs", "/chat", "/settings"):
         g = c.get(guarded, follow_redirects=False)
-        assert g.status_code == 303 and g.headers["location"] == "/login"
+        # Since Phase 4h the bounce carries where you were going, so signing in
+        # returns you there instead of dumping you on the dashboard.
+        assert g.status_code == 303
+        assert g.headers["location"] == f"/login?next={guarded}", guarded
     assert c.get("/api/state").status_code == 401
     assert c.get("/login").status_code == 200          # the door itself is open
     # static assets stay public (no data in them)
@@ -1114,3 +1117,119 @@ def test_the_marketing_page_carries_no_invented_client_details(monkeypatch,
     for invented in ("Ladipo", "OCR/RCA", "Tadex", "42,611,480", "681,500",
                      "Certified by"):
         assert invented not in page, invented
+
+
+# ---- the sign-in page (Phase 4h) -----------------------------------------------
+
+def test_login_page_is_served_from_static_and_shares_the_palette(monkeypatch,
+                                                                 tmp_path):
+    """_LOGIN_HTML was a 150-line string literal in web.py with its own blue
+    palette. It is a static file now, so the door and the room match."""
+    _tmp_output(monkeypatch, tmp_path)
+    r = _client().get("/login")
+    assert r.status_code == 200
+    assert "/static/luxeron.css" in r.text
+    assert 'name="username"' in r.text and 'name="password"' in r.text
+    assert 'action="/login"' in r.text
+    from oyorecon import web as w
+    assert not hasattr(w, "_LOGIN_HTML")      # the literal is gone
+
+
+def test_login_page_offers_a_way_to_create_an_account(monkeypatch, tmp_path):
+    """Sign-up shipped in Phase 3b with nothing linking to it."""
+    _tmp_output(monkeypatch, tmp_path)
+    assert '"/signup"' in _client().get("/login").text
+
+
+def test_login_page_still_escapes_the_next_path(monkeypatch, tmp_path):
+    """The substitution contract moved to a file; the escaping must not have
+    been lost with it."""
+    _tmp_output(monkeypatch, tmp_path)
+    from oyorecon import web as w
+    assert 'value="/report"' in w._login_html("/report")
+    for bad in ("//evil.com", "https://evil.com", "javascript:alert(1)"):
+        assert f'value="{bad}"' not in w._login_html(bad)
+    # and a quote in the path cannot break out of the attribute
+    assert '"><script>' not in w._login_html('/a"><script>alert(1)</script>')
+
+
+def test_login_page_reports_itself_missing(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    from oyorecon import web as w
+    monkeypatch.setattr(w, "_STATIC", tmp_path / "nowhere")
+    body = w._login_html("")
+    assert "static/login.html" in body
+    assert "Traceback" not in body
+
+
+def test_a_bounce_to_login_remembers_where_you_were(monkeypatch, tmp_path):
+    """_login_html has always echoed `next` and the POST handler has always
+    honoured it, but the middleware's redirect dropped it — so the whole
+    mechanism was dead and a session expiring on /settings sent you to the
+    dashboard afterwards instead of back to the page you were reading."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    from oyorecon import auth as auth_mod
+    pass_hash, salt = auth_mod.hash_password("pw12345678")
+    storage.create_user(conn, "back", pass_hash, salt)
+
+    c = _client()
+    r = c.get("/month/2026-02", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/login?next=/month/2026-02"
+    # the form carries it, and signing in returns there
+    assert 'value="/month/2026-02"' in c.get("/login?next=/month/2026-02").text
+    done = c.post("/login", data={"username": "back", "password": "pw12345678",
+                                  "next": "/month/2026-02"},
+                  follow_redirects=False)
+    assert done.headers["location"] == "/month/2026-02"
+
+
+def test_the_bounce_cannot_be_turned_into_an_open_redirect(monkeypatch, tmp_path):
+    """The redirect is built from the request path, which FastAPI has already
+    normalised, but the POST handler is the real gate and refuses anything that
+    is not a same-origin relative path."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    from oyorecon import auth as auth_mod
+    pass_hash, salt = auth_mod.hash_password("pw12345678")
+    storage.create_user(conn, "gate2", pass_hash, salt)
+    c = _client()
+    for bad in ("//evil.com", "https://evil.com/x", "javascript:alert(1)"):
+        r = c.post("/login", data={"username": "gate2",
+                                   "password": "pw12345678", "next": bad},
+                   follow_redirects=False)
+        assert r.headers["location"] == "/", bad
+
+
+def test_a_wrong_password_does_not_lose_where_you_were_going(monkeypatch,
+                                                             tmp_path):
+    """The re-rendered form used to drop `next`, so one typo undid the whole
+    bounce: the second — correct — attempt landed on the dashboard instead of
+    the page whose session had expired."""
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    from oyorecon import auth as auth_mod
+    pass_hash, salt = auth_mod.hash_password("pw12345678")
+    storage.create_user(conn, "typo", pass_hash, salt)
+
+    c = _client()
+    bad = c.post("/login", data={"username": "typo", "password": "wrong",
+                                 "next": "/settings"}, follow_redirects=False)
+    assert bad.status_code == 401
+    assert "Wrong username or password" in bad.text
+    assert 'value="/settings"' in bad.text          # still carried
+    good = c.post("/login", data={"username": "typo", "password": "pw12345678",
+                                  "next": "/settings"}, follow_redirects=False)
+    assert good.headers["location"] == "/settings"
+
+
+def test_the_rate_limit_page_keeps_the_next_path_too(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    from oyorecon import web as w
+    monkeypatch.setattr(w, "_rate_limited", lambda _who: True)
+    r = _client().post("/login", data={"username": "who", "password": "x",
+                                       "next": "/runs"})
+    assert r.status_code == 429
+    assert "Too many attempts" in r.text
+    assert 'value="/runs"' in r.text

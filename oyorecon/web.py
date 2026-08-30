@@ -17,6 +17,7 @@ import os
 import re
 import sys
 from html import escape
+from urllib.parse import quote
 from pathlib import Path
 
 from fastapi import Body, FastAPI, Form, Request, UploadFile
@@ -205,130 +206,40 @@ async def _require_login(request: Request, call_next):
     if path.startswith("/api/"):
         return JSONResponse({"ok": False, "error": "Not signed in."},
                             status_code=401)
-    return RedirectResponse("/login", status_code=303)
+    # Carry where they were going. _login_html() has always echoed `next` into a
+    # hidden field and the POST handler has always honoured it — but this
+    # redirect dropped it, so the whole mechanism was dead: a session expiring
+    # on /settings sent you to the dashboard after signing back in, not back to
+    # the page you were reading. Only same-origin relative paths, and the query
+    # is dropped: everything a page needs is in its path.
+    dest = "/login"
+    if path.startswith("/") and not path.startswith("//"):
+        dest += "?next=" + quote(path, safe="/")
+    return RedirectResponse(dest, status_code=303)
 
 
-_LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — Luxeron</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232563eb'/></svg>">
-<style>
-  /* Luxeron enterprise tokens — the same palette as the app, so the door and
-     the room match. Follows the OS theme; the app's stored choice is honoured
-     the moment they are inside. */
-  :root{ --paper:#f7f9fb; --card:#ffffff; --line:#e0e3e5; --line2:#c3c6d7;
-         --ink:#191c1e; --ink2:#434655; --mut:#737686;
-         --brand:#004ac6; --brand-d:#003ea8; --brand-l:#2563eb;
-         --on-brand:#ffffff; --glow:rgba(37,99,235,.16); }
-  @media (prefers-color-scheme: dark){
-    :root{ --paper:#0b1326; --card:#171f33; --line:#2d3449; --line2:#424754;
-           --ink:#dae2fd; --ink2:#c2c6d6; --mut:#8c909f;
-           --brand:#adc6ff; --brand-d:#4d8eff; --brand-l:#d8e2ff;
-           --on-brand:#002e6a; --glow:rgba(77,142,255,.22); } }
-  *{box-sizing:border-box}
-  body{ font-family:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
-        margin:0; min-height:100vh; color:var(--ink); display:grid; place-items:center;
-        background:
-          radial-gradient(1100px 520px at 50% -10%, var(--glow) 0%, transparent 60%),
-          var(--paper);
-        -webkit-font-smoothing:antialiased; }
-  .card{ background:var(--card); border:1px solid var(--line); border-radius:12px;
-         padding:40px 38px 30px; width:min(400px,92vw);
-         box-shadow:0 1px 2px rgba(0,0,0,.06), 0 18px 50px -12px var(--glow); }
-  .logo{ display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:30px; }
-  .logo .word{ font-size:20px; font-weight:750; letter-spacing:-.01em; color:var(--brand); }
-  h1{ font-size:27px; font-weight:750; letter-spacing:-.02em; margin:0 0 6px; text-align:center;
-      font-family:"Hanken Grotesk","Inter",system-ui,sans-serif; }
-  .sub{ font-size:14px; color:var(--ink2); margin:0 0 28px; text-align:center; }
-  label{ display:block; font-size:13px; font-weight:650; margin:0 0 8px; }
-  .field{ position:relative; margin-bottom:6px; }
-  .field .ico{ position:absolute; left:14px; top:50%; transform:translateY(-50%);
-               color:var(--mut); display:grid; place-items:center; }
-  input{ width:100%; padding:13px 44px 13px 42px; border:1px solid var(--line2);
-         border-radius:8px; font-size:14.5px; outline:none; color:var(--ink);
-         font-family:inherit; transition:border-color .15s, box-shadow .15s;
-         background:var(--card); }
-  input::placeholder{ color:var(--mut); }
-  input:focus{ border-color:var(--brand); box-shadow:0 0 0 4px var(--glow); }
-  .eye{ position:absolute; right:8px; top:50%; transform:translateY(-50%);
-        background:none; border:0; color:var(--mut); cursor:pointer; padding:8px;
-        display:grid; place-items:center; border-radius:8px; }
-  .eye:hover{ color:var(--ink2); background:var(--paper); }
-  .err{ background:rgba(186,26,26,.09); border:1px solid rgba(186,26,26,.35);
-        color:#ba1a1a; font-size:13px; border-radius:8px; padding:10px 13px;
-        margin:0 0 14px; }
-  @media (prefers-color-scheme: dark){ .err{ color:#ffb4ab; } }
-  button[type=submit]{ width:100%; margin-top:16px; padding:13px;
-        background:linear-gradient(180deg, var(--brand-l), var(--brand));
-        color:var(--on-brand); font:inherit; font-size:14.5px; font-weight:650;
-        border:0; border-radius:8px; cursor:pointer; }
-  button[type=submit]:hover{ filter:brightness(1.05); }
-  .foot{ text-align:center; font-size:12px; color:var(--mut); margin-top:26px; }
-  .foot b{ color:var(--ink2); font-weight:600; }
-</style></head><body><div class="card">
-  <div class="logo">
-    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
-      <defs><linearGradient id="lx" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#2563eb"/></linearGradient></defs>
-      <g stroke="#bcd2fb" stroke-width="1.6">
-        <line x1="9" y1="11" x2="16" y2="7"/><line x1="16" y1="7" x2="23" y2="12"/>
-        <line x1="9" y1="11" x2="13" y2="21"/><line x1="23" y1="12" x2="20" y2="22"/>
-        <line x1="13" y1="21" x2="20" y2="22"/><line x1="16" y1="7" x2="16" y2="16"/></g>
-      <g fill="url(#lx)">
-        <circle cx="16" cy="7" r="3.4"/><circle cx="9" cy="11" r="3"/>
-        <circle cx="23" cy="12" r="3"/><circle cx="13" cy="21" r="2.8"/>
-        <circle cx="20" cy="22" r="2.8"/><circle cx="16" cy="16" r="2.4"/></g>
-    </svg>
-    <span class="word">LUXERON</span>
-  </div>
-  <h1>Welcome Back</h1>
-  <p class="sub">Sign in to open the reconciliation workspace.</p>
-  <!--ERR-->
-  <form method="post" action="/login">
-    <input type="hidden" name="next" value="<!--NEXT-->">
-    <label for="user">Username</label>
-    <div class="field">
-      <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
-        <circle cx="8" cy="5.2" r="3.2" stroke="currentColor" stroke-width="1.3"/>
-        <path d="M2.5 13.4c.9-2.4 3-3.9 5.5-3.9s4.6 1.5 5.5 3.9" stroke="currentColor" stroke-width="1.3"/></svg></span>
-      <input type="text" id="user" name="username" placeholder="Enter username" autocomplete="username">
-    </div>
-    <label for="pw">Password</label>
-    <div class="field">
-      <span class="ico"><svg width="17" height="17" viewBox="0 0 16 16" fill="none">
-        <path d="M4 7V5a4 4 0 1 1 8 0v2h.5A1.5 1.5 0 0 1 14 8.5v5A1.5 1.5 0 0 1 12.5 15h-9A1.5 1.5 0 0 1 2 13.5v-5A1.5 1.5 0 0 1 3.5 7H4z" stroke="currentColor" stroke-width="1.3"/></svg></span>
-      <input type="password" id="pw" name="password" placeholder="Enter password" autofocus autocomplete="current-password">
-      <button type="button" class="eye" id="eye" aria-label="Show password">
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5z" stroke="currentColor" stroke-width="1.4"/><circle cx="10" cy="10" r="2.2" stroke="currentColor" stroke-width="1.4"/></svg>
-      </button>
-    </div>
-    <button class="go" type="submit">
-      <svg width="17" height="17" viewBox="0 0 20 20" fill="none"><path d="M4 10h11M11 6l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      Sign In
-    </button>
-  </form>
-  <div class="foot"><b>{org}</b> · authorised users only</div>
-</div>
-<script>
-  var pw=document.getElementById('pw'), eye=document.getElementById('eye');
-  eye.addEventListener('click',function(){
-    var show=pw.type==='password'; pw.type=show?'text':'password';
-    eye.style.color=show?'#2563eb':''; pw.focus();
-  });
-</script>
-</body></html>"""
 
 
 def _login_html(next_path: str = "") -> str:
     """The sign-in page, branded for whichever tenant this deployment serves.
 
-    `next_path` is echoed into a hidden field so a successful sign-in returns
-    the user where they were. It is escaped and only accepted as a same-origin
+    Read from static/login.html since Phase 4h — it shares luxeron.css with the
+    rest of the app, so the door and the room finally match. The two
+    placeholders and the escaping contract are unchanged, so every existing call
+    site (including the 429 path, which substitutes <!--ERR-->) still works.
+
+    `next_path` is echoed into a hidden field so a successful sign-in returns the
+    user where they were. It is escaped and only accepted as a same-origin
     relative path, so it can never become an open redirect or inject markup.
     """
     safe_next = next_path if (next_path.startswith("/")
                               and not next_path.startswith("//")) else ""
-    return (_LOGIN_HTML.replace("{org}", settings.org_title)
+    page = (_STATIC / "login.html")
+    raw = (page.read_text(encoding="utf-8") if page.exists()
+           else "<!doctype html><meta charset=utf-8><title>Sign in</title>"
+                "<p>The sign-in page is not installed on this server "
+                "(<code>static/login.html</code> is missing).</p>")
+    return (raw.replace("{org}", escape(settings.org_title))
             .replace("<!--NEXT-->", escape(safe_next, quote=True)))
 
 
@@ -345,7 +256,7 @@ def login(request: Request, username: str = Form(""),
               or (request.client.host if request.client else "?"))
     who = f"{username.strip().lower()}|{who_ip}"
     if _rate_limited(who):
-        return HTMLResponse(_login_html().replace(
+        return HTMLResponse(_login_html(next).replace(
             "<!--ERR-->", "<p class='err'>Too many attempts — wait a few minutes.</p>"),
             status_code=429)
     conn = _storage.connect()
@@ -367,7 +278,11 @@ def login(request: Request, username: str = Form(""),
                      max_age=60 * 60 * _SESSION_HOURS)
         return r
     _note_failure(who)
-    return HTMLResponse(_login_html().replace(
+    # Re-render carrying `next`. Dropping it here would undo the bounce fix for
+    # everyone who mistypes: expire on /settings, fumble the password once, and
+    # the second — correct — attempt would land on the dashboard instead of the
+    # page you were reading. `_login_html` re-validates it either way.
+    return HTMLResponse(_login_html(next).replace(
         "<!--ERR-->", "<p class='err'>Wrong username or password — try again.</p>"),
         status_code=401)
 

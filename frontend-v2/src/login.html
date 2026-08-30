@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — Luxeron</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232b211c'/><rect x='9' y='9' width='14' height='14' rx='3' fill='%23b46a46'/></svg>">
+<script>
+  /* Theme boot. Runs BEFORE the stylesheet paints, so a dark-mode user never
+     sees a cream flash. The door and the room now share one palette, so this
+     has to be here too — luxeron.js is not loaded on this page at all. */
+  (function () {
+    try {
+      var t = localStorage.getItem("luxeron_theme");
+      if (t) document.documentElement.setAttribute("data-theme", t);
+    } catch (e) { /* private mode: fall through to the OS preference */ }
+  })();
+</script>
+<link rel="stylesheet" href="/static/luxeron.css">
+<style>
+  body{min-height:100vh;display:grid;place-items:center;padding:28px}
+  .door{width:100%;max-width:412px}
+  .brandline{display:flex;align-items:center;gap:10px;justify-content:center;
+             font:600 20px/1 var(--fd);color:var(--fg);text-decoration:none;
+             letter-spacing:-.01em;margin-bottom:22px}
+  .brandline .mark{width:28px;height:28px;border-radius:8px;
+                   background:var(--accent)}
+  .panel{padding:30px 28px;background:var(--surface);
+         border:1px solid var(--border);border-radius:var(--r-lg);
+         box-shadow:var(--elev-raised)}
+  .panel h1{margin:0;font:600 22px/1.2 var(--fd);letter-spacing:-.02em}
+  .panel .org{margin:7px 0 0;font:500 13px/1.5 var(--fb);color:var(--fg-2)}
+  form{margin-top:22px;display:grid;gap:14px}
+  label{display:block;font:600 10.5px/1 var(--fm);color:var(--muted);
+        letter-spacing:.08em;text-transform:uppercase;margin-bottom:7px}
+  input[type=text],input[type=password]{width:100%;appearance:none;
+        border:1px solid var(--border);border-radius:12px;padding:11px 14px;
+        background:var(--bg);color:var(--fg);font:500 14.5px/1.3 var(--fb);
+        outline:none}
+  input:focus{border-color:var(--accent);box-shadow:var(--focus-soft)}
+  button[type=submit]{width:100%;margin-top:4px}
+  .err{margin:0;padding:11px 13px;border-radius:12px;background:var(--bad-soft);
+       color:var(--bad);font:600 12.5px/1.5 var(--fb)}
+  .alt{margin:20px 0 0;padding-top:18px;border-top:1px solid var(--border-soft);
+       text-align:center;font:500 13px/1.6 var(--fb);color:var(--fg-2)}
+  .alt a{color:var(--accent);font-weight:600}
+  .foot{margin:18px 0 0;text-align:center;font:500 11.5px/1.6 var(--fm);
+        color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="door">
+  <a class="brandline" href="/"><span class="mark" aria-hidden="true"></span>Luxeron</a>
+  <div class="panel">
+    <h1>Sign in</h1>
+    <p class="org">{org}</p>
+    <!--ERR-->
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="<!--NEXT-->">
+      <div>
+        <label for="user">Username</label>
+        <input type="text" id="user" name="username" autocomplete="username"
+               autocapitalize="none" spellcheck="false" autofocus>
+      </div>
+      <div>
+        <label for="pw">Password</label>
+        <input type="password" id="pw" name="password"
+               autocomplete="current-password">
+      </div>
+      <button class="btn btn-primary" type="submit">Sign in</button>
+    </form>
+    <p class="alt">No account yet? <a href="/signup">Create one</a>.</p>
+  </div>
+  <p class="foot">Bank reconciliation an auditor can sign.</p>
+</div>
+</body>
+</html>
