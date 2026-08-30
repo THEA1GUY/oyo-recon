@@ -64,10 +64,17 @@ def test_home_serves_the_dashboard_on_a_local_install(monkeypatch, tmp_path):
 
 
 def test_static_assets_are_served_locally():
+    """Phase 5 deleted the SPA (app.js/app.css/chat.js/chat.css) and the only
+    markup that loaded status.js or the bundled Chart.js. The redesign's two
+    served assets are the design system and its client toolkit."""
     c = _client()
-    assert "Chart" in c.get("/static/chart.js").text[:4000]
-    assert ":root" in c.get("/static/app.css").text[:2000]
-    assert "OYO Recon" in c.get("/static/app.js").text[:2000]
+    assert ":root" in c.get("/static/luxeron.css").text[:2000]
+    assert "Lux" in c.get("/static/luxeron.js").text[:2000]
+    # the deleted assets are gone from the allowlist, so the route 303s home
+    for gone in ("app.js", "app.css", "chat.js", "chat.css", "status.js",
+                 "chart.js"):
+        r = c.get(f"/static/{gone}", follow_redirects=False)
+        assert r.status_code == 303, gone
 
 
 def test_luxeron_css_is_served_with_tokens():
@@ -902,19 +909,17 @@ def test_ruling_refuses_a_bare_amount_as_item_id(monkeypatch, tmp_path):
     assert r["ok"] is False   # `amount` alone is no longer accepted at all
 
 
-def test_spa_client_routes_serve_the_shell(monkeypatch, tmp_path):
-    """The routes still handled by the old SPA render its shell.
-
-    /settings left this list in Phase 4a of the redesign — it is now its own
-    server-rendered page. The remaining SPA routes go one at a time as the
-    other pages are ported, and this list shrinks with them.
-    """
+def test_no_route_serves_the_old_spa_shell(monkeypatch, tmp_path):
+    """Phase 5 deleted the SPA. `/report` was the last route on its shell; it
+    is a redirect to the dashboard now, and nothing renders `<div class="app">`
+    any more."""
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    for path in ("/report",):
-        resp = c.get(path)
-        assert resp.status_code == 200
-        assert "<div class=\"app\">" in resp.text
+    r = c.get("/report", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/"
+    for path in ("/", "/report", "/chat", "/runs", "/settings"):
+        assert "<div class=\"app\">" not in c.get(path).text, path
 
 
 def test_settings_is_served_from_the_static_file(monkeypatch, tmp_path):
@@ -1052,13 +1057,15 @@ def test_every_ported_page_offers_the_same_nav(monkeypatch, tmp_path):
     reason."""
     _tmp_output(monkeypatch, tmp_path)
     c = _client()
-    routes = ("/chat", "/runs", "/settings", "/month/2026-02",
+    routes = ("/", "/chat", "/runs", "/settings", "/month/2026-02",
               "/item/2026-02/-1.00")
     for route in routes:
         page = c.get(route).text
-        for href in ('href: "/"', 'href: "/chat"', 'href: "/report"',
-                     'href: "/runs"', 'href: "/settings"'):
+        for href in ('href: "/"', 'href: "/chat"', 'href: "/runs"',
+                     'href: "/settings"'):
             assert href in page, f"{route} nav is missing {href}"
+        # "Report" left the nav in Phase 5 — the dashboard at "/" is the report
+        assert 'href: "/report"' not in page, route
 
 
 # ---- the / split: marketing for strangers, dashboard for a session -------------

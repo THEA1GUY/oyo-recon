@@ -432,15 +432,11 @@ _SIGNUP_FIELD_HINTS = {
 }
 
 _STATIC = Path(__file__).parent / "static"
-# only these files are ever served — no path tricks
+# only these files are ever served — no path tricks. Phase 5 deleted the old
+# SPA (app.js/app.css/chat.js/chat.css/index.html) and, with it, the only
+# markup that ever loaded status.js or the bundled Chart.js — the redesign has
+# no charts — so those came out of the allowlist too.
 _STATIC_FILES = {
-    "app.css": "text/css",
-    "app.js": "application/javascript",
-    "chat.css": "text/css",
-    "chat.js": "application/javascript",
-    "status.js": "application/javascript",
-    "chart.js": "application/javascript",
-    # the new design (Phase 1+): tokens live here; luxeron.js lands in Phase 2
     "luxeron.css": "text/css",
     "luxeron.js": "application/javascript",
 }
@@ -457,18 +453,6 @@ def _plan_text_cache(user_id: int | None = None) -> Path:
 def _plan_thread_cache(user_id: int | None = None) -> Path:
     """The running plan discussion (JSON) so replies build on earlier rounds."""
     return service.user_output_dir(user_id) / "_plan_thread.json"
-
-
-def _spa(_req: Request | None = None) -> HTMLResponse:
-    """The single-page shell, served without caching.
-
-    Every route below renders the same file; a cached copy pins the ?v= markers
-    inside it, so the browser keeps loading yesterday's JS against today's
-    backend. That produced a workflow running an order that had already been
-    changed — the sort of "the fix did not work" that is really a stale asset.
-    """
-    return HTMLResponse((_STATIC / "index.html").read_text(encoding="utf-8"),
-                        headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -490,19 +474,22 @@ def home(request: Request) -> HTMLResponse:
     if (_storage.user_count(_storage.connect()) == 0
             and _is_loopback(request)):
         return _static_page("app.html", what="dashboard")
-    # NOT index.html: that name is taken by the old SPA shell until Phase 5
-    # deletes it, and serving the shell here would put a signed-out stranger in
-    # front of the application.
+    # The marketing page is `marketing.html`, not `index.html`: the redesign's
+    # source keeps the public landing under `index.html` in `frontend-v2/src/`,
+    # but it ships here under an unambiguous name.
     return _static_page("marketing.html", what="home")
 
 
-@app.get("/report", response_class=HTMLResponse)
-def report_page() -> HTMLResponse:
-    """The dashboard now lives at its own URL: the conversation is the front
-    door at "/", and the report is what a run produces. Same SPA — the browser
-    reads the path and renders that surface — so a hard refresh still lands on
-    the report instead of bouncing to the chat."""
-    return _spa()
+@app.get("/report")
+def report_page() -> RedirectResponse:
+    """`/report` was the old SPA's year-report surface. The redesign folded that
+    role into the dashboard at "/", with `/month/{period}` and `/item/...` as
+    the drill-downs, so there is no separate report page any more. The route is
+    kept as a redirect because links and bookmarks to it still exist, and the
+    nav's "Report" tab was removed in the same change. Auth still applies: an
+    unsigned request is bounced to `/login?next=/report` by the middleware
+    first, and lands here — then on "/" — after signing in."""
+    return RedirectResponse("/", status_code=303)
 
 
 @app.get("/month/{period}", response_class=HTMLResponse)
@@ -557,13 +544,13 @@ def static_file(name: str):
     media = _STATIC_FILES.get(name)
     if media is None:
         return RedirectResponse("/", status_code=303)
-    path = _STATIC / ("chart.umd.min.js" if name == "chart.js" else name)
+    path = _STATIC / name
     # no-store: the browser must re-fetch these every load.
     #
-    # Without it a cached chat.js survived a server restart AND a ?v= bump —
-    # the user ran a workflow whose order had been changed hours earlier and
-    # saw the old sequence, which reads as "the fix did not work" when the fix
-    # was live all along. This app is served from localhost or one small VPS;
+    # Without it a cached asset survived a server restart AND a ?v= bump — the
+    # user ran a workflow whose order had been changed hours earlier and saw
+    # the old sequence, which reads as "the fix did not work" when the fix was
+    # live all along. This app is served from localhost or one small VPS;
     # re-fetching a few tens of KB costs nothing next to shipping a stale UI
     # against a changed backend.
     return FileResponse(str(path), media_type=media,

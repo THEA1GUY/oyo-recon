@@ -173,7 +173,7 @@ def test_luxeron_uses_dangerous_global_names_only_at_load():
 
 
 # ---- nav matching ------------------------------------------------------------
-# The pages are served at real paths (/settings, /report), not at .html
+# The pages are served at real paths (/settings, /runs), not at .html
 # filenames. The first version of mountShell compared the last path segment
 # against a list of "settings.html" strings, so once the pages moved behind
 # routes no nav item ever lit up. These pin the path-prefix behaviour.
@@ -194,11 +194,17 @@ def test_nav_active_matches_the_exact_path():
 
 
 def test_nav_active_matches_a_deeper_path_under_the_prefix():
-    """/month/2026-06 must light up the tab whose prefix is /month."""
-    item = '{href:"/report",match:["/report","/month","/item"]}'
+    """/month/2026-06 must light up the tab whose prefix is /month. Since
+    Phase 5 that tab is Home: the dashboard at "/" is the report, and the
+    month/item pages are its drill-downs, so its match list mixes the exact
+    "/" with the "/month" and "/item" prefixes."""
+    item = '{href:"/",match:["/","/month","/item"]}'
+    assert _nav_active(item, "/") is True
     assert _nav_active(item, "/month/2026-06") is True
     assert _nav_active(item, "/item/2026-06/-1234.00") is True
-    assert _nav_active(item, "/report") is True
+    # the exact "/" in the list must not turn into a match-everything prefix
+    assert _nav_active(item, "/runs") is False
+    assert _nav_active(item, "/settings") is False
 
 
 def test_nav_active_root_matches_only_the_root():

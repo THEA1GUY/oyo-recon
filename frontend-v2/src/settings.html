@@ -124,9 +124,8 @@
   // Only routes that actually exist. Every entry here must resolve, or the
   // topbar ships a link straight to a 404.
   var NAV = [
-    { href: "/", label: "Home", match: ["/"] },
+    { href: "/", label: "Home", match: ["/", "/month", "/item"] },
     { href: "/chat", label: "New run", match: ["/chat"] },
-    { href: "/report", label: "Report", match: ["/report", "/month", "/item"] },
     { href: "/runs", label: "Run history", match: ["/runs"] },
     { href: "/settings", label: "Settings", match: ["/settings"] }
   ];
