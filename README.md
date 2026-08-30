@@ -42,13 +42,50 @@ overrides the `OPENAI_*` variables for later runs.
 .venv\Scripts\python.exe -m oyorecon.cli ask "where did the gap come from?"   # one investigated answer
 ```
 
-The web screen (`python -m oyorecon.web`) has the same "Ask the accountant"
-box at the bottom of the page. Every figure in an answer must come from a
-tool the code actually ran — anything unproven is flagged, and a human's
-answer to the AI counts as testimony, never proof.
-
 The Excel report lands in `output/oyo_reconciliation.xlsx` (Summary, Exceptions,
 Matches, Unmatched — with live formulas).
+
+## Web app
+
+`python -m oyorecon.web` serves a multi-page app — server-rendered HTML plus
+one client toolkit (`oyorecon/static/luxeron.js`), no build step. The pages:
+
+| Path | What |
+|---|---|
+| `/` | the reconciliation dashboard for a signed-in user (the last run's headline figures, the month grid, "Ask the accountant"); the public marketing page for a signed-out stranger |
+| `/chat` | start a new run — upload the statement + cashbook, approve the plan |
+| `/runs` | every past run, with a drawer that compares any two |
+| `/month/{YYYY-MM}` | one month's statement, schedules and worklist; reviewer rulings, including out-of-period ones |
+| `/item/{period}/{amount}` | one line's investigation and provenance trail |
+| `/settings` | appearance (light/dark/system), AI accountant model, organisation, reconciliation engine, your account |
+| `/login`, `/signup` | sign in / create an account |
+
+"Ask the accountant" is on the dashboard. Every figure in an answer must come
+from a tool the code actually ran — anything unproven is flagged, and a
+human's answer to the AI counts as testimony, never proof.
+
+### Accounts
+
+The deployment is single-tenant (one organisation). On first boot the server
+seeds an `admin` account from `OYORECON_PASSWORD` in `.env`; after that,
+accounts live in the database (`.env` is ignored once any user exists). Manage
+them on the box:
+
+```
+python -m oyorecon.cli user add ada --password '...' --name "Ada"
+python -m oyorecon.cli user list
+python -m oyorecon.cli user disable ada          # offboard
+python -m oyorecon.cli user password ada         # reset a password
+```
+
+Anyone can create their own account at `/signup` — **except the very first
+one**, which has to be the bootstrap `admin` (a deployment with zero users
+refuses sign-up). Email is collected but not verified; there is no
+self-service password reset. Each web user gets a private `data/<username>/`
+and `output/<username>/`.
+
+Putting this on a server (systemd + nginx + HTTPS): see
+[`deploy/DEPLOY-GO54.md`](deploy/DEPLOY-GO54.md).
 
 ## How it's built
 

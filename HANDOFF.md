@@ -1,50 +1,63 @@
 # oyo-recon redesign — session handoff
 
 > **Context:** Frontend redesign (Option C from the plan) + public sign-up.
-> Branch: **`redesign-v2`** (off `variance-first-investigator`). All commits
-> are on `redesign-v2` only — `variance-first-investigator` is unchanged.
+> **The redesign is SHIPPED.** All 22 commits are on `variance-first-investigator`
+> (fast-forwarded from `redesign-v2` and pushed at Phase 6); `redesign-v2` is
+> now a stale pointer at the same commit and can be deleted. `main` is unchanged,
+> 72 commits behind.
 >
-> **Phases 0–5 are all committed** (5 is `8e4975d`). Working tree is clean.
-> Next up is **Phase 6** — deploy to the droplet.
+> **Phases 0–7 are all done and deployed.** Working tree clean.
 
 ---
 
 ## Where we are (read this first)
 
-**Phase 5 is complete and committed (`8e4975d`, browser-verified). The old
-single-page app is gone.**
+**Done. The redesigned multi-page app is live at `http://165.232.99.186/`.**
 
-- **Deleted:** `app.js`, `app.css`, `chat.js`, `chat.css`, `index.html` (the
-  shell), plus `status.js` and the bundled `chart.umd.min.js` — the only markup
-  that loaded either was the shell, and the redesign has no charts. ~5,100 lines
-  and ~210 KB of vendored JS. `_spa()` is gone; `_STATIC_FILES` is down to
-  `luxeron.css` + `luxeron.js`.
-- **`/report` had no page to port to.** The redesign folded the year-report
-  role into the dashboard at `/`, with `/month/{period}` and `/item/...` as the
-  drill-downs. So `/report` is now a `303` to `/` (auth still applies — an
-  unsigned hit bounces to `/login?next=/report` first), and the **"Report" tab
-  was removed from every page's nav**. The nav is now **Home · New run · Run
-  history · Settings**. "Home" widens its `match` to `["/", "/month", "/item"]`
-  so it stays lit on a month statement or an item page — browser-verified that
-  it does.
-- **4h (previous phase), still relevant:** `/login` renders
-  `oyorecon/static/login.html`; the auth-middleware bounce carries
-  `?next=<path>` and the GET/POST `/login` handlers thread it through the 429
-  and wrong-password re-renders. `//host` and `scheme:` fall back to `/`.
+- **Phase 6 — deploy.** `git push origin variance-first-investigator` (a clean
+  fast-forward, `d5ce53b..428a976`) triggered `.github/workflows/deploy.yml`:
+  test job green (44s), deploy job green (18s) — the droplet's `/opt/oyo-recon`
+  did `git pull --ff-only` (`883d763..428a976`, so it *was* on
+  `variance-first-investigator`), `pip install` (no-op, deps unchanged),
+  `systemctl restart oyorecon` → `active`. Verified from this PC: `/` serves the
+  new marketing page (no SPA shell), `/login` the new sign-in page, `/report`
+  303s to `/login?next=/report`, `/static/app.js` 303s to `/`,
+  `/static/luxeron.css` is `200 text/css`. The `users.email` migration ran
+  without crashing (every DB-touching route renders). **Not machine-verified: an
+  actual signed-in session** — needs a real credential; worth one manual login.
+- **Phase 7 — docs.** `README.md` gained a "Web app" section (the page map +
+  accounts + a pointer to `deploy/DEPLOY-GO54.md`). `PRD.md` §13 "Stack" —
+  the "one static index.html + vanilla JS, dark-slate" line is replaced with
+  the real multi-page / Luxeron / cookie-auth / VPS description.
+- **Phase 5 recap (`8e4975d`).** Old SPA deleted (`app.js`, `app.css`,
+  `chat.js`, `chat.css`, `index.html`, `status.js`, `chart.umd.min.js` —
+  ~5,100 lines, ~210 KB). `_spa()` gone; `_STATIC_FILES` is just
+  `luxeron.css` + `luxeron.js`. `/report` → `303` to `/`; the "Report" nav item
+  is gone; "Home" matches `["/", "/month", "/item"]` so it stays lit on the
+  drill-downs.
+- **Phase 4h recap (`124b4fb`).** `/login` renders
+  `oyorecon/static/login.html`; the auth-middleware bounce carries `?next=<path>`
+  through the 429 and wrong-password re-renders. `//host` and `scheme:` fall
+  back to `/`.
 
 `python -m pytest tests/ -q` → **344 passed, 18 skipped**, ~75–170s.
 `tests/test_luxeron.py` → **24 passed** (node is on PATH — not skipped).
 
-Browser check (system Chrome via the Node Playwright in the npx cache): every
-page's nav is the four items with no "Report"; the active tab is correct on
-each, including "Home" on `/month/2026-02` and `/item/...`; `/report` lands on
-`/`; no page renders the old `<div class="app">` shell; `/static/app.js` and
-the other deleted names 303 to `/`; zero console errors.
+### Anything left?
 
-Next: **Phase 6 — deploy `redesign-v2` to the droplet** (`http://165.232.99.186/`,
-still the old SPA). **Create the bootstrap admin on the droplet before anyone
-hits `/signup`** — a zero-user deployment returns 409 `no_admin_yet`. Then
-Phase 7 (README + PRD).
+Nothing blocking. Loose threads, in priority order:
+
+1. **Manually log in on the live box** to confirm the session round-trip and
+   that the `email`-column migration left existing accounts usable.
+2. **Delete the `redesign-v2` branch** (local only; never pushed) — its work is
+   in `variance-first-investigator`.
+3. **`variance-first-investigator` now auto-deploys on every push.** Any further
+   push there restarts the live service (drops an in-flight reconciliation).
+   Consider whether day-to-day work should move to short-lived branches + PRs.
+4. Old outstanding SSH cleanup on the droplet — see
+   `deploy/SSH-INCIDENT-2026-08-28.md` "Outstanding cleanup".
+5. Pre-existing lint: `ruff` reports 67 style findings (0 bug-level) in
+   untouched modules (`accountant.py`, `anomaly.py`, …). `/doctor` cleans them.
 
 ### How to browser-test a page (reused through Phase 5)
 
@@ -164,8 +177,7 @@ landing on `/login`.
 
 ## Where we are overall
 
-**Phases done:** 0, 1, 2, 3a, 3b, 3c, 4a, 4b, 4c, 4d, 4e, 4f, 4g, 4h.
-Next: **Phase 6**.
+**All phases done and deployed.**
 
 ```
 Phase 0  ✅  branch + commit SSH runbook
@@ -184,34 +196,27 @@ Phase 4f ✅  app.html dashboard + / route split (commit 583fe2f)
 Phase 4g ✅  marketing page, invented client details removed (commit 583fe2f)
 Phase 4h ✅  login.html → /login + ?next= bounce fix (commit 124b4fb)
 Phase 5  ✅  delete old SPA + /report→/ redirect + nav trim (commit 8e4975d)
-Phase 6  ⏳  deploy redesign-v2 to the droplet         ~30 min
-Phase 7   …  README + PRD updates                      ~30 min
+Phase 6  ✅  push variance-first-investigator → CI test + deploy → live (run 33330091618)
+Phase 7  ✅  README "Web app" section + PRD §13 stack (commit — see below)
 ```
 
 **Test count:** 344 passing, 18 skipped. Full run takes ~75–170s.
-**Remaining:** Phases 6–7 (~1 hour).
+**Remaining:** none. See "Anything left?" above for non-blocking follow-ups.
 
 ---
 
-## The remaining phases, with what each actually needs
+## What Phase 4 shipped (for the record)
 
-**Phases 4 and 5 are complete.** Every design page in
-`frontend-v2/src/` (app.html, chat.html, item.html, login.html,
-marketing.html, month-statement.html, runs-history.html, settings.html,
-signup.html) is ported to `oyorecon/static/` and server-rendered. The old SPA
-is deleted. The R3 gaps that Phase 4 was meant to close — the run-compare
+Every design page in `frontend-v2/src/` (app.html, chat.html, item.html,
+login.html, marketing.html, month-statement.html, runs-history.html,
+settings.html, signup.html) is ported to `oyorecon/static/` and
+server-rendered. The R3 gaps Phase 4 was meant to close — the run-compare
 drawer (`/api/runs/{a}/compare/{b}`) and the window-decision section
 (`GET`/`POST /api/window-decision`) — both have UI now, in 4b and 4d.
 
-**6 — deploy to the droplet.** `http://165.232.99.186/` is still the old SPA.
-The droplet must have its bootstrap admin created *before* anyone hits
-`/signup` (a zero-user deployment returns 409 `no_admin_yet`).
-
-**7 — README + PRD.** Reflect the multi-page app and public sign-up.
-
 ---
 
-## Commits on `redesign-v2` (20, oldest first)
+## Commits (22, oldest first) — now on `variance-first-investigator`
 
 1. `docs(deploy): SSH incident runbook`
 2. `chore(frontend-v2): stage new design source`
@@ -240,7 +245,14 @@ The droplet must have its bootstrap admin created *before* anyone hits
 18. `docs: handoff reflects Phase 4 complete` — `e8310cc`
 19. `refactor(static): delete the old SPA, and fold /report into the dashboard
     (Phase 5)` — `8e4975d`
-20. `docs: handoff reflects Phase 5 complete` — this commit
+20. `docs: handoff reflects Phase 5 complete` — `428a976`
+21. `docs: README Web-app section + PRD stack refresh; handoff = shipped
+    (Phases 6–7)` — this commit
+
+(Phase 6 shipped no code of its own — it was a fast-forward push of commits
+1–20 onto `variance-first-investigator`, which auto-deployed via
+`.github/workflows/deploy.yml`, run `33330091618`. This commit — Phase 7 —
+will redeploy on push; it is docs-only, so that is just a service restart.)
 
 ---
 
@@ -317,37 +329,31 @@ The droplet must have its bootstrap admin created *before* anyone hits
 
 | What | Where | Status |
 |---|---|---|
-| Branch | `redesign-v2` | checked out, 20 commits ahead, working tree clean |
-| Branch base | `variance-first-investigator` | unchanged |
-| Production CSS | `oyorecon/static/luxeron.css` | committed, dark + print palettes |
-| Production JS | `oyorecon/static/luxeron.js` | committed, ~600 lines |
+| Shipping branch | `variance-first-investigator` | `428a976` + Phase 7 docs; auto-deploys on push |
+| `redesign-v2` | local only, never pushed | stale pointer at the same commit — safe to delete |
+| `main` | `origin/main` | unchanged, 72 commits behind |
+| Production CSS / JS | `oyorecon/static/luxeron.{css,js}` | the only two served static assets |
 | Every design page | `oyorecon/static/*.html` | shipped, server-rendered; no SPA left |
 | Nav (all 6 app pages) | `Home · New run · Run history · Settings` | "Report" removed in Phase 5 |
 | `/report` | `web.py` `report_page()` | `303` → `/` (Phase 5); no standalone page |
-| Served static assets | `luxeron.css`, `luxeron.js` only | `_STATIC_FILES` after Phase 5 |
-| Staging area | `frontend-v2/src/` | in sync (all 6 nav edits mirrored) |
 | Old SPA + `_LOGIN_HTML` | — | **deleted / removed** (Phases 5, 4h) |
 | Tests | 344 passing, 18 skipped | ~75–170s full run |
-| Live droplet | `http://165.232.99.186/` | **UNTOUCHED, still the old SPA** |
-
-**The live droplet is unaffected by any of this.** Phase 6 is the deploy.
+| Live app | `http://165.232.99.186/` | **the redesign**, deployed at Phase 6 (CI run `33330091618`) |
 
 ---
 
-## How to resume
+## How to pick up from here
 
 ```powershell
 cd C:\Users\Asus\Documents\oyo-recon
-git branch --show-current      # redesign-v2
-git status --porcelain         # clean
+git checkout variance-first-investigator
+git pull                       # match origin
 python -m pytest tests/ -q     # 344 passed, 18 skipped
 ```
 
-Start **Phase 6**: deploy `redesign-v2` to the droplet at
-`http://165.232.99.186/` (still serving the old SPA). See
-`deploy/DEPLOY-GO54.md` and the SSH runbook. **Create the bootstrap admin on
-the box before anyone hits `/signup`** — a zero-user deployment returns 409
-`no_admin_yet`. Then Phase 7 (README + PRD).
+The redesign is shipped. See **"Anything left?"** near the top — the first item
+(log in on the live box to confirm the session + migration) is the only one
+that touches production.
 
 ---
 
@@ -356,7 +362,7 @@ the box before anyone hits `/signup`** — a zero-user deployment returns 409
 - **Email verification.** The `email` column is collected and unique-enforced,
   never confirmed. Out of scope for this redesign.
 - **Password reset.** No recovery path today; an admin resets via
-  `python -m oyorecon.cli user passwd`.
+  `python -m oyorecon.cli user password <name>`.
 - **CSRF.** Not present anywhere in the app, sign-up included.
 - **Settings cards with no backend:** skills, billing, integrations,
   accounting profile. Listed in the "Not built yet" card on the page itself.

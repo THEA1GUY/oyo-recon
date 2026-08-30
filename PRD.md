@@ -412,10 +412,15 @@ A small **golden regression test set** (using the messy fixtures) is the ground 
 
 - **Backend:** Python 3.11+ / FastAPI (strongest PDF/Excel/fuzzy libraries; auto `/docs`; async).
 - **Parsing:** PyMuPDF/pdfplumber (+ OCR fallback) for PDF; pandas + a fast engine for Excel; `rapidfuzz` for fuzzy; `scikit-learn` for Isolation Forest; `XlsxWriter` for formula-backed output.
-- **Store:** SQLite (single file; 1-hour retention).
-- **Frontend:** one static `index.html` + vanilla JS (no build step), dark-slate theme.
-- **AI:** OpenAI default (`gpt-4o-mini` + `o3-mini`), provider-swappable via `config.py`.
-- **Run:** `setup.bat`/`run.bat` locally → `http://localhost:8000`; `.env` for keys; deploy to Render/Railway when ready.
+- **Store:** SQLite (single file). Runs and user accounts persist; per-run caches expire.
+- **Frontend:** multi-page, server-rendered HTML with one vanilla-JS client toolkit
+  (`oyorecon/static/luxeron.js`), no build step. Luxeron design system —
+  light / dark / system theme. Cookie-session auth; public sign-up at `/signup`
+  (first account must be the bootstrap admin); single organisation per deployment.
+- **AI:** OpenAI default (`gpt-4o-mini` + `gpt-4o`), provider-swappable via `config.py`
+  and in **Settings → Reconciliation engine**.
+- **Run:** `python -m oyorecon.web` locally → `http://localhost:8000`; `.env` for keys.
+  Production: a Linux VPS (systemd + nginx + certbot), see `deploy/DEPLOY-GO54.md`.
 
 ---
 
