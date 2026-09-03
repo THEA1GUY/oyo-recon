@@ -77,3 +77,6 @@ scratch/
 
 frontend-v2/src/desktop.ini
 
+
+# distributable test pack (regenerate: python -m oyorecon.synthetic_db, then zip synthetic/)
+oyo-recon-test-pack.zip

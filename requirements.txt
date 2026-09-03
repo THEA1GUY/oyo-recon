@@ -3,7 +3,7 @@
 pdfplumber==0.11.4        # read bank statement PDFs (digital, no OCR needed)
 openpyxl==3.1.5           # read cashbook + adhoc .xlsx files
 XlsxWriter==3.2.0         # write the auditable Excel output (live formulas)
-rapidfuzz==3.10.1         # PLANNED (not yet imported): Tier-2 fuzzy narration matching
+rapidfuzz==3.10.1         # Tier-2 fuzzy narration matching (batch.py, matching.py)
 reportlab==4.2.5          # synthetic dataset generator (known-answer tests)
 
 # AI layer (OpenAI) — narration + grounded discrepancy discovery:

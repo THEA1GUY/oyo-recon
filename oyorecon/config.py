@@ -55,8 +55,6 @@ class MatchSettings:
     """Knobs for the tiered matching engine (used in later tasks)."""
     # Tier-1 exact: how many days the bank may lag the cashbook.
     exact_date_window_days: int = 3
-    # When a reference is missing on one side, fall back to a tight window.
-    missing_ref_date_window_days: int = 2
     # Outstanding cheque / slow clearance window for carry-forward (default 60 days).
     outstanding_window_days: int = 60
     # An item outstanding beyond this becomes a STALE_OUTSTANDING exception.
@@ -65,30 +63,6 @@ class MatchSettings:
     fuzzy_desc_threshold: int = 80
     # Grouped (many-to-one) subset-sum: cap group size so search stays cheap.
     max_group_size: int = 8
-
-    # Tier-3 batch matching: one cashbook summary row -> the N bank lines that
-    # compose it. The window is deliberately TIGHT — it is what keeps the
-    # candidate pool at a handful of lines rather than hundreds, which makes an
-    # exact subset search both fast and unlikely to sum correctly by accident.
-    batch_date_window_days: int = 2
-    batch_max_group_size: int = 10
-    batch_max_candidates: int = 30
-
-    # Anchored matching: a supporting-file total ties a bank outflow to a
-    # cashbook outflow that are CLOSE but not equal (they differ by tax withheld,
-    # fees, reserves). These knobs are the allowed gap. Relative + a small floor
-    # so they generalise to any client, with no amount hard-coded to one dataset.
-    anchor_rel_tolerance: str = "0.10"    # 10% of the anchor amount
-    anchor_tolerance_floor: str = "5000"  # minor units, for small batches
-
-    # Aggregate matching (aggregate.py) gets its OWN, far tighter tolerance.
-    # Anchored matching's 10% is justified there because a supporting document
-    # explains the gap. Aggregate matching has no such evidence — it is pairing
-    # groups on totals alone, so its tolerance may only cover rounding. At 10%
-    # it would quietly absorb half a million on a five-million payroll and call
-    # the books reconciled.
-    aggregate_rel_tolerance: str = "0.0005"   # 5 basis points
-    aggregate_tolerance_floor: str = "100"    # minor units, for small groups
 
 
 # --- AI (OpenAI or any OpenAI-compatible provider) ----------------------------
@@ -130,9 +104,8 @@ _PROVIDER_DEFAULTS = {
 @dataclass(frozen=True)
 class AISettings:
     """AI provider settings. Keys are read from the environment, never hard-coded."""
-    # Cheap workhorse for narration / classification; stronger model for the plan.
+    # Cheap workhorse for narration / classification.
     fast_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    reasoning_model: str = "o3-mini"
     # The AI accountant's agent loop AND the research/structured calls both read
     # this, so the model can be switched in ONE place. Reads OPENAI_ACCOUNTANT_MODEL
     # so a deployment's env is the single source of truth (was split-brained: the

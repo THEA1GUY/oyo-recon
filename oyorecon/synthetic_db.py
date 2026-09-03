@@ -37,6 +37,7 @@ import argparse
 import json
 import random
 import shutil
+import sys
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -550,6 +551,12 @@ def write_manifest(ds: Dataset) -> None:
 
 
 def main() -> None:
+    # The summary lines below print ₦ and an em-dash; a cp1252 Windows console
+    # can't encode either. Force UTF-8 on stdout rather than ASCII-ising the text.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — non-reconfigurable stream: prints just fall back
+        pass
     ap = argparse.ArgumentParser(description="Build the synthetic business dataset")
     ap.add_argument("--clean", action="store_true",
                     help="skip the planted file-shape traps (duplicates/mislabelled/"
