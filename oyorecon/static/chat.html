@@ -202,6 +202,11 @@
         "Nothing uploaded yet.");
     }
     var wrap = h("div", {});
+    wrap.appendChild(h("div", { class: "frow", style: { border: "0", padding: "0 0 8px" } },
+      h("div", { class: "n", style: { color: "var(--muted)", font: "600 12px/1.4 var(--fm)" } },
+        files.length + " file" + (files.length === 1 ? "" : "s") + " uploaded"),
+      h("button", { class: "btn btn-danger", type: "button",
+        onclick: function () { removeAll(files.length); } }, "Clear all")));
     files.forEach(function (f) {
       var seg = h("div", { class: "roles", role: "group",
                            "aria-label": "Role for " + f.name });
@@ -272,6 +277,27 @@
               .then(function (r) {
                 if (!r.ok) { toast(r.error || "Could not remove it.", "bad"); return; }
                 toast("Removed.", "ok");
+                refresh().then(redraw);
+              }).catch(function (e) { toast(e.message, "bad"); });
+          } }
+      ]
+    });
+  }
+
+  function removeAll(n) {
+    Lux.openModal({
+      title: "Clear all " + n + " uploaded file" + (n === 1 ? "" : "s") + "?",
+      body: "Every uploaded file is deleted from the data folder, and any role "
+          + "pins go with them. Upload again to start over.",
+      actions: [
+        { label: "Keep them", kind: "ghost",
+          onClick: function () { Lux.closeModal(); } },
+        { label: "Clear all", kind: "danger", onClick: function () {
+            Lux.closeModal();
+            api("/api/remove-all", { method: "POST" })
+              .then(function (r) {
+                if (!r.ok) { toast(r.error || "Could not clear the folder.", "bad"); return; }
+                toast("Cleared " + (r.count != null ? r.count : "") + " file(s).", "ok");
                 refresh().then(redraw);
               }).catch(function (e) { toast(e.message, "bad"); });
           } }

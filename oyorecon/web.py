@@ -677,6 +677,33 @@ def api_remove(request: Request, payload: dict = Body(...)) -> dict:
     return {"ok": True, "removed": name}
 
 
+@app.post("/api/remove-all")
+def api_remove_all(request: Request) -> dict:
+    """Clear every uploaded input file at once, and drop the role pins with
+    them. Only touches real input files in the user's own data folder — the
+    roles sidecar and Excel lock/temp files are removed too; nothing else."""
+    import glob
+
+    from .pipeline import ROLES_FILE
+
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    data_dir = service.user_data_dir(user_id)
+    removed = []
+    for f in glob.glob(str(data_dir / "*")):
+        p = Path(f)
+        if p.is_dir():
+            continue
+        try:
+            p.unlink()
+            if p.name != ROLES_FILE:
+                removed.append(p.name)
+        except OSError:
+            pass
+    backup.backup_async()
+    return {"ok": True, "removed": removed, "count": len(removed)}
+
+
 @app.post("/api/plan")
 def api_plan(request: Request, payload: dict = Body(default={})) -> dict:
     """Build (or rebuild) the draft plan. `feedback` in the body is the

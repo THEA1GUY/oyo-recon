@@ -823,6 +823,26 @@ def test_remove_rejects_paths_outside_the_data_folder(monkeypatch, tmp_path):
     assert secret.exists()                  # path tricks change nothing
 
 
+def test_remove_all_clears_every_input_and_the_roles_sidecar(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    data_dir = service.settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for n in ("Bank Statement.pdf", "Cashbook.xlsx", "ADHOC JAN 2025 TO BANK.xlsx"):
+        (data_dir / n).write_text("x")
+    service.set_roles({"Cashbook.xlsx": "cashbook"})
+    assert (data_dir / "_roles.json").exists()
+
+    out = _client().post("/api/remove-all").json()
+    assert out["ok"] is True and out["count"] == 3
+    assert list(data_dir.glob("*")) == []          # roles sidecar gone too
+
+    # a folder outside the data dir is untouched
+    outside = data_dir.parent / "keep.txt"
+    outside.write_text("x")
+    _client().post("/api/remove-all")
+    assert outside.exists()
+
+
 # ---- /api/ask -------------------------------------------------------------------
 
 def test_ask_returns_checked_answer_with_trail(monkeypatch, tmp_path):
