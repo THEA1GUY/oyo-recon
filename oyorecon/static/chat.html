@@ -698,6 +698,19 @@
                               state.error));
     }
 
+    // Landing here after a run already finished: this screen is not the place
+    // to review it (that is the dashboard and run history) — offer a clean
+    // start instead of showing the spent run's files.
+    if ((state.workflow || {}).has_result) {
+      var done = banner("ok", "This run is complete",
+        "Its result is on the dashboard and in run history. Start a new run "
+        + "to reconcile another period.");
+      done.appendChild(h("button", { class: "btn btn-primary", type: "button",
+        style: { marginTop: "10px" },
+        onclick: function () { newRun(); } }, "Start new run"));
+      ROOT.appendChild(done);
+    }
+
     ROOT.appendChild(h("div", { class: "stack", id: "stack" }));
     CFG = await api("/api/config").catch(function () { return null; });
     redraw();

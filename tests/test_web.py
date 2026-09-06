@@ -409,10 +409,10 @@ def test_runs_list_carries_the_headline_figures(monkeypatch, tmp_path):
     assert runs[rid]["months_total"] == 2
     assert runs[rid]["months_tie"] == 1 and runs[rid]["months_review"] == 1
     assert runs[rid]["period_from"] == "2026-01"
-    # A run with no result keeps the bare row. Inventing zeros for it would
-    # read as a clean reconciliation.
-    assert "total_variance" not in runs[bare]
-    assert runs[bare]["has_result"] == 0
+    # A run that produced no result and was never certified is an abandoned
+    # draft — it is left out of the history so the page isn't flooded with
+    # empty rows (one run is created the moment a plan build starts).
+    assert bare not in runs
 
 
 def test_run_result_roundtrip_through_sqlite(tmp_path):

@@ -86,8 +86,12 @@ def test_runs_are_scoped_to_their_owner(monkeypatch, tmp_path):
     ada = _add_user(tmp_path, "ada")
     grace = _add_user(tmp_path, "grace")
     conn = storage.connect(tmp_path / "test.db")
-    storage.create_run(conn, label="plan", user_id=ada)
-    storage.create_run(conn, label="reconcile", user_id=grace)
+    ra = storage.create_run(conn, label="reconcile", user_id=ada)
+    rg = storage.create_run(conn, label="reconcile", user_id=grace)
+    # a finished run each — the history list only carries runs that produced
+    # something, and this test is about WHOSE runs each user sees.
+    for rid in (ra, rg):
+        storage.save_run_result(conn, rid, json.dumps({"ok": True, "run_id": rid}))
 
     a = _client_for(tmp_path, "ada")
     g = _client_for(tmp_path, "grace")
@@ -102,6 +106,7 @@ def test_legacy_runs_are_visible_to_everyone(monkeypatch, tmp_path):
     ada = _add_user(tmp_path, "ada")
     conn = storage.connect(tmp_path / "test.db")
     legacy = storage.create_run(conn, label="reconcile")     # user_id NULL
+    storage.save_run_result(conn, legacy, json.dumps({"ok": True, "run_id": legacy}))
     storage.create_run(conn, label="plan", user_id=ada)
 
     a = _client_for(tmp_path, "ada")

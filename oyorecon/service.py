@@ -1556,6 +1556,12 @@ def list_runs(user_id: int | None = None) -> list[dict]:
     out = []
     for row in storage.list_runs(conn, user_id):
         run = dict(row)
+        # History = runs that produced something. A run with no stored result
+        # that was never certified is an abandoned draft (one is created the
+        # moment a plan build starts, and the pre-lifecycle code made one per
+        # plan build) — it would otherwise flood the page with empty rows.
+        if not run.get("has_result") and run.get("status") != "approved":
+            continue
         if row.get("has_result"):
             raw = storage.get_run_result(conn, row["id"])
             if raw:
