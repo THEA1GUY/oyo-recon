@@ -37,6 +37,38 @@ def test_clean_folder_passes(tmp_path):
     assert r.flags == []
 
 
+def test_service_caches_the_preflight_until_files_change(tmp_path, monkeypatch):
+    """/api/state runs this on every poll, and the mislabelled check opens each
+    payroll workbook — so it must be cached against the folder fingerprint and
+    only re-audited when a file is added, removed or edited."""
+    import dataclasses
+    from oyorecon import service, storage
+    monkeypatch.setattr(service, "settings",
+                        dataclasses.replace(service.settings, data_dir=tmp_path))
+    monkeypatch.setattr(storage, "settings",
+                        dataclasses.replace(storage.settings, db_path=tmp_path / "t.db"))
+    service._PREFLIGHT_CACHE.clear()
+    _mk(tmp_path, ["Bank Statement.pdf", "Cashbook.xlsx"])
+
+    import oyorecon.preflight as pf_mod
+    calls = []
+    real = pf_mod.preflight_audit
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(pf_mod, "preflight_audit", counted)
+
+    service.list_inputs()
+    service.list_inputs()
+    service.list_inputs()
+    assert len(calls) == 1                       # 3 views, 1 audit
+
+    (tmp_path / "ADHOC JAN 2025 TO BANK.xlsx").write_text("x")
+    service.list_inputs()
+    assert len(calls) == 2                       # a new file -> re-audited
+
+
 def test_missing_core_files_are_errors(tmp_path):
     d = _mk(tmp_path, [])
     r = preflight_audit(d)

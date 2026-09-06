@@ -73,10 +73,11 @@ def list_inputs(user_id: int | None = None) -> dict:
             "role": classify(f),          # statement|cashbook|adhoc|ignore|unknown
             "pinned": name in pins,       # True = the human chose it explicitly
         })
-    # Pre-flight flags (name-level, cheap) so the home screen can surface
-    # duplicates/missing-WAGES/mislabelled BEFORE any AI or parsing.
-    from .preflight import preflight_audit
-    pf = preflight_audit(data_dir, statement, cashbook)
+    # Pre-flight flags so the home screen can surface duplicate / mislabelled
+    # files BEFORE any AI or parsing. The mislabelled check opens each TO BANK /
+    # WAGES workbook, so with a full year of files this is ~0.5s — too slow to
+    # redo on every /api/state. Cache it against the folder fingerprint.
+    pf = _preflight_cached(data_dir, statement, cashbook)
     return {
         "statement_file": statement,
         "statement_present": statement is not None,
@@ -250,6 +251,7 @@ def start_new_run(user_id: int | None = None) -> dict:
             except OSError:
                 pass
     _BUNDLE_CACHE.clear()
+    _PREFLIGHT_CACHE.clear()
     return {"ok": True, "archived_run": archived, "workflow": workflow_state(user_id)}
 
 
@@ -297,6 +299,24 @@ def _data_signature(data_dir: Path | None = None) -> str:
 # served the previous one's parse — the safety the fingerprint buys is exactly
 # what makes caching allowable here.
 _BUNDLE_CACHE: dict = {}
+
+# Same idea for the pre-flight audit: it opens every payroll workbook for the
+# mislabelled check (~0.5s on a full year), and /api/state runs it on every
+# poll. One entry per folder, keyed on the file fingerprint, so a changed
+# folder always re-audits.
+_PREFLIGHT_CACHE: dict = {}
+
+
+def _preflight_cached(data_dir: Path, statement=None, cashbook=None):
+    from .preflight import preflight_audit
+    key = str(data_dir)
+    sig = _data_signature(data_dir)
+    hit = _PREFLIGHT_CACHE.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    result = preflight_audit(data_dir, statement, cashbook)
+    _PREFLIGHT_CACHE[key] = (sig, result)
+    return result
 
 
 def _ingest_cached(user_id: int | None = None,
