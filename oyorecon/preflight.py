@@ -3,8 +3,8 @@
 WHY THIS EXISTS
     The data folder is full of name-level traps that the AI re-discovers every
     run: duplicate "TO BANK" files for the same month, "FAIL"/"FAILED" files
-    whose big sheet copies the main transfer, WAGES files missing entirely,
-    and files whose name says one month while the contents say another.
+    whose big sheet copies the main transfer, and files whose name says one
+    month while the contents say another.
 
     The parsers and `audit_usage()` catch these AFTER the work is done — an
     expensive AI run has already happened, and the AI must hand-reconcile the
@@ -36,7 +36,7 @@ _FAIL = ("fail", "failed", "missed", "miss", "rejected", "returned")
 # TO BANK file (which the duplicate check catches).
 @dataclass
 class Flag:
-    kind: str            # MISSING_WAGES | DUPLICATE_FILES | MISLABELLED | FAIL_FILES_PRESENT
+    kind: str            # DUPLICATE_FILES | MISLABELLED | FAIL_FILES_PRESENT | MISSING_CORE
     severity: str        # error | warning
     message: str         # plain-English, names the files
     files: list          # offending filenames (bare)
@@ -143,14 +143,12 @@ def preflight_audit(data_dir, existing_statement: Optional[str] = None,
                           []))
 
     # ---- payroll month coverage --------------------------------------------
+    # NOTE: a missing WAGES file is NOT flagged. The TO BANK file is the only
+    # payroll schedule the reconciliation needs — WAGES is a larger, separate
+    # roster that never flows through this account. "No WAGES this month" is
+    # normal, not a gap.
     by_month = _extract_months(bare)
     for m, kinds in sorted(by_month.items()):
-        if "to_bank" in kinds and "wage" not in kinds:
-            flags.append(Flag(
-                "MISSING_WAGES", "warning",
-                f"{m}: a TO BANK transfer exists but no WAGES file — "
-                f"gross − PAYE = net cannot be verified.",
-                kinds["to_bank"], month=m))
         if "to_bank" in kinds and len(kinds["to_bank"]) > 1:
             flags.append(Flag(
                 "DUPLICATE_FILES", "error",

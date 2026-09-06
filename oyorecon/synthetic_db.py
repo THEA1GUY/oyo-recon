@@ -21,7 +21,7 @@ THE BUSINESS
 WHAT IT PLANTS (each with a known answer in the manifest)
     * a cashbook opening-balance break (the ₦6.14M-class real-data bug)
     * duplicate TO BANK files (Nov) and a mislabelled FAIL file (Sep→Aug)
-    * a missing WAGES file (May) and a FAIL/MISSED file (Apr)
+    * a FAIL/MISSED file (Apr); May has no WAGES file (which is fine, not flagged)
     * per month: 2 unexplained outflows + 1 duplicate cashbook posting
     * fee clusters (COMM/LEVY/SMS), failed-transfer reversals
     * the exact expected variance, per-month and whole-year
@@ -363,7 +363,7 @@ def _bank_id(rng: random.Random) -> str:
 
 def build(year: int = 2025, clean: bool = False) -> Dataset:
     """Build the dataset. `clean=True` skips the planted file-shape traps
-    (duplicates, mislabelled, missing WAGES) so the folder passes preflight
+    (duplicates, mislabelled) so the folder passes preflight
     and the ENGINE can be run against it and checked against the manifest.
     The planted money findings are still present either way."""
     rng = random.Random(7)
@@ -480,9 +480,11 @@ def build(year: int = 2025, clean: bool = False) -> Dataset:
                 ds.flags.append({"kind": "FAIL_FILES_PRESENT", "severity": "warning",
                                  "month": f"{year}-04"})
             if mo == 5:
+                # May has no WAGES file. This is deliberately NOT a flag: the
+                # TO BANK file is the only payroll schedule the reconciliation
+                # uses, so a missing WAGES file is normal. Kept here as a
+                # negative case — preflight must stay silent about it.
                 (folder / f"ADHOC {MONTHS[5]}, {year} WAGES.xlsx").unlink(missing_ok=True)
-                ds.flags.append({"kind": "MISSING_WAGES", "severity": "warning",
-                                 "month": f"{year}-05"})
             if mo == 8:
                 _write_mislabelled_fail(folder, mo, year, staff)
                 ds.flags.append({"kind": "DUPLICATE_FILES", "severity": "error",

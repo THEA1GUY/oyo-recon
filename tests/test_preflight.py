@@ -46,16 +46,15 @@ def test_missing_core_files_are_errors(tmp_path):
     assert all(fl.severity == "error" for fl in r.flags if fl.kind == "MISSING_CORE")
 
 
-def test_missing_wages_is_warning_not_error(tmp_path):
+def test_missing_wages_is_not_flagged(tmp_path):
+    """The TO BANK file is the only payroll schedule reconciliation needs, so a
+    month with no WAGES file is normal — preflight must stay silent about it."""
     d = _mk(tmp_path, [
         "Bank Statement.pdf", "Cashbook.xlsx",
         "ADHOC MAY 2025 TO BANK.xlsx"])
     r = preflight_audit(d)
-    assert r.ok is True                       # warnings don't block
-    w = [fl for fl in r.flags if fl.kind == "MISSING_WAGES"]
-    assert len(w) == 1
-    assert w[0].severity == "warning"
-    assert w[0].month == "2025-05"
+    assert r.ok is True
+    assert not [fl for fl in r.flags if fl.kind == "MISSING_WAGES"]
 
 
 def test_duplicate_to_bank_is_error(tmp_path):
