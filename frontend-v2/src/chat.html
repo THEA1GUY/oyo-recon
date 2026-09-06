@@ -167,6 +167,20 @@
       + "else you add is read as supporting material. Nothing is parsed until "
       + "you build a plan, so dropping files is cheap.");
 
+    var w = (state.workflow) || {};
+    if (w.can_edit_files === false) {
+      c.className = "card done";
+      c.appendChild(h("div", { class: "banner warn", style: { margin: "0 0 12px" } },
+        h("b", {}, "Files are locked — a plan has been built."),
+        h("p", {}, "Changing files now would leave the plan describing the "
+                 + "wrong data. Start a new run, or unlock to change files "
+                 + "(that discards the plan)."),
+        h("button", { class: "btn btn-danger", type: "button",
+                      onclick: function () { unlockFiles(); } }, "Unlock the file step")));
+      c.appendChild(h("div", { class: "files" }, fileRows(state)));
+      return c;
+    }
+
     var input = h("input", { type: "file", multiple: true,
                              id: "file-input", onchange: function (e) {
                                upload(e.target.files);
@@ -201,12 +215,16 @@
                                color: "var(--muted)" } },
         "Nothing uploaded yet.");
     }
+    var editable = !((state.workflow || {}).can_edit_files === false);
     var wrap = h("div", {});
-    wrap.appendChild(h("div", { class: "frow", style: { border: "0", padding: "0 0 8px" } },
+    var head = h("div", { class: "frow", style: { border: "0", padding: "0 0 8px" } },
       h("div", { class: "n", style: { color: "var(--muted)", font: "600 12px/1.4 var(--fm)" } },
-        files.length + " file" + (files.length === 1 ? "" : "s") + " uploaded"),
-      h("button", { class: "btn btn-danger", type: "button",
-        onclick: function () { removeAll(files.length); } }, "Clear all")));
+        files.length + " file" + (files.length === 1 ? "" : "s") + " uploaded"));
+    if (editable) {
+      head.appendChild(h("button", { class: "btn btn-danger", type: "button",
+        onclick: function () { removeAll(files.length); } }, "Clear all"));
+    }
+    wrap.appendChild(head);
     files.forEach(function (f) {
       var seg = h("div", { class: "roles", role: "group",
                            "aria-label": "Role for " + f.name });
@@ -218,19 +236,23 @@
       }
       ROLES.forEach(function (r) {
         seg.appendChild(h("button", { type: "button", dataset: { role: r[0] },
-          onclick: function () { setRole(f.name, r[0], paint); } }, r[1]));
+          disabled: editable ? null : true,
+          onclick: function () { if (editable) setRole(f.name, r[0], paint); } }, r[1]));
       });
       // "auto" is the absence of a pin, so it is what shows when nothing was
       // chosen — otherwise every unpinned file would look explicitly set.
       paint(f.pinned ? f.role : "auto");
 
-      wrap.appendChild(h("div", { class: "frow" },
+      var row = h("div", { class: "frow" },
         h("div", { class: "n" }, f.name,
           h("em", {}, f.pinned ? "pinned as " + f.role
                                : "read as " + f.role + " from its name")),
-        seg,
-        h("button", { class: "btn", type: "button",
-          onclick: function () { remove(f.name); } }, "Remove")));
+        seg);
+      if (editable) {
+        row.appendChild(h("button", { class: "btn", type: "button",
+          onclick: function () { remove(f.name); } }, "Remove"));
+      }
+      wrap.appendChild(row);
     });
     return wrap;
   }
@@ -587,6 +609,52 @@
       profileCard(CFG));
   }
 
+  function wf() { return (STATE && STATE.workflow) || {}; }
+
+  /** True reset: archive the run in progress, wipe the workspace, reload. */
+  function newRun() {
+    var w = wf();
+    var dirty = (w.file_count || 0) > 0 || w.has_plan;
+    function go() {
+      api("/api/new-run", { method: "POST" }).then(function (r) {
+        if (!r.ok) { toast(r.error || "Could not start a new run.", "bad"); return; }
+        location.href = "/chat";           // clean slate, freshly loaded
+      }).catch(function (e) { toast(e.message, "bad"); });
+    }
+    if (!dirty) { go(); return; }
+    Lux.openModal({
+      title: "Start a new run?",
+      body: "The run in progress is saved to history and this screen is cleared "
+          + "— uploaded files, role pins and the draft plan all go with it.",
+      actions: [
+        { label: "Keep working", kind: "ghost", onClick: function () { Lux.closeModal(); } },
+        { label: "Start new run", kind: "danger", onClick: function () {
+            Lux.closeModal(); go();
+          } }
+      ]
+    });
+  }
+
+  /** Re-open the file step after a plan was built (discards the plan). */
+  function unlockFiles() {
+    Lux.openModal({
+      title: "Unlock the file step?",
+      body: "The current draft plan is discarded so you can change the files. "
+          + "Build a new plan afterwards.",
+      actions: [
+        { label: "Leave it", kind: "ghost", onClick: function () { Lux.closeModal(); } },
+        { label: "Unlock", kind: "danger", onClick: function () {
+            Lux.closeModal();
+            api("/api/unlock", { method: "POST" }).then(function (r) {
+              if (!r.ok) { toast(r.error || "Could not unlock.", "bad"); return; }
+              toast("Unlocked — the plan was cleared.", "ok");
+              refresh().then(redraw);
+            }).catch(function (e) { toast(e.message, "bad"); });
+          } }
+      ]
+    });
+  }
+
   (async function () {
     Lux.theme.init();
     ROOT = $("#app");
@@ -597,8 +665,24 @@
     Lux.mountShell({ target: $("#app-shell"), nav: NAV,
                      state: state._error ? null : state });
 
+    // "New run" in the nav must actually reset, not just reload this screen
+    // onto the run already in progress. Intercept the link and route it
+    // through newRun() (which archives + wipes, with a confirm when there is
+    // anything to lose).
+    var navNew = document.querySelector('#app-shell a[href="/chat"]');
+    if (navNew) {
+      navNew.addEventListener("click", function (e) {
+        e.preventDefault();
+        newRun();
+      });
+    }
+
     ROOT.appendChild(h("header", { class: "head" },
-      h("h1", {}, "Start a reconciliation"),
+      h("div", { style: { display: "flex", justifyContent: "space-between",
+                          alignItems: "flex-start", gap: "16px", flexWrap: "wrap" } },
+        h("h1", {}, "Start a reconciliation"),
+        h("button", { class: "btn", type: "button",
+                      onclick: function () { newRun(); } }, "Start new run")),
       h("p", {}, "Four steps: drop the files, read the preflight, approve a "
                + "plan, run it. The run is the slow part and happens in the "
                + "background.")));
