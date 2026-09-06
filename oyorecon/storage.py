@@ -324,6 +324,16 @@ def create_run(conn: sqlite3.Connection, label: str = "",
     return cur.lastrowid
 
 
+def clear_run_data(conn, run_id: int) -> None:
+    """Wipe a run's parsed rows and results so it can be reconciled again in
+    place (the run now spans plan→reconcile, and a re-reconcile must not stack
+    a second set of bank lines on top of the first)."""
+    for tbl in ("match", "exception", "bank_line", "cashbook_entry",
+                "adhoc_entry", "run_result"):
+        conn.execute(f"DELETE FROM {tbl} WHERE run_id=?", (run_id,))
+    conn.commit()
+
+
 def save_bank_lines(conn, run_id: int, lines) -> int:
     from .dates import period_key
     rows = [
@@ -443,7 +453,10 @@ def save_exceptions(conn, run_id: int, exceptions) -> int:
 def save_plan(conn, run_id: int, plan_json: str) -> int:
     cur = conn.execute(
         "INSERT INTO plan(run_id, body_json) VALUES (?,?)", (run_id, plan_json))
-    conn.execute("UPDATE runs SET status='planned' WHERE id=?", (run_id,))
+    # only move forward — a rebuild after approval drops back to 'planned' so it
+    # has to be re-approved, but never un-reconciles a finished run.
+    conn.execute("UPDATE runs SET status='planned' WHERE id=? AND status "
+                 "IN ('open','draft','planned','approved')", (run_id,))
     conn.commit()
     return cur.lastrowid
 
@@ -453,6 +466,10 @@ def approve_plan(conn, plan_id: int, approved_by: str = "user") -> None:
     conn.execute(
         "UPDATE plan SET approved=1, approved_at=datetime('now'), approved_by=? "
         "WHERE id=?", (approved_by, plan_id))
+    row = conn.execute("SELECT run_id FROM plan WHERE id=?", (plan_id,)).fetchone()
+    if row is not None:
+        conn.execute("UPDATE runs SET status='approved' WHERE id=? AND status "
+                     "IN ('open','draft','planned')", (row["run_id"],))
     conn.commit()
 
 
@@ -474,6 +491,13 @@ def latest_plan(conn, user_id: Optional[int] = None):
         """SELECT p.* FROM plan p JOIN runs r ON r.id = p.run_id
            WHERE r.user_id IS NULL OR r.user_id = ?
            ORDER BY p.id DESC LIMIT 1""", (user_id,)).fetchone()
+
+
+def plan_for_run(conn, run_id: int):
+    """The newest plan row belonging to one run (or None)."""
+    return conn.execute(
+        "SELECT * FROM plan WHERE run_id=? ORDER BY id DESC LIMIT 1",
+        (run_id,)).fetchone()
 
 
 def approve_latest_plan(conn, approved_by: str = "user",
@@ -518,6 +542,62 @@ def run_owner(conn, run_id: int) -> Optional[int]:
     """The user_id that owns this run (None = legacy/shared, or no such run)."""
     row = conn.execute("SELECT user_id FROM runs WHERE id=?", (run_id,)).fetchone()
     return None if row is None else row["user_id"]
+
+
+# --- the one active run per user -----------------------------------------------
+# `runs.status` is the workflow stage:
+#   open/draft -> planned -> approved -> reconciled -> archived
+# 'open' is the legacy spelling of 'draft'. Exactly one run per user is NOT
+# archived at a time — that is "the run you are working on". make_plan and
+# run_reconcile reuse it; "New run" archives it and clears the workspace.
+
+def active_run(conn, user_id: Optional[int] = None):
+    """The user's current, un-archived run row, or None."""
+    if user_id is None:
+        return conn.execute(
+            "SELECT * FROM runs WHERE status != 'archived' "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+    return conn.execute(
+        "SELECT * FROM runs WHERE (user_id = ? OR user_id IS NULL) "
+        "AND status != 'archived' ORDER BY id DESC LIMIT 1",
+        (user_id,)).fetchone()
+
+
+def get_or_create_active_run(conn, user_id: Optional[int] = None,
+                             label: str = "") -> int:
+    """The active run's id, creating a fresh draft if there is none (or the only
+    one left is already reconciled — a finished run is not one you keep editing).
+    """
+    row = active_run(conn, user_id)
+    if row is not None and row["status"] != "reconciled":
+        return row["id"]
+    return create_run(conn, label=label or "draft", user_id=user_id)
+
+
+def set_run_status(conn, run_id: int, status: str) -> None:
+    conn.execute("UPDATE runs SET status=? WHERE id=?", (status, run_id))
+    conn.commit()
+
+
+def archive_active_run(conn, user_id: Optional[int] = None) -> Optional[int]:
+    """Mark the user's active run archived so a new one can take its place.
+    Returns the archived run's id, or None if there was nothing active."""
+    row = active_run(conn, user_id)
+    if row is None:
+        return None
+    conn.execute("UPDATE runs SET status='archived' WHERE id=?", (row["id"],))
+    conn.commit()
+    return row["id"]
+
+
+def drop_plans_for_run(conn, run_id: int) -> None:
+    """Delete a run's plan rows and send it back to 'draft' — used when the
+    human unlocks the file step after planning, so the stale plan can't be
+    approved against a changed file set."""
+    conn.execute("DELETE FROM plan WHERE run_id=?", (run_id,))
+    conn.execute("UPDATE runs SET status='open' WHERE id=? AND status "
+                 "IN ('planned','approved')", (run_id,))
+    conn.commit()
 
 
 def get_run_result(conn, run_id: int) -> Optional[str]:

@@ -593,6 +593,10 @@ def api_state(request: Request) -> dict:
         "inputs": inputs,
         "plan": plan,
         "reconcile": reconcile,
+        # Which step the run is on and what is locked — the ONE thing the
+        # workflow UI reads to decide what is active, instead of inferring it
+        # from "are there files / is there a plan / is there a result".
+        "workflow": service.workflow_state(user_id),
         "report_ready": (service.user_output_dir(user_id)
                          / "oyo_reconciliation.xlsx").exists(),
         "error": error,
@@ -608,6 +612,35 @@ def api_state(request: Request) -> dict:
     }
 
 
+_FILES_LOCKED = {
+    "ok": False, "locked": True,
+    "error": "This run's plan is already built, so its files are locked. "
+             "Start a new run, or unlock the file step (that discards the "
+             "current plan).",
+}
+
+
+def _files_editable(user_id) -> bool:
+    return service.workflow_state(user_id).get("can_edit_files", True)
+
+
+@app.post("/api/new-run")
+def api_new_run(request: Request) -> dict:
+    """Archive the run in progress and clear the workspace so the next one
+    starts from nothing. The UI asks for confirmation first when there is
+    anything to lose."""
+    user = _current_user(request)
+    return service.start_new_run(user["id"] if user else None)
+
+
+@app.post("/api/unlock")
+def api_unlock(request: Request) -> dict:
+    """Re-open the file step after planning — drops the plan and returns the
+    run to draft."""
+    user = _current_user(request)
+    return service.unlock_files(user["id"] if user else None)
+
+
 @app.post("/api/upload")
 async def api_upload(request: Request, files: list[UploadFile],
                      roles: str = Form("")) -> dict:
@@ -616,6 +649,8 @@ async def api_upload(request: Request, files: list[UploadFile],
     so reconciliation no longer leans on filename guessing."""
     user = _current_user(request)
     user_id = user["id"] if user else None
+    if not _files_editable(user_id):
+        return _FILES_LOCKED
     data_dir = service.user_data_dir(user_id)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -646,6 +681,8 @@ def api_role(request: Request, payload: dict = Body(...)) -> dict:
     "auto" hands the file back to name-based guessing."""
     user = _current_user(request)
     user_id = user["id"] if user else None
+    if not _files_editable(user_id):
+        return _FILES_LOCKED
     data_dir = service.user_data_dir(user_id)
     name = Path(str(payload.get("name", ""))).name
     role = str(payload.get("role", "")).strip()
@@ -664,6 +701,8 @@ def api_remove(request: Request, payload: dict = Body(...)) -> dict:
     the data folder are accepted — no paths, nothing outside it."""
     user = _current_user(request)
     user_id = user["id"] if user else None
+    if not _files_editable(user_id):
+        return _FILES_LOCKED
     data_dir = service.user_data_dir(user_id)
     name = Path(str(payload.get("name", ""))).name     # strip any path tricks
     if not name:
@@ -688,6 +727,8 @@ def api_remove_all(request: Request) -> dict:
 
     user = _current_user(request)
     user_id = user["id"] if user else None
+    if not _files_editable(user_id):
+        return _FILES_LOCKED
     data_dir = service.user_data_dir(user_id)
     removed = []
     for f in glob.glob(str(data_dir / "*")):

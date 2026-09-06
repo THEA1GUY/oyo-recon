@@ -706,6 +706,63 @@ def _signed_in_client(conn, username, display_name, role="member"):
     return c
 
 
+# ---- workflow lifecycle: one run from upload to reconcile --------------------
+
+def test_workflow_locks_files_after_a_plan_and_unlock_reopens(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    c = _signed_in_client(conn, "flo", "Flo")
+    uid = storage.get_user_by_username(conn, "flo")["id"]
+
+    # upload two files -> draft, files editable
+    files = [("files", ("Bank Statement.pdf", b"%PDF", "application/pdf")),
+             ("files", ("Cashbook.xlsx", b"PK", "application/octet-stream"))]
+    assert c.post("/api/upload", files=files).json()["ok"]
+    wf = c.get("/api/state").json()["workflow"]
+    assert wf["stage"] == "draft" and wf["can_edit_files"] and wf["file_count"] == 2
+
+    # a plan exists -> stage 'planned', files locked
+    rid = storage.get_or_create_active_run(conn, uid, label="plan")
+    storage.save_plan(conn, rid, "{}")
+    wf = c.get("/api/state").json()["workflow"]
+    assert wf["stage"] == "planned" and wf["can_edit_files"] is False
+
+    # every file-mutating call is refused while locked
+    for resp in (c.post("/api/upload", files=files),
+                 c.post("/api/remove", json={"name": "Cashbook.xlsx"}),
+                 c.post("/api/remove-all"),
+                 c.post("/api/role", json={"name": "Cashbook.xlsx", "role": "cashbook"})):
+        body = resp.json()
+        assert body["ok"] is False and body.get("locked") is True
+    assert (service.settings.data_dir / "flo" / "Cashbook.xlsx").exists()  # untouched
+
+    # unlock -> plan dropped, back to draft, editable again
+    out = c.post("/api/unlock").json()
+    assert out["ok"] and out["workflow"]["stage"] == "draft"
+    assert out["workflow"]["can_edit_files"] and out["workflow"]["has_plan"] is False
+    assert c.post("/api/remove", json={"name": "Cashbook.xlsx"}).json()["ok"]
+
+
+def test_new_run_archives_and_wipes_the_workspace(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    conn = storage.connect()
+    c = _signed_in_client(conn, "gab", "Gab")
+    uid = storage.get_user_by_username(conn, "gab")["id"]
+
+    c.post("/api/upload", files=[("files", ("Bank Statement.pdf", b"%PDF", "application/pdf"))])
+    rid = storage.get_or_create_active_run(conn, uid, label="plan")
+    pid = storage.save_plan(conn, rid, "{}")
+    storage.approve_plan(conn, pid)
+
+    out = c.post("/api/new-run").json()
+    assert out["ok"] and out["archived_run"] == rid
+    assert out["workflow"]["file_count"] == 0 and out["workflow"]["stage"] == "draft"
+    assert out["workflow"]["has_plan"] is False and out["workflow"]["run_id"] is None
+    assert list((service.settings.data_dir / "gab").glob("*")) == []
+    status = conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()["status"]
+    assert status == "archived"
+
+
 def test_a_ruling_is_stamped_with_who_made_it(monkeypatch, tmp_path):
     """"The AI proposes, a person disposes" only means something if the trail
     names the person. Every ruling used to be recorded as the literal string

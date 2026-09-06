@@ -152,7 +152,10 @@ def make_plan(with_ai: bool = True, feedback: str | None = None,
         _apply_period_window(bundle, period_from, period_to, user_id)
     plan = build_plan(bundle, with_ai=with_ai, feedback=feedback, history=history)
     conn = storage.connect()
-    run_id = storage.create_run(conn, label="plan", user_id=user_id)
+    # Reuse the run in progress — one run carries the whole upload → plan →
+    # approve → reconcile lifecycle. A fresh draft is created only when there is
+    # no active run (or the last one is already reconciled).
+    run_id = storage.get_or_create_active_run(conn, user_id, label="plan")
     plan_id = storage.save_plan(conn, run_id,
                                 json.dumps(plan.to_dict(), default=str))
     return {"plan_id": plan_id, "text": render_plan_text(plan),
@@ -174,6 +177,103 @@ def plan_status(user_id: int | None = None) -> dict:
         return {"exists": False, "approved": False, "plan_id": None}
     return {"exists": True, "approved": bool(row["approved"]),
             "plan_id": row["id"]}
+
+
+# --- workflow lifecycle: one run from upload to reconcile ---------------------
+
+_STAGE_ORDER = ("draft", "planned", "approved", "reconciled")
+
+
+def _stage(status: str) -> str:
+    return "draft" if status in ("open", "", None) else status
+
+
+def _count_inputs(user_id: int | None = None) -> int:
+    from .pipeline import _is_junk
+    d = user_data_dir(user_id)
+    if not d.exists():
+        return 0
+    return sum(1 for p in d.glob("*") if p.is_file() and not _is_junk(str(p)))
+
+
+def workflow_state(user_id: int | None = None) -> dict:
+    """The single source of truth for which step the UI shows and what is
+    locked. Everything is derived from the one active run's stage."""
+    conn = storage.connect()
+    run = storage.active_run(conn, user_id)
+    stage = _stage(run["status"]) if run else "draft"
+    files = _count_inputs(user_id)
+    # plan facts come from THIS run's own plan, not the newest plan anywhere —
+    # a fresh draft after a finished run must not inherit the old approval.
+    prow = storage.plan_for_run(conn, run["id"]) if run else None
+    has_plan = prow is not None
+    plan_approved = bool(prow and prow["approved"])
+    has_result = bool(run and storage.get_run_result(conn, run["id"]))
+    # files are editable only before a plan exists — once planned, changing the
+    # file set silently invalidates the plan, so it must be an explicit unlock.
+    can_edit_files = stage == "draft"
+    return {
+        "run_id": run["id"] if run else None,
+        "stage": stage,
+        "file_count": files,
+        "can_edit_files": can_edit_files,
+        "can_plan": files > 0 and stage in ("draft", "planned", "approved"),
+        "can_approve": has_plan and not plan_approved,
+        "can_reconcile": plan_approved and not has_result,
+        "has_plan": has_plan,
+        "plan_approved": plan_approved,
+        "has_result": has_result,
+    }
+
+
+def start_new_run(user_id: int | None = None) -> dict:
+    """Archive the run in progress and wipe the workspace — uploaded files,
+    role pins, and the plan/reconcile caches — so the next run truly starts
+    from nothing. Returns the fresh workflow_state."""
+    conn = storage.connect()
+    archived = storage.archive_active_run(conn, user_id)
+
+    data_dir = user_data_dir(user_id)
+    if data_dir.exists():
+        for p in data_dir.glob("*"):
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+    out_dir = user_output_dir(user_id)
+    for name in ("_last_reconcile.json", "_last_plan.txt", "_plan_thread.json"):
+        f = out_dir / name
+        if f.exists():
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    _BUNDLE_CACHE.clear()
+    return {"ok": True, "archived_run": archived, "workflow": workflow_state(user_id)}
+
+
+def unlock_files(user_id: int | None = None) -> dict:
+    """Re-open the file step after a plan was built: drop the plan (it no longer
+    matches whatever files are about to change) and move the run back to draft.
+    Refused once a result is stored — that run is history, use New run."""
+    conn = storage.connect()
+    run = storage.active_run(conn, user_id)
+    if run is None:
+        return {"ok": True, "workflow": workflow_state(user_id)}
+    if storage.get_run_result(conn, run["id"]):
+        return {"ok": False,
+                "error": "This run is already reconciled. Start a new run to "
+                         "change files."}
+    storage.drop_plans_for_run(conn, run["id"])
+    for name in ("_last_plan.txt", "_plan_thread.json"):
+        f = user_output_dir(user_id) / name
+        if f.exists():
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    return {"ok": True, "workflow": workflow_state(user_id)}
 
 
 def _data_signature(data_dir: Path | None = None) -> str:
@@ -958,7 +1058,11 @@ def run_reconcile(period_from: str | None = None,
     info("engine", "flat matches %d | exceptions %d",
          len(result.matches), len(exceptions))
 
-    run_id = storage.create_run(conn, label="reconcile", user_id=user_id)
+    # Reconcile into the SAME run that holds the approved plan, not a new row.
+    # Clear any earlier parse/result on it first so a re-run replaces rather
+    # than stacks.
+    run_id = row["run_id"]
+    storage.clear_run_data(conn, run_id)
     storage.save_bank_lines(conn, run_id, bundle.statement_lines)
     if bundle.cashbook:
         storage.save_cashbook_entries(conn, run_id, bundle.cashbook.entries)
