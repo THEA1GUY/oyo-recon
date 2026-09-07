@@ -857,6 +857,26 @@ def test_the_statement_page_has_one_definition_of_open(monkeypatch, tmp_path):
     assert script.count(".filter(isOpen)") == 2      # badge and worklist
 
 
+def test_recompute_month_metrics_needs_evidence_to_close_an_item():
+    """A bare 'EXPLAINED' status with no evidence must not settle an item — a
+    weak or interrupted investigator attaches those, and counting them as done
+    flipped whole months to RECONCILED while the year header still listed the
+    items as open."""
+    from oyorecon.service import recompute_month_metrics
+    m = {"materiality": "600000", "adds_up": True, "reconciling_items": [
+        {"amount": "281000", "root_cause": "no explanation yet — needs it",
+         "status": "EXPLAINED", "evidence": ""},                 # bare -> open
+        {"amount": "149000", "root_cause": "no explanation yet — needs it",
+         "status": "EXPLAINED", "evidence": "search_bank: real vendor payment"},
+        {"amount": "77000", "root_cause": "no explanation yet — needs it",
+         "status": "UNEXPLAINED", "evidence": ""},
+    ]}
+    recompute_month_metrics(m)
+    assert m["unexplained_count"] == 2
+    assert m["unexplained_gross"] == "358000.00"
+    assert m["status"] == "REVIEW"
+
+
 def test_item_page_is_server_rendered(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     resp = _client().get("/item/2026-02/-681500.00")

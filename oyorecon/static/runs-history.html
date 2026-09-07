@@ -430,9 +430,12 @@
           h("td", { class: "n" },
             h("span", { class: "num" }, fmtMoney(m.bank_closing || "0"))),
           h("td", { class: "n" },
-            h("span", { class: "num " + (isZero(m.unexplained_gross)
+            // the SAME figure the month statement calls "Unreconciled
+            // difference" — the signed residual, not the gross — so the drawer
+            // and the statement never show two different numbers for a month.
+            h("span", { class: "num " + (isZero(m.unreconciled_variance)
                                          ? "ok" : "bad") },
-              fmtMoney(m.unexplained_gross || "0"))),
+              fmtMoney(m.unreconciled_variance || "0"))),
           h("td", {}, h("span", { class: "chip " +
               (m.status === "RECONCILED" ? "chip-ok"
                : m.severity === "severe" ? "chip-bad" : "chip-warn") },

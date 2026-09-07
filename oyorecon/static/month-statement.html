@@ -230,7 +230,12 @@
    */
   function isOpen(it) {
     var wasOpen = String(it.root_cause || "").indexOf("no explanation yet") === 0;
-    return (wasOpen && it.status !== "EXPLAINED") || it.status === "UNEXPLAINED";
+    // "EXPLAINED" only closes an item if it carries a real explanation — a bare
+    // status with no evidence (a weak/failed investigator does this) leaves the
+    // item open. Mirrors recompute_month_metrics in service.py.
+    var reallyExplained = it.status === "EXPLAINED"
+                          && String(it.evidence || "").trim() !== "";
+    return (wasOpen && !reallyExplained) || it.status === "UNEXPLAINED";
   }
 
   function statusChip(month) {
@@ -322,9 +327,26 @@
           : "Non-zero here would mean the adjustments do not close."),
       h("span", {})));
 
+    // The bridge, so the residual can be checked, not just trusted:
+    //   gross difference  −  what the run accounted for  =  residual
+    // "accounted for" is bank charges pending posting and within-tolerance
+    // settlement differences — real, but not a mystery. Showing only the
+    // residual left no way to tell it from money the run quietly lost.
+    if (!isZero(month.explained_total)) {
+      list.appendChild(row("", "Difference this month (bank vs cashbook)",
+        "Before any reconciling item — the raw gap between the two records "
+        + "for the period.",
+        month.difference, { tone: "muted" }));
+      list.appendChild(row("", "Less: accounted for by charges and settled items",
+        "Bank charges the cashbook has not posted yet, plus differences on "
+        + "matched payments that fall within tolerance — see the schedules.",
+        month.explained_total, { tone: "muted" }));
+    }
+
     list.appendChild(row("", "Unreconciled difference",
       "The residual an auditor signs — money the reconciliation could not "
-      + "account for. Judged against a materiality of "
+      + "account for" + (isZero(month.explained_total) ? "" : " after the two "
+      + "lines above") + ". Judged against a materiality of "
       + fmtMoney(month.materiality || "0") + ".",
       month.unreconciled_variance,
       { cls: "final",

@@ -836,7 +836,15 @@ def recompute_month_metrics(m: dict) -> None:
         amt = abs(Decimal(str(it.get("amount", "0")).replace(",", "") or "0"))
         tot_g += amt
         was_open = str(it.get("root_cause", "")).startswith("no explanation yet")
-        now_open = ((was_open and it.get("status") != "EXPLAINED")
+        # "EXPLAINED" only counts if it carries a real explanation. The
+        # investigator can attach a bare EXPLAINED status with no evidence
+        # (a failed/rushed loop on a weak model does exactly this); treating
+        # that as settled flipped whole months to RECONCILED while the year
+        # total still listed the items as open — the drawer said "₦0.00,
+        # RECONCILED" against a header of "48 open items".
+        really_explained = (it.get("status") == "EXPLAINED"
+                            and str(it.get("evidence", "")).strip())
+        now_open = ((was_open and not really_explained)
                     or it.get("status") == "UNEXPLAINED")
         if now_open:
             open_g += amt
@@ -1431,6 +1439,20 @@ def run_reconcile(period_from: str | None = None,
          inv.get("turns", 0), inv.get("verdict", ""),
          len(inv.get("findings") or []),
          len(inv.get("unverified") or []))
+
+    # The investigation mutated monthly_output (attaching explanations, then
+    # recompute_month_metrics per month). The year headline was built from the
+    # pre-investigation `vyear` and would otherwise disagree with the months it
+    # sits above — the drawer showed "48 open items" over twelve "₦0.00,
+    # RECONCILED" rows. Re-derive the counts from the months as they now stand.
+    _open_items = sum(int(m.get("unexplained_count", 0)) for m in monthly_output)
+    _months_open = sum(1 for m in monthly_output
+                       if int(m.get("unexplained_count", 0)) > 0)
+    _year_counts = {
+        "residual_items": _open_items,
+        "months_needing_review": _months_open,
+        "months_that_tie": len(monthly_output) - _months_open,
+    }
     out = {
         "ok": True,
         "run_id": run_id,
@@ -1496,8 +1518,10 @@ def run_reconcile(period_from: str | None = None,
             "period_from": vperiods[0] if vperiods else "",
             "period_to": vperiods[-1] if vperiods else "",
             "total_months": len(vyear.months),
-            "months_that_tie": sum(1 for m in vyear.months if m.residual == Decimal("0")),
-            "months_needing_review": sum(1 for m in vyear.months if m.residual != Decimal("0")),
+            # counts re-derived from monthly_output AFTER the investigation, so
+            # the header agrees with the month rows beneath it.
+            "months_that_tie": _year_counts["months_that_tie"],
+            "months_needing_review": _year_counts["months_needing_review"],
             # total_variance drives the headline: the UNRECONCILED residual, the
             # number a client signs — not the raw gap and not a match artefact.
             "total_variance": str(vyear.residual),
@@ -1506,7 +1530,7 @@ def run_reconcile(period_from: str | None = None,
             # offsetting portion travel with it.
             "residual_gross": str(vyear.residual_gross),
             "residual_offsetting": str(vyear.residual_offsetting),
-            "residual_items": vyear.unexplained_count,
+            "residual_items": _year_counts["residual_items"],
             "residual_overstates_gap": vyear.overstates_gap,
             "residual_caveat": (
                 "The unexplained items offset each other, so this net is not "
