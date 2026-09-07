@@ -371,6 +371,37 @@
       + "unreviewed plan produces an unreviewable statement.");
     if (plan.approved) c.className = "card done";
 
+    // While the AI is drafting, the plan area becomes a live "working…" panel
+    // with a shimmer and an elapsed counter, and the buttons collapse to a
+    // disabled "Building…". The free model can take a minute or two, so an
+    // unchanging screen reads as "it hung".
+    if (PLANNING) {
+      if (PLAN_TICK) clearInterval(PLAN_TICK);
+      PLAN_TICK = setInterval(function () {
+        var el = document.getElementById("plan-elapsed");
+        if (!el) { clearInterval(PLAN_TICK); PLAN_TICK = null; return; }
+        el.textContent = Math.round((Date.now() - PLAN_STARTED) / 1000) + "s";
+      }, 1000);
+      c.appendChild(h("div", { class: "plan-text" },
+        h("p", { style: { margin: "0 0 4px", font: "600 14px/1.4 var(--fd)" } },
+          "Working the plan…"),
+        h("p", { class: "sub", style: { margin: "0 0 12px" } },
+          "Reading the files and drafting. This calls the AI and can take a "
+          + "minute or two — elapsed ",
+          h("span", { id: "plan-elapsed", style: { fontVariantNumeric: "tabular-nums" } }, "0s")),
+        h("div", { class: "skeleton skeleton-line lg" }),
+        h("div", { class: "skeleton skeleton-line" }),
+        h("div", { class: "skeleton skeleton-line" }),
+        h("div", { class: "skeleton skeleton-line" }),
+        h("div", { class: "skeleton skeleton-line sm" })));
+      c.appendChild(h("div", { class: "plan-acts" },
+        h("button", { class: "btn btn-primary", type: "button", disabled: true },
+          "Building…")));
+      c.appendChild(h("p", { class: "gate" },
+        "Reconciliation stays locked until a plan is approved."));
+      return c;
+    }
+
     var text = h("div", { class: "plan-text" + (plan.text ? "" : " empty") },
       plan.text
         || (plan.exists
@@ -421,18 +452,29 @@
    *  the server loads the thread so the AI remembers what was agreed. A build
    *  with no feedback deliberately starts fresh and clears it. */
   function build(feedback) {
+    if (PLANNING) return;                       // no double-submit
+    PLANNING = true;
+    PLAN_STARTED = Date.now();
+    redraw();                                   // show the working panel now
     toast((feedback ? "Redrafting" : "Building")
           + " the plan — this calls the AI and can take a minute…", "info");
+    function done() {
+      PLANNING = false;
+      if (PLAN_TICK) { clearInterval(PLAN_TICK); PLAN_TICK = null; }
+    }
     api("/api/plan", { method: "POST",
                        body: feedback ? { feedback: feedback } : {} })
       .then(function (r) {
+        done();
         if (!r.ok) {
           toast("The plan step failed: " + (r.error || "no reason given"), "bad");
+          redraw();
           return;
         }
         toast(feedback ? "Redrafted." : "Draft plan built.", "ok");
         refresh().then(redraw);
-      }).catch(function (e) { toast(e.message, "bad"); });
+      })
+      .catch(function (e) { done(); toast(e.message, "bad"); redraw(); });
   }
 
   function approve() {
@@ -601,12 +643,23 @@
   function redraw() {
     if (!ROOT || !STATE) return;
     var stack = $("#stack");
-    stack.replaceChildren(
-      filesCard(STATE),
-      preflightCard(STATE),
-      planCard(STATE),
-      runCard(STATE),
-      profileCard(CFG));
+    // Build each card in isolation: one card throwing must not leave the whole
+    // page frozen on the pre-action state (which reads as "the button did
+    // nothing" even though the server accepted it).
+    var cards = [
+      ["files", filesCard], ["preflight", preflightCard], ["plan", planCard],
+      ["run", runCard], ["profile", function () { return profileCard(CFG); }]
+    ].map(function (pair) {
+      try { return pair[1](STATE); }
+      catch (e) {
+        console.error("card '" + pair[0] + "' failed to render:", e);
+        return h("section", { class: "card" },
+          h("p", { class: "sub" }, "This section could not be drawn — "
+            + (e && e.message ? e.message : "error") + ". The rest of the page "
+            + "is current; reload if it looks stuck."));
+      }
+    });
+    stack.replaceChildren.apply(stack, cards);
   }
 
   function wf() { return (STATE && STATE.workflow) || {}; }

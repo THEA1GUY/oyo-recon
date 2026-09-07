@@ -105,11 +105,21 @@ def test_state_reports_inputs_and_plan(monkeypatch, tmp_path):
     _tmp_output(monkeypatch, tmp_path)
     _patch_state(monkeypatch,
                  plan={"exists": True, "approved": False, "plan_id": 7})
-    out = _client().get("/api/state").json()
+    r = _client().get("/api/state")
+    out = r.json()
     assert out["inputs"]["statement_present"] is True
     assert out["plan"]["exists"] is True and out["plan"]["approved"] is False
     assert out["reconcile"] is None          # nothing cached yet
     assert out["report_ready"] is False
+    # never cached: a stale /api/state makes an approved plan look unapproved
+    assert "no-store" in r.headers.get("cache-control", "")
+
+
+def test_every_api_response_is_no_store(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    c = _client()
+    for path in ("/api/state", "/api/config", "/api/runs"):
+        assert "no-store" in c.get(path).headers.get("cache-control", ""), path
 
 
 def test_state_serves_cached_reconcile_after_restart(monkeypatch, tmp_path):
