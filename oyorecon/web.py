@@ -171,18 +171,6 @@ _PUBLIC_PATHS = {"/"}
 
 
 @app.middleware("http")
-async def _no_store_api(request: Request, call_next):
-    """The JSON API carries live workflow state (is the plan approved? is a run
-    finished?). A browser that heuristically caches a GET /api/state then serves
-    the stale copy makes an action look like it did nothing — the toast fires,
-    the screen never updates. Stamp every /api response as uncacheable."""
-    resp = await call_next(request)
-    if request.url.path.startswith("/api/"):
-        resp.headers["Cache-Control"] = "no-store, max-age=0"
-    return resp
-
-
-@app.middleware("http")
 async def _require_login(request: Request, call_next):
     path = request.url.path
     if path in _DOOR_PATHS or path.startswith("/static/"):
@@ -230,6 +218,19 @@ async def _require_login(request: Request, call_next):
     return RedirectResponse(dest, status_code=303)
 
 
+# Registered AFTER _require_login so it is the OUTERMOST middleware — it wraps
+# every response, including the early 401/303/503 that _require_login returns
+# before it ever calls through.
+@app.middleware("http")
+async def _no_store_api(request: Request, call_next):
+    """The JSON API carries live workflow state (is the plan approved? is a run
+    finished?). A browser that heuristically caches a GET /api/state then serves
+    the stale copy makes an action look like it did nothing — the toast fires,
+    the screen never updates. Stamp every /api response as uncacheable."""
+    resp = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
 
 
 def _login_html(next_path: str = "") -> str:
