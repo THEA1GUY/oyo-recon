@@ -136,7 +136,7 @@
 
   var NAV = [
     { href: "/", label: "Home", match: ["/", "/month", "/item"] },
-    { href: "/chat", label: "New run", match: ["/chat"] },
+    { href: "/chat?new=1", label: "New run", match: ["/chat"] },
     { href: "/runs", label: "Run history", match: ["/runs"] },
     { href: "/settings", label: "Settings", match: ["/settings"] }
   ];
@@ -148,6 +148,9 @@
   var STATE = null;         // last /api/state
   var stopPoll = null;
   var lastRunState = null;  // so a finished run is announced once, not per poll
+  var PLANNING = false;     // a plan build is in flight
+  var PLAN_STARTED = 0;     // Date.now() when it started, for the elapsed counter
+  var PLAN_TICK = null;     // setInterval handle for that counter
 
   function card(step, title, sub) {
     var c = h("section", { class: "card" },
@@ -667,14 +670,20 @@
   /** True reset: archive the run in progress, wipe the workspace, reload. */
   function newRun() {
     var w = wf();
-    var dirty = (w.file_count || 0) > 0 || w.has_plan;
+    var dirty = (w.file_count || 0) > 0 || w.has_plan || w.has_result;
     function go() {
       api("/api/new-run", { method: "POST" }).then(function (r) {
         if (!r.ok) { toast(r.error || "Could not start a new run.", "bad"); return; }
         location.href = "/chat";           // clean slate, freshly loaded
       }).catch(function (e) { toast(e.message, "bad"); });
     }
-    if (!dirty) { go(); return; }
+    // Already a blank draft — nothing to archive or confirm, just make sure
+    // the screen is showing it.
+    if (!dirty) {
+      if (!STATE || (STATE.workflow || {}).stage !== "draft"
+          || ((STATE.inputs || {}).files || []).length) { go(); }
+      return;
+    }
     Lux.openModal({
       title: "Start a new run?",
       body: "The run in progress is saved to history and this screen is cleared "
@@ -718,18 +727,6 @@
     Lux.mountShell({ target: $("#app-shell"), nav: NAV,
                      state: state._error ? null : state });
 
-    // "New run" in the nav must actually reset, not just reload this screen
-    // onto the run already in progress. Intercept the link and route it
-    // through newRun() (which archives + wipes, with a confirm when there is
-    // anything to lose).
-    var navNew = document.querySelector('#app-shell a[href="/chat"]');
-    if (navNew) {
-      navNew.addEventListener("click", function (e) {
-        e.preventDefault();
-        newRun();
-      });
-    }
-
     ROOT.appendChild(h("header", { class: "head" },
       h("div", { style: { display: "flex", justifyContent: "space-between",
                           alignItems: "flex-start", gap: "16px", flexWrap: "wrap" } },
@@ -751,10 +748,22 @@
                               state.error));
     }
 
-    // Landing here after a run already finished: this screen is not the place
-    // to review it (that is the dashboard and run history) — offer a clean
-    // start instead of showing the spent run's files.
-    if ((state.workflow || {}).has_result) {
+    // "New run" everywhere points at /chat?new=1. Landing here with that flag
+    // means the user asked for a fresh start: newRun() wipes when there is
+    // nothing to lose, or shows the confirm modal when there is (it reads the
+    // now-populated STATE.workflow). The flag is stripped so a refresh does
+    // not re-fire it.
+    if (new URLSearchParams(location.search).has("new")) {
+      try { history.replaceState({}, "", "/chat"); } catch (e) {}
+      newRun();
+    }
+
+    // Whatever brought you to /chat — the nav, a bookmark, the back button —
+    // if there is a run already in progress its files are what you see, NOT a
+    // blank slate. Say so plainly and make the reset one click, so "New run"
+    // can't silently drop you back onto an old run's uploads.
+    var w0 = state.workflow || {};
+    if (w0.has_result) {
       var done = banner("ok", "This run is complete",
         "Its result is on the dashboard and in run history. Start a new run "
         + "to reconcile another period.");
@@ -762,6 +771,16 @@
         style: { marginTop: "10px" },
         onclick: function () { newRun(); } }, "Start new run"));
       ROOT.appendChild(done);
+    } else if (w0.file_count > 0 || w0.has_plan) {
+      var resume = banner("warn",
+        "Resuming run #" + (w0.run_id || "?"),
+        (w0.file_count || 0) + " file" + (w0.file_count === 1 ? "" : "s")
+        + " already uploaded" + (w0.has_plan ? " and a plan drafted" : "")
+        + ". This is not a fresh start — continue it, or clear it out.");
+      resume.appendChild(h("button", { class: "btn btn-primary", type: "button",
+        style: { marginTop: "10px" },
+        onclick: function () { newRun(); } }, "Start a fresh run"));
+      ROOT.appendChild(resume);
     }
 
     ROOT.appendChild(h("div", { class: "stack", id: "stack" }));

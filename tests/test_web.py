@@ -1148,9 +1148,11 @@ def test_every_ported_page_offers_the_same_nav(monkeypatch, tmp_path):
               "/item/2026-02/-1.00")
     for route in routes:
         page = c.get(route).text
-        for href in ('href: "/"', 'href: "/chat"', 'href: "/runs"',
-                     'href: "/settings"'):
+        for href in ('href: "/"', 'href: "/runs"', 'href: "/settings"'):
             assert href in page, f"{route} nav is missing {href}"
+        # "New run" carries the ?new=1 flag so it forces a fresh workspace
+        # instead of dropping the reader onto whatever run is in progress.
+        assert 'href: "/chat?new=1"' in page, f"{route} nav is missing New run"
         # "Report" left the nav in Phase 5 — the dashboard at "/" is the report
         assert 'href: "/report"' not in page, route
 
