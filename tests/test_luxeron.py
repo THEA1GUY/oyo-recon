@@ -271,9 +271,18 @@ def test_luxeron_css_forces_light_for_print():
 
 
 def test_luxeron_css_has_no_hardcoded_white_left_on_screen():
-    """A literal #fff survives a theme switch and becomes a white hole in the
-    dark palette. Only the print block may use one."""
+    """A literal #fff in a RULE survives a theme switch and becomes a white
+    hole in the dark palette. Only the print block may use one that way.
+
+    Token DEFINITIONS are exempt: --surface / --accent-on are #ffffff in the
+    light palette (the blue theme's cards are pure white) but are redefined
+    per theme (dark's --surface is #111a2e), so they never survive a switch —
+    that is what a token means. Only a literal #fff written into a selector
+    rule, bypassing the token, is the failure this guards against."""
     css = (JS.parent / "luxeron.css").read_text(encoding="utf-8")
     screen = css[:css.index("/* Print only")]
+    exempt = ("--accent-on:#ffffff;", "--surface:#ffffff;")
+    for token in exempt:
+        screen = screen.replace(token, "")
     for bad in ("#fff;", "#fff}", "#ffffff;", "#ffffff}"):
-        assert bad not in screen.replace("--accent-on:#ffffff;", ""), bad
+        assert bad not in screen, bad
