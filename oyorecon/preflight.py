@@ -129,14 +129,20 @@ def preflight_audit(data_dir, existing_statement: Optional[str] = None,
     flags: list[Flag] = []
 
     # ---- core file presence ------------------------------------------------
+    # Recognise the statement and cashbook the same way the pipeline does —
+    # by name via classify() — not by a hard ".pdf" rule. A bank statement
+    # exported to Excel (named "...Statement....xlsx") is a valid statement,
+    # and rejecting it here blocked runs the xlsx statement parser handles fine.
+    from .pipeline import classify
+
     stmt = existing_statement or next(
-        (f.name for f in files if f.suffix.lower() == ".pdf"), None)
+        (f.name for f in files if classify(str(f)) == "statement"), None)
     cb = existing_cashbook or next(
-        (f.name for f in files if "cashbook" in f.name.lower()), None)
+        (f.name for f in files if classify(str(f)) == "cashbook"), None)
     if not stmt:
         flags.append(Flag("MISSING_CORE", "error",
-                          "No bank statement (PDF) in the data folder — nothing to reconcile against.",
-                          []))
+                          "No bank statement (PDF or Excel) in the data folder — "
+                          "nothing to reconcile against.", []))
     if not cb:
         flags.append(Flag("MISSING_CORE", "error",
                           "No cashbook (Excel) in the data folder — the office's own record is required.",
