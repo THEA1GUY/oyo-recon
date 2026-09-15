@@ -11,9 +11,7 @@
   .auth-wrap{min-height:100vh;display:grid;place-items:center;padding:32px 20px}
   .auth-card{width:min(440px,100%);background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-raised);padding:34px 32px 28px}
   .brand{display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:8px}
-  .brand .mark{width:26px;height:26px;background:var(--fg);border-radius:6px;position:relative;flex:0 0 auto}
-  .brand .mark::after{content:"";position:absolute;inset:7px;background:var(--accent);border-radius:2px}
-  .brand .word{font:600 22px/1 var(--fd);letter-spacing:-.01em;color:var(--fg)}
+  .brand .mark{height:26px;width:auto;display:block}
   h1{margin:14px 0 4px;font:600 26px/1.15 var(--fd);letter-spacing:-.02em;text-align:center}
   .lede{margin:0 0 22px;font:500 14px/1.5 var(--fb);color:var(--fg-2);text-align:center}
   form{display:flex;flex-direction:column;gap:14px}
@@ -40,8 +38,7 @@
 <div class="auth-wrap">
   <div class="auth-card" data-od-id="signup-card">
     <a class="brand" href="/" aria-label="Luxeron home">
-      <span class="mark" aria-hidden="true"></span>
-      <span class="word">Luxeron</span>
+      <img class="mark" src="/static/logo.png" alt="Luxeron">
     </a>
     <h1>Create an account</h1>
     <p class="lede">Sign in once it's set up. Bank records, not chat.</p>

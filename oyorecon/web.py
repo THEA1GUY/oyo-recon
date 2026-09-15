@@ -452,6 +452,7 @@ _STATIC = Path(__file__).parent / "static"
 _STATIC_FILES = {
     "luxeron.css": "text/css",
     "luxeron.js": "application/javascript",
+    "logo.png": "image/png",
 }
 
 

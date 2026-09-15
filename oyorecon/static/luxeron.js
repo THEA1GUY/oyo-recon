@@ -389,8 +389,7 @@
 
     var brand = h("a", { class: "brand", href: opts.home || "/",
                          "aria-label": "Luxeron home" },
-      h("span", { class: "mark", "aria-hidden": "true" }),
-      h("span", { class: "word" }, "Luxeron"));
+      h("img", { class: "mark", src: "/static/logo.png", alt: "Luxeron" }));
 
     var navEl = h("nav", { class: "topnav", "aria-label": "Primary" },
       nav.map(function (n) {

@@ -24,8 +24,7 @@
        padding:20px 28px;max-width:1180px;margin:0 auto;flex-wrap:wrap}
   .brandline{display:flex;align-items:center;gap:10px;font:600 19px/1 var(--fd);
              color:var(--fg);text-decoration:none;letter-spacing:-.01em}
-  .brandline .mark{width:26px;height:26px;border-radius:7px;
-                   background:var(--accent)}
+  .brandline .mark{height:26px;width:auto;display:block}
   .top nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 
   main{max-width:1180px;margin:0 auto;padding:0 28px 90px}
@@ -80,7 +79,7 @@
 </head>
 <body>
 <header class="top">
-  <a class="brandline" href="/"><span class="mark" aria-hidden="true"></span>Luxeron</a>
+  <a class="brandline" href="/"><img class="mark" src="/static/logo.png" alt="Luxeron"></a>
   <nav>
     <a class="btn" href="/login">Sign in</a>
     <a class="btn btn-primary" href="/signup">Create an account</a>
