@@ -102,6 +102,99 @@ def _parse_choice(answer: dict) -> Optional[tuple[str, float]]:
     return None
 
 
+def _parse_noul(answer: dict) -> Optional[float]:
+    """A 'noul' answer is just {"type": "noul", "noul": <float 0-1>} — no
+    confidence field, the probability itself is the whole answer."""
+    val = answer.get("noul")
+    return float(val) if isinstance(val, (int, float)) else None
+
+
+def check_pair_plausible(
+    bank_narration: str,
+    cashbook_description: str,
+    amount_diff: Decimal,
+    days_apart: Optional[int],
+) -> Optional[float]:
+    """Cascade stage 1: could these two records plausibly be the same
+    real-world transaction at all? Run this BEFORE classify_discrepancy_reason
+    — asking "why doesn't it match" about a coincidental pairing (two
+    unrelated records that happen to have similar amounts) produces a
+    confident-sounding but meaningless answer, which is exactly what the
+    "closest amount, no date check" pairing bug produced during testing.
+
+    Returns a probability (0-1), or None if Jev is unavailable/unreachable.
+    A low score means: discard this pair, don't bother asking why.
+    """
+    state = (
+        f"Bank narration: {bank_narration!r}\n"
+        f"Cashbook description: {cashbook_description!r}\n"
+        f"Amount difference: {amount_diff}\n"
+        f"Days apart: {days_apart if days_apart is not None else 'unknown'}"
+    )
+    questions = {
+        "plausible": {
+            "type": "noul",
+            "instructions": "Could these two records plausibly be the same "
+                            "real-world transaction, given the amount and date?",
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("plausible")
+    if not isinstance(answer, dict):
+        return None
+    return _parse_noul(answer)
+
+
+def pick_best_candidate(
+    anchor_narration: str,
+    anchor_amount: Decimal,
+    candidates: list[dict],
+) -> Optional[dict]:
+    """Cascade stage 2: when more than one candidate is equally plausible by
+    amount + date alone (the real ambiguity found in testing: one ₦1,035,000
+    bank transfer looked equally close to two different ₦1,045,000 cashbook
+    entries), ask which one the narration text actually supports.
+
+    `candidates`: each {"id": str, "description": str, "amount": Decimal,
+    "days_apart": int}. Needs at least 2 — with only one candidate there's
+    nothing to disambiguate.
+
+    Returns {"choice": <candidate id>, "confidence": float, "raw": dict} or None.
+    """
+    if len(candidates) < 2:
+        return None
+    state = (
+        f"Bank narration: {anchor_narration!r}\n"
+        f"Bank amount: {anchor_amount}\n"
+        "Candidate cashbook entries competing for this one bank line:\n" +
+        "\n".join(f"  [{c['id']}] {c['description']!r} amount={c['amount']} "
+                  f"days_apart={c['days_apart']}" for c in candidates)
+    )
+    criteria = {c["id"]: f"{c['description']!r}, amount {c['amount']}, "
+                         f"{c['days_apart']} days apart" for c in candidates}
+    questions = {
+        "best_match": {
+            "type": "choice",
+            "instructions": "Which candidate is most likely the true "
+                            "counterpart to this bank line?",
+            "criteria": criteria,
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("best_match")
+    if not isinstance(answer, dict):
+        return None
+    parsed = _parse_choice(answer)
+    if parsed is None:
+        return None
+    label, confidence = parsed
+    return {"choice": label, "confidence": confidence, "raw": body}
+
+
 def classify_discrepancy_reason(
     bank_narration: str,
     cashbook_description: str,

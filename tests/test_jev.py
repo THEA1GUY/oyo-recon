@@ -116,3 +116,66 @@ def test_classify_transaction_type_without_key_returns_none(monkeypatch):
     result = jev.classify_transaction_type("FT IFO KAYODE GENERAL MERCHANT",
                                            Decimal("-151000.00"))
     assert result is None
+
+
+# --- cascade stage 1: plausibility (noul) ------------------------------------
+
+def test_check_pair_plausible_parses_noul_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"plausible": {"type": "noul", "noul": 0.03}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.check_pair_plausible("VAT - OKOLOCHA CHIAMAKA JO", "Transfer from Adhoc allowance",
+                                      Decimal("0.75"), 126)
+    assert result == 0.03  # low score: this was the coincidental "closest amount" pairing
+
+
+def test_check_pair_plausible_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.check_pair_plausible("A", "B", Decimal("1"), 5)
+    assert result is None
+
+
+def test_check_pair_plausible_degrades_on_unexpected_shape(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse({"answers": {"plausible": {}}}))
+    result = jev.check_pair_plausible("A", "B", Decimal("1"), 5)
+    assert result is None
+
+
+# --- cascade stage 2: disambiguation (choice over candidates) ----------------
+
+def test_pick_best_candidate_parses_choice_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    # The real ambiguity found in testing: one bank TRANSFER, two competing
+    # cashbook entries of the same amount.
+    body = {"answers": {"best_match": {"type": "choice", "choice": "cb13",
+                                       "probabilities": {"cb11": 0.15, "cb13": 0.85},
+                                       "confidence": 0.85}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    candidates = [
+        {"id": "cb11", "description": "Overpayment by bank to ECBIR",
+         "amount": Decimal("-1045000.00"), "days_apart": 12},
+        {"id": "cb13", "description": "Office Running",
+         "amount": Decimal("-1045000.00"), "days_apart": 13},
+    ]
+    result = jev.pick_best_candidate("TRANSFER", Decimal("-1035000.00"), candidates)
+    assert result == {"choice": "cb13", "confidence": 0.85, "raw": body}
+
+
+def test_pick_best_candidate_requires_at_least_two_candidates():
+    result = jev.pick_best_candidate("TRANSFER", Decimal("-1035000.00"),
+                                     [{"id": "cb11", "description": "x",
+                                       "amount": Decimal("1"), "days_apart": 1}])
+    assert result is None
+
+
+def test_pick_best_candidate_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    candidates = [
+        {"id": "a", "description": "x", "amount": Decimal("1"), "days_apart": 1},
+        {"id": "b", "description": "y", "amount": Decimal("1"), "days_apart": 2},
+    ]
+    result = jev.pick_best_candidate("TRANSFER", Decimal("1"), candidates)
+    assert result is None
