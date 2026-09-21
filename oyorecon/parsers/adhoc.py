@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Optional
 
-import openpyxl
+from python_calamine import CalamineWorkbook
 
 from ..models import AdhocEntry
 from ..money import parse_money, quantize
@@ -293,11 +293,15 @@ def _parse_sheet(file: str, sheet: str, grid: list[list]) -> Optional[AdhocTable
 
 
 def parse_adhoc(path: str) -> list[AdhocTable]:
-    """Return every staff table found across all sheets of an adhoc file."""
-    wb = openpyxl.load_workbook(path, data_only=True)
+    """Return every staff table found across all sheets of an adhoc file.
+
+    Was openpyxl (~8-9s/file on the real 28-file set); calamine reads the
+    same file in ~0.01s. It's read-only, which is all this ever needed.
+    """
+    wb = CalamineWorkbook.from_path(path)
     tables: list[AdhocTable] = []
-    for sheet in wb.sheetnames:
-        grid = [list(r) for r in wb[sheet].iter_rows(values_only=True)]
+    for sheet in wb.sheet_names:
+        grid = wb.get_sheet_by_name(sheet).to_python()
         table = _parse_sheet(path, sheet, grid)
         if table is not None:
             tables.append(table)
