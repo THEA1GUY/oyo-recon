@@ -1,6 +1,7 @@
 # OYO Recon — dependencies (Python 3.11)
 # Foundation (parsing + math) — used now:
-pdfplumber==0.11.4        # read bank statement PDFs (digital, no OCR needed)
+pymupdf==1.28.2           # read bank statement PDFs (digital, no OCR needed) — main hot path
+pdfplumber==0.11.4        # PDF text/table sampling in facts.py, synthetic_db.py (not the hot path)
 openpyxl==3.1.5           # read cashbook + adhoc .xlsx files
 XlsxWriter==3.2.0         # write the auditable Excel output (live formulas)
 rapidfuzz==3.10.1         # Tier-2 fuzzy narration matching (batch.py, matching.py)

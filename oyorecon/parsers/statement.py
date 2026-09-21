@@ -1,4 +1,4 @@
-"""Bank statement parser (digital PDF, via pdfplumber).
+"""Bank statement parser (digital PDF, via PyMuPDF).
 
 Proven on the real 120-page OYO statement: reconstructing the running balance
 from the parsed amounts reproduces the bank's printed balance on all 2,608
@@ -11,6 +11,11 @@ Key realities handled:
   * Each transfer is 3 lines sharing one Transaction ID (payment + COMM + VAT);
     `group_by_tran_id` collapses them when the engine needs the logical payment.
   * Fee lines (COMM/VAT/levy/SMS) and reversals ("REV ...") are flagged.
+
+Was pdfplumber (~35s on the real 120-page statement); PyMuPDF's find_tables()
+reads the same table structure in ~20s. Empty cells come back as "" rather
+than None, but parse_money("") == parse_money(None) == None, so the row
+parsing below is unchanged from the pdfplumber version.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ import re
 from decimal import Decimal
 from functools import lru_cache
 
-import pdfplumber
+import pymupdf
 
 from ..dates import parse_date
 from ..models import BankLine, TieOutResult
@@ -49,8 +54,11 @@ def _is_reversal(narration: str) -> bool:
 
 def parse_statement_header(pdf_path: str) -> dict:
     """Pull opening/closing balances from the statement's summary box (page 1)."""
-    with pdfplumber.open(pdf_path) as pdf:
-        text = pdf.pages[0].extract_text() or ""
+    with pymupdf.open(pdf_path) as pdf:
+        # sort=True: the summary box's labels and NGN values come back
+        # interleaved in raw reading order without it (all labels, then all
+        # values), which breaks the regexes below.
+        text = pdf[0].get_text(sort=True) or ""
     opening = closing = None
     if m := _OPENING_RE.search(text):
         opening = parse_money(m.group(1))
@@ -63,15 +71,15 @@ def parse_statement_header(pdf_path: str) -> dict:
 def parse_statement(pdf_path: str) -> list[BankLine]:
     """Parse every transaction line from the statement, in statement order.
 
-    Cached by path: parsing the 120-page PDF costs ~30s, and callers treat the
+    Cached by path: parsing the 120-page PDF costs ~20s, and callers treat the
     result as read-only, so we memoize it for the process lifetime.
     """
     lines: list[BankLine] = []
     idx = 0
-    with pdfplumber.open(pdf_path) as pdf:
-        for page_no, page in enumerate(pdf.pages):
-            for table in page.extract_tables():
-                for row in table:
+    with pymupdf.open(pdf_path) as pdf:
+        for page_no, page in enumerate(pdf):
+            for table in page.find_tables().tables:
+                for row in table.extract():
                     if not row or row[0] == _HEADER_FIRST_CELL:
                         continue
                     d = parse_date(row[0])

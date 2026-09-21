@@ -247,7 +247,7 @@ def ingest(data_dir: Path) -> IngestBundle:
 
         ext = Path(f).suffix.lower()
 
-        # ---- PDF → always a bank statement (uses pdfplumber) ----
+        # ---- PDF → always a bank statement (uses PyMuPDF) ----
         if ext == ".pdf":
             try:
                 bundle.statement_file = f
