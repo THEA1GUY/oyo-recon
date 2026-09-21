@@ -60,19 +60,35 @@ TRANSACTION_TYPE_CRITERIA = {
 }
 
 
-# Below this, a suggestion gets surfaced to a human instead of auto-applied.
-# At or above it, trusted the same way the deterministic EXACT/FUZZY/SEMANTIC
-# tiers already auto-apply without per-item sign-off. A starting point, not a
-# measured number — there's no labeled dataset yet to calibrate it against,
-# so tune it once real outcomes show whether 40% is too loose or too tight.
-LOW_CONFIDENCE_THRESHOLD = 0.40
+# Two tiers below full trust. At/above UNSURE_THRESHOLD: auto-apply, same as
+# the deterministic EXACT/FUZZY/SEMANTIC tiers already do without per-item
+# sign-off. Between UNKNOWN_THRESHOLD and UNSURE_THRESHOLD: Jev has a real
+# but weak lean — surface it to a human as "unsure, here's my best guess."
+# Below UNKNOWN_THRESHOLD: no usable signal at all — surface as "unknown",
+# don't even show a guess. Starting points, not measured numbers — there's
+# no labeled dataset yet to calibrate against; tune once real outcomes show
+# whether these are too loose or too tight.
+UNSURE_THRESHOLD = 0.40
+UNKNOWN_THRESHOLD = 0.10
+
+
+def review_tier(confidence: float) -> str:
+    """Classify a Jev confidence/probability into a trust tier:
+      'trusted' — confidence >= 40%: auto-apply.
+      'unsure'  — 10-40%: surface to a human with the guess attached.
+      'unknown' — below 10%: no real signal; surface without a guess.
+    """
+    if confidence < UNKNOWN_THRESHOLD:
+        return "unknown"
+    if confidence < UNSURE_THRESHOLD:
+        return "unsure"
+    return "trusted"
 
 
 def needs_human_review(confidence: float) -> bool:
-    """True when a Jev confidence score is low enough to surface to a human
-    rather than auto-apply. Use on the `confidence` field from
-    classify_discrepancy_reason / classify_transaction_type / pick_best_candidate."""
-    return confidence < LOW_CONFIDENCE_THRESHOLD
+    """True for either 'unsure' or 'unknown' — kept as a simple boolean gate
+    for callers that just need auto-apply vs. not, without caring which tier."""
+    return confidence < UNSURE_THRESHOLD
 
 
 def jev_available() -> bool:

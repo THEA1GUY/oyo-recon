@@ -180,6 +180,41 @@ def test_needs_human_review_gate():
     assert jev.needs_human_review(0.96) is False  # the real rounding case
 
 
+def test_review_tier_three_way_split():
+    assert jev.review_tier(0.05) == "unknown"     # below 10%: no usable signal
+    assert jev.review_tier(0.09) == "unknown"
+    assert jev.review_tier(0.10) == "unsure"      # exactly at 10%: weak lean
+    assert jev.review_tier(0.17) == "unsure"      # the real 58/42 disambiguation case
+    assert jev.review_tier(0.39) == "unsure"
+    assert jev.review_tier(0.40) == "trusted"     # exactly at 40%: auto-apply
+    assert jev.review_tier(0.96) == "trusted"     # the real rounding case
+
+
+def test_review_tier_against_todays_real_confidence_values():
+    """Sanity check against every live confidence number collected today
+    (synthetic + real OYO data, both well-gated and deliberately-bad pairs).
+    Documents the actual split, not an assumption: ~4% of well-gated real
+    pairs landed below the 'trusted' floor, vs. ~50% of the deliberately
+    coincidental pairings from the "closest amount only" pairing bug."""
+    well_gated = [0.83, 0.96, 0.90, 0.87, 0.89, 0.91, 0.94, 0.94, 0.94,
+                  0.66, 0.68, 0.73, 0.75, 0.97, 0.97, 0.95, 0.95,
+                  0.39, 0.75, 0.83, 0.72, 0.67, 0.65, 0.90]
+    bad_pairings = [0.11, 0.38, 0.57, 0.61, 0.97, 0.45, 0.36, 0.17]
+
+    tiers = [jev.review_tier(c) for c in well_gated]
+    assert tiers.count("trusted") == 23
+    assert tiers.count("unsure") == 1     # the 0.39 case
+    assert tiers.count("unknown") == 0
+
+    tiers = [jev.review_tier(c) for c in bad_pairings]
+    assert tiers.count("unsure") == 4
+    # None of today's observed low scores actually dropped below 10% - even
+    # the worst coincidental pairing (0.11) landed in "unsure", not "unknown".
+    # That's real, not assumed: the 10% floor hasn't been exercised by
+    # anything collected so far, only 40% has.
+    assert tiers.count("unknown") == 0
+
+
 def test_pick_best_candidate_without_key_returns_none(monkeypatch):
     monkeypatch.delenv(settings.jev.api_key_env, raising=False)
     candidates = [
