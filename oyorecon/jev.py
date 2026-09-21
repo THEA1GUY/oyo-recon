@@ -64,8 +64,11 @@ REASON_CRITERIA = {
 }
 
 TRANSACTION_TYPE_CRITERIA = {
-    "personnel_cost": "Staff salary, wages, or ad-hoc staff pay.",
-    "tax_remittance": "Tax withheld/remitted to a revenue authority (PAYE, VAT, WHT).",
+    "personnel_cost": "Staff salary, wages, or ad-hoc staff pay — PAYE withheld "
+                      "from that pay is tax_remittance, not this.",
+    "tax_remittance": "PAYE/WHT withheld from STAFF PAY and owed to a revenue "
+                      "authority. Does NOT include VAT the bank itself deducts "
+                      "on a transfer fee — that's bank_charge, see below.",
     "overhead_cost": "Office running costs: maintenance, utilities, stationery, subscriptions.",
     "security_provision": "Security-related allowance or expense.",
     "capital_expenditure": "Investment in infrastructure, equipment, or renovation.",
@@ -73,7 +76,12 @@ TRANSACTION_TYPE_CRITERIA = {
                       "when nothing else fits.",
     "subvention_grant": "Funds received from or paid to another government "
                         "agency, or a grant.",
-    "bank_charge": "A bank-initiated fee or charge deducted by the bank.",
+    "bank_charge": "A bank-initiated fee or charge deducted by the bank — "
+                   "including a small COMM (commission) or VAT line that "
+                   "immediately follows a transfer. A person or company name "
+                   "appearing in a COMM/VAT narration is that transfer's "
+                   "beneficiary, not the payee of the fee itself; the bank "
+                   "is who's being paid.",
     "direct_credit": "Interest or another credit the bank pays in on its own.",
     "transfer_internal": "Movement between the organization's own accounts.",
     "reversal": "A refunded, failed, or reversed transaction — same bucket "
@@ -508,3 +516,127 @@ def classify_overpayment(
     label, confidence = parsed
     _log_confidence("classify_overpayment", confidence)
     return {"reason": label, "confidence": confidence, "raw": body}
+
+
+def evaluate_pair(
+    bank_narration: str,
+    cashbook_description: str,
+    amount_diff: Decimal,
+    days_apart: Optional[int],
+) -> Optional[dict]:
+    """Batched version of check_pair_plausible + classify_discrepancy_reason:
+    one call, three questions, evaluated in parallel against the same state -
+    Jev's own docs note that adding questions "barely changes the response
+    time," so this is strictly better than two separate round-trips for the
+    same pair. All labeling still comes from Jev; code only decides which
+    answer to trust (review_tier), never what the label is.
+
+    Returns {"plausible", "match_score", "match_label", "match_confidence",
+    "reason", "reason_confidence", "raw"} or None.
+    """
+    state = (
+        f"Bank narration: {bank_narration!r}\n"
+        f"Cashbook description: {cashbook_description!r}\n"
+        f"Amount difference: {amount_diff}\n"
+        f"Days apart: {days_apart if days_apart is not None else 'unknown'}"
+    )
+    questions = {
+        "plausible": {
+            "type": "noul",
+            "instructions": "Could these two records plausibly be the same "
+                            "real-world transaction, given the amount and date?",
+        },
+        "match_confidence": {
+            "type": "score",
+            "instructions": "Rate the overall correlation between the bank "
+                            "line and the cashbook entry.",
+            "criteria": MATCH_SCORE_RUBRIC,
+        },
+        "reason": {
+            "type": "choice",
+            "instructions": "Which best explains why these two records don't "
+                            "line up exactly?",
+            "criteria": REASON_CRITERIA,
+        },
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answers = body.get("answers") or {}
+    plausible_a, score_a, reason_a = (answers.get("plausible"), answers.get("match_confidence"),
+                                      answers.get("reason"))
+    if not all(isinstance(a, dict) for a in (plausible_a, score_a, reason_a)):
+        return None
+    noul = _parse_noul(plausible_a)
+    parsed_score = _parse_score(score_a)
+    parsed_reason = _parse_choice(reason_a)
+    if noul is None or parsed_score is None or parsed_reason is None:
+        return None
+    reason_label, reason_confidence = parsed_reason
+    _log_confidence("evaluate_pair.plausible", noul)
+    _log_confidence("evaluate_pair.match_confidence", parsed_score["confidence"])
+    _log_confidence("evaluate_pair.reason", reason_confidence)
+    return {
+        "plausible": noul,
+        "match_score": parsed_score["score"],
+        "match_label": parsed_score["label"],
+        "match_confidence": parsed_score["confidence"],
+        "reason": reason_label,
+        "reason_confidence": reason_confidence,
+        "raw": body,
+    }
+
+
+def evaluate_bank_only(
+    narration: str,
+    amount: Decimal,
+    station: Optional[str] = None,
+) -> Optional[dict]:
+    """Batched version of score_narration_quality + classify_transaction_type
+    for a bank line with no cashbook candidate at all: one call, two
+    questions. Same batching rationale as evaluate_pair.
+
+    Returns {"quality_score", "quality_label", "quality_confidence",
+    "type", "type_confidence", "raw"} or None.
+    """
+    state = (
+        f"Narration: {narration!r}\n"
+        f"Amount: {amount}\n"
+        f"Station/branch: {station or 'unknown'}"
+    )
+    questions = {
+        "quality": {
+            "type": "score",
+            "instructions": "Score how much useful identifying information "
+                            "(a name, an invoice/reference number, a clear "
+                            "purpose) this narration contains.",
+            "criteria": NARRATION_QUALITY_RUBRIC,
+        },
+        "type": {
+            "type": "choice",
+            "instructions": "What kind of transaction is this?",
+            "criteria": TRANSACTION_TYPE_CRITERIA,
+        },
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answers = body.get("answers") or {}
+    quality_a, type_a = answers.get("quality"), answers.get("type")
+    if not isinstance(quality_a, dict) or not isinstance(type_a, dict):
+        return None
+    parsed_quality = _parse_score(quality_a)
+    parsed_type = _parse_choice(type_a)
+    if parsed_quality is None or parsed_type is None:
+        return None
+    type_label, type_confidence = parsed_type
+    _log_confidence("evaluate_bank_only.quality", parsed_quality["confidence"])
+    _log_confidence("evaluate_bank_only.type", type_confidence)
+    return {
+        "quality_score": parsed_quality["score"],
+        "quality_label": parsed_quality["label"],
+        "quality_confidence": parsed_quality["confidence"],
+        "type": type_label,
+        "type_confidence": type_confidence,
+        "raw": body,
+    }
