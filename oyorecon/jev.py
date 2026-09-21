@@ -19,10 +19,32 @@ JevSettings needs to change.)
 """
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
 from .config import settings
+
+# Every confidence/probability Jev returns, appended here regardless of tier -
+# not to calibrate anything automatically, just to build up real evidence for
+# whether UNSURE_THRESHOLD/UNKNOWN_THRESHOLD are set right. Best-effort: a
+# logging failure must never break a classification call.
+CONFIDENCE_LOG_PATH = settings.output_dir / "jev_confidence_log.jsonl"
+
+
+def _log_confidence(source: str, confidence: float) -> None:
+    try:
+        CONFIDENCE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(CONFIDENCE_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "source": source,
+                "confidence": confidence,
+                "tier": review_tier(confidence),
+            }) + "\n")
+    except Exception:  # noqa: BLE001 — logging is best-effort, never load-bearing
+        pass
 
 REASON_CRITERIA = {
     "rounding": "A small difference explained by kobo/cent rounding.",
@@ -175,7 +197,10 @@ def check_pair_plausible(
     answer = (body.get("answers") or {}).get("plausible")
     if not isinstance(answer, dict):
         return None
-    return _parse_noul(answer)
+    noul = _parse_noul(answer)
+    if noul is not None:
+        _log_confidence("check_pair_plausible", noul)
+    return noul
 
 
 def pick_best_candidate(
@@ -223,6 +248,7 @@ def pick_best_candidate(
     if parsed is None:
         return None
     label, confidence = parsed
+    _log_confidence("pick_best_candidate", confidence)
     return {"choice": label, "confidence": confidence, "raw": body}
 
 
@@ -262,6 +288,7 @@ def classify_discrepancy_reason(
     if parsed is None:
         return None
     label, confidence = parsed
+    _log_confidence("classify_discrepancy_reason", confidence)
     return {"reason": label, "confidence": confidence, "raw": body}
 
 
@@ -299,4 +326,5 @@ def classify_transaction_type(
     if parsed is None:
         return None
     label, confidence = parsed
+    _log_confidence("classify_transaction_type", confidence)
     return {"type": label, "confidence": confidence, "raw": body}

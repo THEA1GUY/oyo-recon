@@ -1,10 +1,24 @@
 """Jev client tests — no live calls. Verifies the degrade-safe fallback and
 the response parsing against the shape confirmed live on 2026-09-21
 (POST /api/v1/systemone, model jev-1.13)."""
+import json
 from decimal import Decimal
+
+import pytest
 
 import oyorecon.jev as jev
 from oyorecon.config import settings
+
+
+@pytest.fixture(autouse=True)
+def _isolate_confidence_log(tmp_path, monkeypatch):
+    """Every test in this file mocks httpx.post but not necessarily the log
+    path — without this, mocked test fixture values (like the noul=0.03 used
+    below) leak straight into the real output/jev_confidence_log.jsonl,
+    contaminating the exact evidence this log exists to collect. Applies to
+    every test automatically, including future ones, rather than requiring
+    each test to remember to redirect it."""
+    monkeypatch.setattr(jev, "CONFIDENCE_LOG_PATH", tmp_path / "jev_confidence_log.jsonl")
 
 
 class _FakeResponse:
@@ -223,3 +237,41 @@ def test_pick_best_candidate_without_key_returns_none(monkeypatch):
     ]
     result = jev.pick_best_candidate("TRANSFER", Decimal("1"), candidates)
     assert result is None
+
+
+# --- confidence logging (for calibrating the thresholds later) --------------
+
+def test_classify_logs_confidence_as_valid_jsonl(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    # CONFIDENCE_LOG_PATH is already redirected to a tmp path by the
+    # autouse _isolate_confidence_log fixture above.
+    body = {"answers": {"reason": {"type": "choice", "choice": "rounding",
+                                   "probabilities": {"rounding": 0.9}, "confidence": 0.9}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+    jev.classify_discrepancy_reason("A", "B", Decimal("0.02"), 1)
+
+    lines = jev.CONFIDENCE_LOG_PATH.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["source"] == "classify_discrepancy_reason"
+    assert entry["confidence"] == 0.9
+    assert entry["tier"] == "trusted"
+    assert "ts" in entry
+
+
+def test_logging_failure_never_breaks_the_call(monkeypatch, tmp_path):
+    """A read-only/unwritable log path must degrade silently -- logging is
+    diagnostic, never load-bearing."""
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    # Point the log at a path whose parent can't exist (a file, not a dir),
+    # so mkdir/open both fail no matter the OS or permissions model.
+    bogus_dir = tmp_path / "not_a_directory"
+    bogus_dir.write_text("x")
+    monkeypatch.setattr(jev, "CONFIDENCE_LOG_PATH", bogus_dir / "log.jsonl")
+
+    body = {"answers": {"reason": {"type": "choice", "choice": "rounding",
+                                   "probabilities": {"rounding": 0.9}, "confidence": 0.9}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.classify_discrepancy_reason("A", "B", Decimal("0.02"), 1)
+    assert result == {"reason": "rounding", "confidence": 0.9, "raw": body}
