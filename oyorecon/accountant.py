@@ -613,9 +613,18 @@ class _Office:
                  period_from: Optional[str] = None,
                  period_to: Optional[str] = None,
                  data_dir: Optional[Path] = None,
-                 question_mode: bool = False):
+                 question_mode: bool = False,
+                 on_progress: Optional[Callable[[dict], None]] = None):
         self._bundle = None
         self._rows = None
+        # Same callback run_accountant's tool loop reports through -- but the
+        # Jev auto-apply pass happens INSIDE _get_year(), before the AI's own
+        # loop starts, so it needs its own way to report out. Kept separate
+        # from the loop's per-tool-call updates (see _run_jev_and_auto_apply_
+        # trusted) so a human watching the feed sees "what Jev already
+        # resolved" as its own thing, not buried in or overwritten by the
+        # AI's tool-call timeline.
+        self.on_progress = on_progress
         # A single question ("what is the gap?") doesn't warrant a full
         # anomaly scan the way a whole engagement does -- t_finish's
         # anomalies gate applies only outside question mode.
@@ -1371,7 +1380,29 @@ class _Office:
             self._jev_candidate_sets = candidate_sets
             self._jev_results = jev_results
             self._auto_apply_trusted_jev(year, candidate_sets, jev_results)
+            self._report_jev_summary(candidate_sets)
         except Exception:  # noqa: BLE001 — advisory only, must never break the engagement
+            pass
+
+    def _report_jev_summary(self, candidate_sets: list) -> None:
+        """One-time report of what the deterministic+Jev pass just resolved,
+        BEFORE the AI investigator's own loop starts -- so a human watching
+        the live feed can review Jev's work on its own, while the AI keeps
+        going in the background and its own findings arrive later."""
+        if self.on_progress is None:
+            return
+        by_category: dict = {}
+        for uid in self.jev_auto_applied:
+            cat = self.explanations.get(uid, {}).get("category", "other")
+            by_category[cat] = by_category.get(cat, 0) + 1
+        try:
+            self.on_progress({
+                "kind": "jev_summary",
+                "candidates_considered": len(candidate_sets),
+                "auto_resolved": len(self.jev_auto_applied),
+                "by_category": by_category,
+            })
+        except Exception:  # noqa: BLE001 — advisory, never load-bearing
             pass
 
     def _auto_apply_trusted_jev(self, year, candidate_sets: list, jev_results: dict) -> None:
@@ -1780,7 +1811,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     chat = chat_fn or _real_chat
     office = _Office(ask_fn=ask_fn, period_from=period_from,
                      period_to=period_to, data_dir=data_dir,
-                     question_mode=bool(question))
+                     question_mode=bool(question), on_progress=on_progress)
     window_note = ""
     if period_from or period_to:
         window_note = (f"YOU ARE RECONCILING THE WINDOW {period_from} to "
@@ -1939,8 +1970,10 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                 if on_progress is not None:
                     try:
                         on_progress({
+                            "kind": "tool_call",
                             "turn": turn, "tool": cname,
                             "tool_calls": len(report.tool_log),
+                            "tool_log": list(report.tool_log),
                             "findings": len(office.findings),
                             "explained": len(office.explanations),
                             "latest_finding": (

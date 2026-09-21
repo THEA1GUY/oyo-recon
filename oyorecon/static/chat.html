@@ -504,19 +504,30 @@
 
     var from = h("select", { "aria-label": "From month" });
     var to = h("select", { "aria-label": "To month" });
+    var startBtn = h("button", { class: "btn btn-primary", type: "button",
+      disabled: state.plan && state.plan.approved ? null : true,
+      onclick: function () {
+        startBtn.classList.add("is-busy");
+        start(from.value, to.value).then(function () {
+          startBtn.classList.remove("is-busy");
+        });
+      } },
+      "Start the run");
     c.appendChild(h("div", { class: "range" },
       h("div", {}, h("label", {}, "From"), from),
       h("div", {}, h("label", {}, "To"), to),
-      h("button", { class: "btn btn-primary", type: "button",
-        disabled: state.plan && state.plan.approved ? null : true,
-        onclick: function () { start(from.value, to.value); } },
-        "Start the run")));
+      startBtn));
 
     var ticker = h("ol", { class: "ticker", id: "ticker" });
     var elapsed = h("p", { class: "elapsed", id: "elapsed" });
+    var jevBanner = h("div", { class: "banner banner-info", id: "jevbanner",
+                              style: { display: "none" } });
+    var timeline = h("div", { class: "tl-card", id: "tl", style: { display: "none" } });
     c.appendChild(ticker);
     c.appendChild(elapsed);
-    paintTicker(ticker, elapsed, null);
+    c.appendChild(jevBanner);
+    c.appendChild(timeline);
+    paintTicker(ticker, elapsed, timeline, jevBanner, null);
 
     Lux.loadPeriods().then(function (d) {
       var months = (d && d.periods) || (Array.isArray(d) ? d : []);
@@ -536,11 +547,34 @@
       from.appendChild(h("option", { value: "" }, "could not read months"));
     });
 
-    watch(ticker, elapsed);
+    watch(ticker, elapsed, timeline, jevBanner);
     return c;
   }
 
-  function paintTicker(ticker, elapsed, st) {
+  /** Turn a tool call's args into one short human line for the live timeline.
+   *  Best-effort only — an unrecognized tool just shows its name with no
+   *  summary, never an error. */
+  function summarizeToolArgs(tool, args) {
+    args = args || {};
+    switch (tool) {
+      case "record_finding":
+        return (args.title || "") + (args.detail ? " — " + args.detail : "");
+      case "explain_item":
+        return (args.item_id || "") + (args.category ? " · " + args.category : "");
+      case "explain_group":
+        return (args.contains || (args.item_ids && args.item_ids.length + " item(s)") || "a class")
+          + (args.category ? " · " + args.category : "");
+      case "finish": return args.verdict || "";
+      case "ask_human": return args.question || "";
+      case "search_bank": return args.narration_contains || (args.amount != null ? "amount " + args.amount : "");
+      case "search_cashbook": return args.description_contains || (args.amount != null ? "amount " + args.amount : "");
+      case "research_term": return args.term || "";
+      case "semantic_search": return args.text || "";
+      default: return "";
+    }
+  }
+
+  function paintTicker(ticker, elapsed, timeline, jevBanner, st) {
     var phases = Lux.inferPhases(st || {});
     ticker.replaceChildren();
     PHASES.forEach(function (p) {
@@ -549,17 +583,64 @@
     var state = (st && st.state) || "idle";
     if (!st || state === "idle") {
       elapsed.textContent = "No run in progress.";
+      timeline.style.display = "none";
+      timeline.replaceChildren();
+      jevBanner.style.display = "none";
       return;
     }
     if (state === "failed") {
       elapsed.textContent = "The run failed: " + (st.error || "no reason given");
+      timeline.style.display = "none";
+      timeline.replaceChildren();
+      jevBanner.style.display = "none";
       return;
     }
     var secs = st.elapsed_seconds;
-    elapsed.textContent = (state === "running" ? "Running" : "Finished")
+    var statusText = (state === "running" ? "Running" : "Finished")
       + (secs != null ? " · " + Lux.fmtElapsed(secs) : "")
       + (st.window && st.window.length === 2
            ? " · " + st.window[0] + " to " + st.window[1] : "");
+    elapsed.replaceChildren(
+      state === "running" ? h("span", { class: "spinner" }) : null,
+      h("span", {}, " " + statusText));
+
+    // Deterministic matching + Jev auto-resolve BEFORE the AI investigator's
+    // own loop starts — reviewable on its own here, staying visible even
+    // once the investigation timeline below starts filling in, since the AI
+    // keeps working in the background and its own findings arrive later.
+    var jev = st.progress && st.progress.jev;
+    if (jev) {
+      var cats = Object.keys(jev.by_category || {})
+        .map(function (k) { return k + " (" + jev.by_category[k] + ")"; })
+        .join(", ");
+      jevBanner.style.display = "";
+      jevBanner.replaceChildren(
+        h("b", {}, "Deterministic matching + Jev: "),
+        "auto-resolved " + jev.auto_resolved + " of " + jev.candidates_considered
+          + " candidate pair(s)" + (cats ? " — " + cats : "")
+          + ". The rest is what the AI investigator below is actually working.");
+    } else {
+      jevBanner.style.display = "none";
+    }
+
+    // The AI investigator can run 80 turns deep — this is the part that used
+    // to show nothing at all between "Running" and the final report.
+    var inv = st.progress && st.progress.investigation;
+    var log = (inv && inv.tool_log) || [];
+    if (state === "running" && log.length) {
+      timeline.style.display = "";
+      timeline.replaceChildren(log.map(function (t, i) {
+        var isLive = i === log.length - 1;
+        return h("div", { class: "tl-row" + (isLive ? " live" : "") },
+          h("span", { class: "ico" }, isLive ? "…" : "✓"),
+          h("span", { class: "tool" }, t.tool),
+          h("span", { class: "summary" }, summarizeToolArgs(t.tool, t.args)));
+      }));
+      timeline.scrollTop = timeline.scrollHeight;
+    } else {
+      timeline.style.display = "none";
+      timeline.replaceChildren();
+    }
   }
 
   /** Follow the background run. The poller reads the ticket's `state`, which is
@@ -571,12 +652,12 @@
    *  finished run and fires onDone again — a toast and a refetch every second,
    *  for as long as the tab is open.
    */
-  function watch(ticker, elapsed) {
+  function watch(ticker, elapsed, timeline, jevBanner) {
     if (stopPoll) stopPoll();
     stopPoll = Lux.pollReconcile({
-      onUpdate: function (st) { paintTicker(ticker, elapsed, st); },
+      onUpdate: function (st) { paintTicker(ticker, elapsed, timeline, jevBanner, st); },
       onDone: function (st) {
-        paintTicker(ticker, elapsed, st);
+        paintTicker(ticker, elapsed, timeline, jevBanner, st);
         var now = (st && st.state) || "idle";
         if (now === lastRunState) return;
         var was = lastRunState;
@@ -594,10 +675,10 @@
   function start(from, to) {
     if (!(STATE && STATE.plan && STATE.plan.approved)) {
       toast("Approve the plan first — the run is gated on it.", "warn");
-      return;
+      return Promise.resolve();
     }
-    api("/api/reconcile", { method: "POST",
-                            body: { period_from: from, period_to: to } })
+    return api("/api/reconcile", { method: "POST",
+                                   body: { period_from: from, period_to: to } })
       .then(function (r) {
         if (!r.ok) { toast(r.error || "Could not start the run.", "bad"); return; }
         toast("Started. This page follows it; you can also close the tab.", "ok");

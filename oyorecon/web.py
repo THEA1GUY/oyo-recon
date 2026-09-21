@@ -845,8 +845,18 @@ def _bg_reconcile(period_from, period_to, user_id):
         # watching this ticket sees "running" with no detail for however
         # long that step takes, then this starts filling in per tool call
         # instead of jumping straight to "done" with the whole report.
+        #
+        # "jev_summary" (what the deterministic+Jev pass auto-resolved, fired
+        # once, before the AI's own loop starts) and "tool_call" (the AI's
+        # per-turn progress, fired repeatedly) are kept as separate keys, not
+        # one overwriting field — a human reviewing what Jev did should not
+        # have that summary vanish the instant the AI's own timeline starts
+        # updating.
         with _BG_LOCK:
-            _BG.setdefault(user_id, _empty_ticket())["progress"] = p
+            ticket = _BG.setdefault(user_id, _empty_ticket())
+            prog = dict(ticket.get("progress") or {})
+            prog["jev" if p.get("kind") == "jev_summary" else "investigation"] = p
+            ticket["progress"] = prog
 
     try:
         out = service.run_reconcile(period_from=period_from,

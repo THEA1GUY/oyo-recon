@@ -456,6 +456,34 @@ def test_auto_apply_trusted_jev_writes_reason_and_explanation_both_places():
         assert exp["recommendation"] == "post_to_cashbook"
 
 
+def test_report_jev_summary_fires_once_with_category_breakdown():
+    """The Jev summary is its OWN progress event, separate from the AI's
+    tool-call feed -- a human reviewing what Jev auto-resolved should not
+    have it silently folded into or overwritten by the investigation
+    timeline (see _bg_reconcile's on_progress in web.py)."""
+    seen = []
+    office = _Office(on_progress=seen.append)
+    year, _, _ = _paired_year()
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+    jev_results = {0: {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96,
+                       "recommendation": "post_to_cashbook",
+                       "recommendation_confidence": 0.9, "raw": {}}}
+
+    office._auto_apply_trusted_jev(year, [cs], jev_results)
+    office._report_jev_summary([cs])
+
+    assert len(seen) == 1
+    assert seen[0] == {"kind": "jev_summary", "candidates_considered": 1,
+                       "auto_resolved": 2, "by_category": {"rounding": 2}}
+
+
+def test_report_jev_summary_is_a_noop_without_on_progress():
+    office = _Office()   # no on_progress
+    office._report_jev_summary([])   # must not raise
+
+
 def test_auto_apply_trusted_jev_falls_back_when_recommendation_is_weak():
     """Reason can be trusted while recommendation isn't (the two are scored
     independently) — a weak recommendation must fall back to the

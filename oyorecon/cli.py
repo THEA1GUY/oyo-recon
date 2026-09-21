@@ -118,7 +118,15 @@ def _ask_on_terminal(question: str) -> str:
 
 def _print_progress(p: dict) -> None:
     """Live line per tool call, printed as the engagement runs -- an 80-turn
-    session should not look frozen until the final report."""
+    session should not look frozen until the final report. The one-time Jev
+    summary (fired before the AI's own loop starts) prints as its own line,
+    not folded into the per-turn feed below it."""
+    if p.get("kind") == "jev_summary":
+        cats = ", ".join(f"{k} ({v})" for k, v in (p.get("by_category") or {}).items())
+        print(f"  [jev] auto-resolved {p['auto_resolved']} of "
+             f"{p['candidates_considered']} candidate pair(s)"
+             + (f" — {cats}" if cats else ""))
+        return
     line = f"  [turn {p['turn']:>2}] {p['tool']}"
     lf = p.get("latest_finding")
     if lf:

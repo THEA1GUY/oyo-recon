@@ -214,6 +214,13 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 .section-head a.view-all{font:600 13px/1 var(--fb);color:var(--accent);padding:8px 12px;border-radius:var(--r-pill);background:transparent}
 .section-head a.view-all:hover{background:var(--surface-warm)}
 
+/* Spinner — any async action in flight, not just the reconcile ticker */
+.spinner{width:15px;height:15px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;display:inline-block;vertical-align:-3px;animation:spin .7s linear infinite;flex:0 0 auto}
+.spinner.sm{width:12px;height:12px;border-width:2px;vertical-align:-2px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.btn.is-busy{color:transparent!important;position:relative;pointer-events:none}
+.btn.is-busy::after{content:"";position:absolute;left:50%;top:50%;width:15px;height:15px;margin:-8px 0 0 -8px;border:2px solid color-mix(in oklab,var(--border-strong),transparent 40%);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite}
+
 /* Empty / loading / error */
 .empty{padding:36px 18px;text-align:center;color:var(--muted);font:500 14px/1.4 var(--fb);border:1px dashed var(--border);border-radius:var(--r-md);background:var(--surface)}
 .empty b{color:var(--fg);font-weight:600;display:block;font-size:15px;margin-bottom:4px}
@@ -331,7 +338,7 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 .phase-ticker .ph-meter > div{height:100%;background:linear-gradient(90deg,var(--accent),color-mix(in oklab,var(--accent),white 30%));transition:width var(--motion-slow) var(--ease-standard)}
 
 /* Tool-call timeline */
-.tl-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);overflow:hidden}
+.tl-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--elev-ring);overflow:hidden;max-height:280px;overflow-y:auto;margin-top:12px}
 .tl-row{display:grid;grid-template-columns:24px 110px 1fr auto;gap:10px;align-items:start;padding:10px 14px;border-bottom:1px solid var(--border-soft);font:500 12.5px/1.5 var(--fb);color:var(--fg-2)}
 .tl-row:last-child{border-bottom:none}
 .tl-row .ico{width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--surface-warm);color:var(--meta);font:600 11.5px/1 var(--fm)}
