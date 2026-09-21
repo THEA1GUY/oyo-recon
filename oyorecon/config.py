@@ -205,6 +205,26 @@ class AISettings:
         return os.getenv(self.accountant_key_env)
 
 
+# --- Jev (TypeSafe System One) — structured decisions, via OpenRouter --------
+# Not an LLM: takes a state string + typed questions, returns per-question
+# probabilities. Used for ONE job — classifying why a residual (unmatched)
+# item didn't reconcile, to densify the accountant's investigation prompt.
+# Never touches EXACT/FUZZY/SEMANTIC matching or the reported numbers.
+#
+# Verified live against OpenRouter 2026-09-21. Pinned to "jev-1.13" rather
+# than "-latest" — a reconciliation run needs the same model to answer the
+# same way every time it's re-run, and "-latest" can move without notice.
+@dataclass(frozen=True)
+class JevSettings:
+    base_url: str = os.getenv("JEV_BASE_URL", "https://openrouter.ai/api/v1/systemone")
+    api_key_env: str = os.getenv("JEV_API_KEY_ENV", "OPENROUTER_API_KEY")
+    model: str = os.getenv("JEV_MODEL", "jev-1.13")
+
+    @property
+    def api_key(self) -> str | None:
+        return os.getenv(self.api_key_env)
+
+
 # --- Runtime AI settings store (gitignored) -----------------------------------
 # The web picker writes its model choices here — a tiny JSON file in the same
 # gitignored output folder as the app's other caches — so a browser can change
@@ -267,6 +287,7 @@ class Settings:
     match: MatchSettings = field(default_factory=MatchSettings)
     aging: AgingThresholds = field(default_factory=AgingThresholds)
     ai: AISettings = field(default_factory=AISettings)
+    jev: JevSettings = field(default_factory=JevSettings)
 
     # --- Tenant identity -----------------------------------------------------
     # Everything a deployment must state about ITSELF. This is a commercial
