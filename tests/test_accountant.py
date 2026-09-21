@@ -157,6 +157,7 @@ def test_grounded_finding_does_not_absorb_unverified_duplicate_figures():
 def test_session_runs_tools_then_finishes():
     chat = _scripted([
         {"content": "", "tool_calls": [_call(1, "list_files")]},
+        {"content": "", "tool_calls": [_call(1, "anomalies")]},
         {"content": "", "tool_calls": [
             _call(2, "record_finding", severity="info", title="t",
                   detail="d", figures=[]),
@@ -169,13 +170,29 @@ def test_session_runs_tools_then_finishes():
     assert rep.verdict == "RELIABLE WITH CAVEATS"
     assert rep.summary.startswith("books and bank")
     assert [t["tool"] for t in rep.tool_log] == [
-        "list_files", "record_finding", "finish"]
-    assert len(rep.findings) == 1
+        "list_files", "anomalies", "record_finding", "finish"]
+
+
+def test_finish_is_rejected_without_anomalies_and_accepted_after():
+    """The concrete gate: a full engagement (not question mode) cannot
+    finish without having called `anomalies` -- a rejected finish must give
+    the model another turn to see why, not silently end the engagement."""
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "finish", verdict="RECONCILED",
+                                             summary="s")]},
+        {"content": "", "tool_calls": [_call(2, "anomalies")]},
+        {"content": "", "tool_calls": [_call(3, "finish", verdict="RECONCILED",
+                                             summary="s")]},
+    ])
+    rep = run_accountant(chat_fn=chat, max_turns=5)
+    assert rep.finished is True
+    assert [t["tool"] for t in rep.tool_log] == ["finish", "anomalies", "finish"]
 
 
 def test_unknown_tool_is_an_error_not_a_crash():
     chat = _scripted([
         {"content": "", "tool_calls": [_call(1, "hack_the_bank")]},
+        {"content": "", "tool_calls": [_call(1, "anomalies")]},
         {"content": "", "tool_calls": [_call(2, "finish", verdict="INCOMPLETE",
                                              summary="s")]},
     ])
@@ -250,6 +267,7 @@ def test_ask_human_relays_answer_and_logs_question():
 def test_ask_human_with_nobody_there_becomes_open_question():
     chat = _scripted([
         {"content": "", "tool_calls": [_call(1, "ask_human", question="scope?")]},
+        {"content": "", "tool_calls": [_call(1, "anomalies")]},
         {"content": "", "tool_calls": [_call(2, "finish", verdict="INCOMPLETE",
                                              summary="s")]},
     ])

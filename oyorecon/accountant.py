@@ -612,9 +612,14 @@ class _Office:
     def __init__(self, ask_fn: Optional[Callable[[str], str]] = None,
                  period_from: Optional[str] = None,
                  period_to: Optional[str] = None,
-                 data_dir: Optional[Path] = None):
+                 data_dir: Optional[Path] = None,
+                 question_mode: bool = False):
         self._bundle = None
         self._rows = None
+        # A single question ("what is the gap?") doesn't warrant a full
+        # anomaly scan the way a whole engagement does -- t_finish's
+        # anomalies gate applies only outside question mode.
+        self.question_mode = question_mode
         self.data_dir = data_dir or settings.data_dir
         # The reconciliation window this engagement is scoped to. When a run
         # covers Jan-Mar, the investigator must see Jan-Mar only -- ruling on
@@ -1651,7 +1656,7 @@ class _Office:
         # other tool checks. Gate it here, not just in prose: a mandate the
         # model can silently skip gets silently skipped, which is exactly
         # what happened before this gate existed.
-        if "anomalies" not in self.called:
+        if not self.question_mode and "anomalies" not in self.called:
             self.finish_accepted = False
             return {"accepted": False,
                     "error": "finish rejected: you have not called `anomalies` "
@@ -1768,7 +1773,8 @@ def run_accountant(chat_fn: Optional[Callable] = None,
         return report
     chat = chat_fn or _real_chat
     office = _Office(ask_fn=ask_fn, period_from=period_from,
-                     period_to=period_to, data_dir=data_dir)
+                     period_to=period_to, data_dir=data_dir,
+                     question_mode=bool(question))
     window_note = ""
     if period_from or period_to:
         window_note = (f"YOU ARE RECONCILING THE WINDOW {period_from} to "
