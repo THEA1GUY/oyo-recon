@@ -1823,7 +1823,8 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                    period_from: Optional[str] = None,
                    period_to: Optional[str] = None,
                    data_dir: Optional[Path] = None,
-                   on_progress: Optional[Callable[[dict], None]] = None) -> AccountantReport:
+                   on_progress: Optional[Callable[[dict], None]] = None,
+                   plan_text: Optional[str] = None) -> AccountantReport:
     """Run one full engagement, or answer one `question` about the records.
     `chat_fn(messages, tools) -> {"content", "tool_calls"}` is injectable for
     tests; defaults to OpenAI. `ask_fn(question) -> answer` is how the AI
@@ -1833,7 +1834,12 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     tool, running counts, the latest finding if one was just recorded) — an
     engagement can run 80 turns deep, and the caller should not have to wait
     for the final report to show the human anything. Advisory only: an
-    exception in it never interrupts the engagement."""
+    exception in it never interrupts the engagement. `plan_text`, if given,
+    is the business-understanding briefing from the plan step (possibly
+    discussed with the human before this run started) -- included in the
+    investigator's own task context so it opens already knowing what the
+    files are and what the business does, instead of starting cold in front
+    of Jev's residual the way it always has until now."""
     from .ai import ai_available
     report = AccountantReport()
     if chat_fn is None and not ai_available(role="accountant"):
@@ -1850,10 +1856,22 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                        f"{period_to} ONLY. Records outside it are excluded "
                        "from the data you see - never rule on, post, or report "
                        "items from other months.\n\n")
+    # The plan step's own business-understanding text, built (and possibly
+    # discussed) with the human before this run started — the turn that used
+    # to start cold in front of Jev's residual now opens already knowing
+    # what the files are and what the business does.
+    plan_note = ""
+    if plan_text and plan_text.strip():
+        plan_note = (
+            "BUSINESS UNDERSTANDING FROM THE PLAN STEP (built with the "
+            "engagement owner before this run started) — use this to "
+            "understand what the files are and what the business does; it "
+            "is context, not evidence, so still cite a tool result for any "
+            "figure or classification you state:\n"
+            + plan_text.strip() + "\n\n")
     # Standing instructions the engagement owner saved before this run (see
-    # service.add_custom_instruction) — replaces the old pre-run
-    # plan-and-approve briefing, which only ever produced a one-time,
-    # thrown-away file-scope summary. These persist across runs.
+    # service.add_custom_instruction) — durable rules, separate from the
+    # plan's one-time business understanding above. These persist across runs.
     instructions_note = ""
     try:
         from . import pipeline
@@ -1867,7 +1885,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     except Exception:  # noqa: BLE001 — advisory context, never blocks a run
         pass
     if question:
-        task = (window_note + instructions_note + f"The human asks: {question.strip()}\n"
+        task = (window_note + plan_note + instructions_note + f"The human asks: {question.strip()}\n"
                 "Investigate with your tools until you can answer with proven "
                 "figures — do not guess, and do not give up while a tool or "
                 "ask_human could still tell you more. No propose_plan needed "
@@ -1890,7 +1908,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             "the data folder now, applying any standing instructions above. "
             "Propose your own plan for the rest first; investigate before "
             "concluding; record findings; then finish.\n\n")
-        task = (window_note + opening +
+        task = (window_note + plan_note + instructions_note + opening +
                 "The reconciliation statement is built from your explanations, "
                 "so it is not done until EVERY residual item is classified into "
                 "one of the five reconciling categories. Each item is tagged "

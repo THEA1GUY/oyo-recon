@@ -769,7 +769,7 @@ def _rate(total: int, matched: int) -> float:
 
 def _investigate(monthly_output: list, window=None,
                  data_dir: Path | None = None,
-                 on_progress=None) -> dict:
+                 on_progress=None, plan_text: str | None = None) -> dict:
     """Run the investigator and attach its conclusions to the residual items.
 
     THE DIVISION OF LABOUR
@@ -791,7 +791,8 @@ def _investigate(monthly_output: list, window=None,
 
     rep = run_accountant(period_from=window[0] if window else None,
                          period_to=window[1] if window else None,
-                         data_dir=data_dir, on_progress=on_progress)
+                         data_dir=data_dir, on_progress=on_progress,
+                         plan_text=plan_text)
 
     # A stopped investigation is not the same as an absent one. When the turn
     # budget runs out the report STILL carries every explanation established
@@ -1495,8 +1496,17 @@ def run_reconcile(period_from: str | None = None,
     # whole run: a statement whose items have no causes and no actions is not a
     # reconciliation, and shipping one would be the same error as reporting an
     # empty item list as "the books tie" — a blank that renders as an answer.
+    # The plan step's business-understanding text (built and possibly
+    # discussed with the human BEFORE this run started) -- not re-shown, fed
+    # STRAIGHT to the investigator, so the turn that used to start cold in
+    # front of Jev's residual instead opens already knowing what the files
+    # are and what the business does.
+    plan_text_path = user_output_dir(user_id) / "_last_plan.txt"
+    plan_text = (plan_text_path.read_text(encoding="utf-8")
+                if plan_text_path.exists() else None)
     inv = _investigate(monthly_output, window,
-                       data_dir=user_data_dir(user_id), on_progress=on_progress)
+                       data_dir=user_data_dir(user_id), on_progress=on_progress,
+                       plan_text=plan_text)
 
     info("investigation", "done: %d turns, verdict=%r, %d findings, %d unverified",
          inv.get("turns", 0), inv.get("verdict", ""),

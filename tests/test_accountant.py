@@ -347,6 +347,39 @@ def test_question_mode_grounded_answer_carries_no_caution():
     assert "CAUTION" not in render_report_text(rep)
 
 
+def test_plan_text_reaches_the_investigators_own_task_context():
+    """The plan step's business-understanding briefing used to be shown to
+    the human and thrown away -- the investigator started cold in front of
+    Jev's residual every time. plan_text now has to actually reach the
+    system/task message, not just exist as a parameter nobody reads."""
+    seen_messages = []
+
+    def chat(messages, tools):
+        seen_messages.append(messages)
+        return {"content": "", "tool_calls": [_call(1, "finish", verdict="RECONCILED",
+                                                    summary="s")]}
+
+    run_accountant(chat_fn=chat, max_turns=3,
+                  plan_text="This is Oyo IRS: bank statement PDF, cashbook Excel, "
+                            "ADHOC payroll schedules monthly.")
+    task_text = seen_messages[0][1]["content"]   # [0]=system, [1]=user/task
+    assert "BUSINESS UNDERSTANDING FROM THE PLAN STEP" in task_text
+    assert "ADHOC payroll schedules monthly" in task_text
+
+
+def test_no_plan_text_omits_the_business_understanding_block():
+    seen_messages = []
+
+    def chat(messages, tools):
+        seen_messages.append(messages)
+        return {"content": "", "tool_calls": [_call(1, "finish", verdict="RECONCILED",
+                                                    summary="s")]}
+
+    run_accountant(chat_fn=chat, max_turns=3)   # no plan_text
+    task_text = seen_messages[0][1]["content"]
+    assert "BUSINESS UNDERSTANDING FROM THE PLAN STEP" not in task_text
+
+
 def test_large_tool_output_is_valid_json_not_truncated_midstructure():
     """survey merged three views and round-tripped each through _j, which
     truncated a 7.7 KB ingest to 6 KB mid-string; json.loads then blew up and

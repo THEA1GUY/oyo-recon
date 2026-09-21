@@ -629,7 +629,7 @@
     var log = (inv && inv.tool_log) || [];
     if (state === "running" && log.length) {
       timeline.style.display = "";
-      timeline.replaceChildren(log.map(function (t, i) {
+      timeline.replaceChildren(...log.map(function (t, i) {
         var isLive = i === log.length - 1;
         return h("div", { class: "tl-row" + (isLive ? " live" : "") },
           h("span", { class: "ico" }, isLive ? "…" : "✓"),
