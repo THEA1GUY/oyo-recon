@@ -278,7 +278,11 @@ def workflow_state(user_id: int | None = None) -> dict:
         "can_edit_files": can_edit_files,
         "can_plan": files > 0 and stage in ("draft", "planned", "approved"),
         "can_approve": has_plan and not plan_approved,
-        "can_reconcile": plan_approved and not has_result,
+        # No longer gated on plan approval -- the plan is optional context
+        # for the investigator now, not a precondition to run. Files present
+        # and no result yet is the whole requirement; run_reconcile's own
+        # preflight check is the real, data-driven gate.
+        "can_reconcile": files > 0 and not has_result,
         "has_plan": has_plan,
         "plan_approved": plan_approved,
         "has_result": has_result,
@@ -1073,11 +1077,11 @@ def run_reconcile(period_from: str | None = None,
     problems.clear()          # this run's problems, not a previous run's
 
     conn = storage.connect()
-    row = storage.latest_plan(conn, user_id)
-    if row is None or not row["approved"]:
-        return {"ok": False,
-                "error": "No approved plan. Build a plan, review it, then approve "
-                         "it before reconciling."}
+    # No plan-approval gate anymore -- the plan step is optional context for
+    # the investigator (see accountant.run_accountant's plan_text), not a
+    # precondition for running. The preflight check right below is the real
+    # gate: it catches the actual data problems (missing core file, duplicate
+    # month) an approval could never have caught anyway.
 
     # Copy before trimming: the cache is shared and the window mutates.
     bundle = _ingest_cached(user_id)

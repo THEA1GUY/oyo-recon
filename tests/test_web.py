@@ -1349,3 +1349,46 @@ def test_the_rate_limit_page_keeps_the_next_path_too(monkeypatch, tmp_path):
     assert r.status_code == 429
     assert "Too many attempts" in r.text
     assert 'value="/runs"' in r.text
+
+
+# ---- /api/instructions (replaces the pre-run plan-and-approve gate) --------
+
+def test_instructions_add_list_and_disable_round_trip(monkeypatch, tmp_path):
+    """No Jev key in tests (conftest.py clears it) -- add() must still
+    succeed, defaulting to investigation_note, never blocking on routing."""
+    _tmp_output(monkeypatch, tmp_path)
+    c = _client()
+
+    added = c.post("/api/instructions",
+                   json={"text": "The March statement is a corrected re-issue."})
+    assert added.status_code == 200
+    body = added.json()
+    assert body["ok"] is True
+    assert body["instruction"]["kind"] == "investigation_note"
+    assert body["instruction"]["active"] is True
+    iid = body["instruction"]["id"]
+
+    listed = c.get("/api/instructions").json()["instructions"]
+    assert len(listed) == 1 and listed[0]["id"] == iid
+
+    disabled = c.post(f"/api/instructions/{iid}/disable")
+    assert disabled.json()["ok"] is True
+    listed2 = c.get("/api/instructions").json()["instructions"]
+    assert listed2[0]["active"] is False
+
+    enabled = c.post(f"/api/instructions/{iid}/enable")
+    assert enabled.json()["ok"] is True
+    assert c.get("/api/instructions").json()["instructions"][0]["active"] is True
+
+
+def test_instructions_add_rejects_empty_text(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    r = _client().post("/api/instructions", json={"text": "   "})
+    assert r.json()["ok"] is False
+
+
+def test_disabling_an_unknown_instruction_is_an_error_not_a_500(monkeypatch, tmp_path):
+    _tmp_output(monkeypatch, tmp_path)
+    r = _client().post("/api/instructions/999/disable")
+    assert r.status_code == 200
+    assert r.json()["ok"] is False

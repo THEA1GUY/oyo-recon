@@ -808,6 +808,38 @@ def api_approve(request: Request) -> dict:
             "error": None if out["approved"] else "No plan to approve — build one first."}
 
 
+@app.get("/api/instructions")
+def api_instructions_list(request: Request) -> dict:
+    """Standing instructions saved for this user's data folder -- applies to
+    every future run until disabled, not just the current one."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return {"ok": True, "instructions": service.list_custom_instructions(user_id)}
+
+
+@app.post("/api/instructions")
+def api_instructions_add(request: Request, payload: dict = Body(...)) -> dict:
+    """Add one. Routed by Jev into investigation_note or jev_classifier (see
+    service.add_custom_instruction) -- never blocks on Jev being unavailable."""
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return service.add_custom_instruction(str(payload.get("text", "")), user_id)
+
+
+@app.post("/api/instructions/{instruction_id}/disable")
+def api_instructions_disable(instruction_id: int, request: Request) -> dict:
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return service.set_custom_instruction_active(instruction_id, False, user_id)
+
+
+@app.post("/api/instructions/{instruction_id}/enable")
+def api_instructions_enable(instruction_id: int, request: Request) -> dict:
+    user = _current_user(request)
+    user_id = user["id"] if user else None
+    return service.set_custom_instruction_active(instruction_id, True, user_id)
+
+
 @app.get("/api/periods")
 def api_periods(request: Request) -> dict:
     """The month range present in the data — feeds the reconcile range picker."""

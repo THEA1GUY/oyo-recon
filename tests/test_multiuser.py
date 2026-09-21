@@ -138,6 +138,22 @@ def test_plans_are_scoped_to_their_owner(monkeypatch, tmp_path):
     assert state["plan"]["plan_id"] != 7
 
 
+def test_run_reconcile_no_longer_requires_plan_approval(monkeypatch, tmp_path):
+    """run_reconcile used to refuse outright without an approved plan -- the
+    plan is now optional context for the investigator (see
+    accountant.run_accountant's plan_text), not a precondition to run.
+    Calling it with NO plan ever built/approved must NOT get the old "No
+    approved plan" refusal -- it should reach the real gate instead
+    (preflight: no files at all here, so "no bank statement"), proving the
+    approval check is actually gone, not just relocated."""
+    _env(monkeypatch, tmp_path)
+    ada = _add_user(tmp_path, "ada")
+    out = service.run_reconcile(user_id=ada)   # no plan built, none approved
+    assert out["ok"] is False
+    assert "No approved plan" not in (out.get("error") or "")
+    assert "bank statement" in (out.get("error") or "").lower()
+
+
 def test_run_ticket_is_per_user(monkeypatch, tmp_path):
     import threading
     _env(monkeypatch, tmp_path)

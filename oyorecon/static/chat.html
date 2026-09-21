@@ -151,6 +151,7 @@
   var PLANNING = false;     // a plan build is in flight
   var PLAN_STARTED = 0;     // Date.now() when it started, for the elapsed counter
   var PLAN_TICK = null;     // setInterval handle for that counter
+  var INSTRUCTIONS = [];    // last /api/instructions — not part of /api/state
 
   function card(step, title, sub) {
     var c = h("section", { class: "card" },
@@ -161,6 +162,12 @@
 
   function refresh() {
     return api("/api/state").then(function (s) { STATE = s; return s; });
+  }
+
+  function refreshInstructions() {
+    return api("/api/instructions")
+      .then(function (r) { INSTRUCTIONS = (r && r.instructions) || []; })
+      .catch(function () { INSTRUCTIONS = []; });
   }
 
   // ---- 1 · files ------------------------------------------------------------
@@ -368,10 +375,12 @@
   // ---- 3 · plan and approve -------------------------------------------------
   function planCard(state) {
     var plan = state.plan || {};
-    var c = card("3", "Plan and approve",
-      "The plan says what the run will read and in what order. Nothing "
-      + "reconciles until you approve it — that gate is the point: an "
-      + "unreviewed plan produces an unreviewable statement.");
+    var c = card("3", "Understand the data",
+      "Talk with the AI about what these files are and what the business "
+      + "does, before the run starts — that understanding is handed "
+      + "straight to the investigator once matching and Jev have run, so it "
+      + "isn't reading the residual cold. Optional: the run does not wait "
+      + "on this.");
     if (plan.approved) c.className = "card done";
 
     // While the AI is drafting, the plan area becomes a live "working…" panel
@@ -400,17 +409,16 @@
       c.appendChild(h("div", { class: "plan-acts" },
         h("button", { class: "btn btn-primary", type: "button", disabled: true },
           "Building…")));
-      c.appendChild(h("p", { class: "gate" },
-        "Reconciliation stays locked until a plan is approved."));
       return c;
     }
 
     var text = h("div", { class: "plan-text" + (plan.text ? "" : " empty") },
       plan.text
         || (plan.exists
-              ? "A plan is saved but its text is not cached. Rebuild it to see "
-                + "the draft."
-              : "No plan yet. Build a draft, read it, then approve it."));
+              ? "A draft is saved but its text is not cached. Rebuild it to "
+                + "see it."
+              : "No draft yet — optional, but the run reads whatever is "
+                + "saved here as background before it starts."));
     c.appendChild(text);
 
     var revise = h("input", { type: "text",
@@ -428,7 +436,7 @@
       plan.exists
         ? h("button", { class: "btn", type: "button",
             onclick: function () { approve(); } },
-            plan.approved ? "Re-approve" : "Approve the plan")
+            plan.approved ? "Re-confirm" : "Confirm this understanding")
         : null,
       h("div", { class: "revise" }, revise,
         h("button", { class: "btn", type: "button",
@@ -437,11 +445,11 @@
 
     c.appendChild(h("p", { class: "gate" + (plan.approved ? " ok" : "") },
       plan.approved
-        ? "Approved — the run is unlocked."
+        ? "Confirmed — handed to the investigator as background when the run starts."
         : plan.exists
-            ? "Not approved yet. Reconciliation stays locked until it is."
-            : "Build a plan first. Reconciliation is locked until one is "
-              + "approved."));
+            ? "Draft, not confirmed — the run still uses it as-is; confirming just marks it final."
+            : "This step is optional. The run does not wait on it."));
+    c.appendChild(instructionsSection());
     return c;
   }
 
@@ -482,10 +490,71 @@
 
   function approve() {
     api("/api/approve", { method: "POST" }).then(function (r) {
-      if (!r.ok) { toast(r.error || "Could not approve.", "bad"); return; }
-      toast("Approved. The run is unlocked.", "ok");
+      if (!r.ok) { toast(r.error || "Could not confirm.", "bad"); return; }
+      toast("Marked final.", "ok");
       refresh().then(redraw);
     }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  // ---- standing instructions (custom-instructions box) -----------------------
+  var INSTR_KIND_LABEL = {
+    investigation_note: "note for this run",
+    jev_classifier: "standing Jev rule"
+  };
+
+  function addInstruction(textarea) {
+    var text = textarea.value.trim();
+    if (!text) { toast("Type an instruction first.", "warn"); return; }
+    api("/api/instructions", { method: "POST", body: { text: text } })
+      .then(function (r) {
+        if (!r.ok) { toast(r.error || "Could not save it.", "bad"); return; }
+        textarea.value = "";
+        var kind = INSTR_KIND_LABEL[r.instruction.kind] || r.instruction.kind;
+        toast("Saved — routed as a " + kind + ".", "ok");
+        refreshInstructions().then(redraw);
+      }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  function toggleInstruction(id, makeActive) {
+    api("/api/instructions/" + id + "/" + (makeActive ? "enable" : "disable"),
+       { method: "POST" })
+      .then(function (r) {
+        if (!r.ok) { toast(r.error || "Could not update it.", "bad"); return; }
+        refreshInstructions().then(redraw);
+      }).catch(function (e) { toast(e.message, "bad"); });
+  }
+
+  function instructionsSection() {
+    var wrap = h("div", {}, h("h4", { style: { margin: "18px 0 4px", font: "600 14px/1.3 var(--fd)" } },
+      "Standing instructions"),
+      h("p", { class: "sub" }, "Saved here instead of typed fresh every run. "
+        + "The AI routes each one on its own: a one-off fact stays as context "
+        + "for this run, a recurring pattern (\"payments to X are always Y\") "
+        + "also becomes a rule Jev reuses on future runs. Applies until you "
+        + "turn it off below."));
+
+    var ta = h("textarea", { placeholder: "e.g. \"the March statement is a "
+              + "corrected re-issue\", or \"payments to Sunrise Equipment are "
+              + "always maintenance, not a vendor payment\"" });
+    wrap.appendChild(h("div", { class: "instr-add" }, ta,
+      h("button", { class: "btn btn-primary", type: "button",
+        onclick: function () { addInstruction(ta); } }, "Add")));
+
+    if (INSTRUCTIONS.length) {
+      wrap.appendChild(h("div", { class: "instr-list" },
+        INSTRUCTIONS.map(function (i) {
+          var kind = INSTR_KIND_LABEL[i.kind] || i.kind;
+          return h("div", { class: "instr-row" + (i.active ? "" : " is-disabled") },
+            h("span", { class: "pill" },
+              h("span", { class: "dot" + (i.kind === "jev_classifier" ? " info" : "") }),
+              kind),
+            h("span", { class: "txt" }, i.text),
+            h("button", { class: "btn", type: "button",
+              onclick: function () { toggleInstruction(i.id, !i.active); } },
+              i.active ? "Turn off" : "Turn on"));
+        })));
+    }
+    return wrap;
   }
 
   // ---- 4 · run --------------------------------------------------------------
@@ -505,7 +574,11 @@
     var from = h("select", { "aria-label": "From month" });
     var to = h("select", { "aria-label": "To month" });
     var startBtn = h("button", { class: "btn btn-primary", type: "button",
-      disabled: state.plan && state.plan.approved ? null : true,
+      // No plan-approval gate anymore -- files present and no run already
+      // going is the whole requirement; run_reconcile's own preflight check
+      // (missing core file, duplicate month) is the real, data-driven gate,
+      // surfaced as a toast from start()'s error if it refuses.
+      disabled: (state.workflow || {}).can_reconcile ? null : true,
       onclick: function () {
         startBtn.classList.add("is-busy");
         start(from.value, to.value).then(function () {
@@ -814,9 +887,9 @@
         h("h1", {}, "Start a reconciliation"),
         h("button", { class: "btn", type: "button",
                       onclick: function () { newRun(); } }, "Start new run")),
-      h("p", {}, "Four steps: drop the files, read the preflight, approve a "
-               + "plan, run it. The run is the slow part and happens in the "
-               + "background.")));
+      h("p", {}, "Four steps: drop the files, read the preflight, optionally "
+               + "talk through the data first, run it. The run is the slow "
+               + "part and happens in the background.")));
 
     if (state._error) {
       ROOT.appendChild(banner("bad", "Could not load your session", state._error));
@@ -824,6 +897,8 @@
     }
     STATE = state;
     Lux.refreshInbox(state);
+    await refreshInstructions();   // awaited so the first redraw() below
+                                   // already has the list, not an empty one
     if (state.error) {
       ROOT.appendChild(banner("warn", "Problem reading the data folder",
                               state.error));

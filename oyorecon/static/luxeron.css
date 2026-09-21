@@ -266,6 +266,15 @@ main,.page{max-width:1280px;margin:0 auto;padding:24px 28px 80px}
 .file-row.has-error{border-color:color-mix(in oklab,var(--bad),white 60%);background:var(--bad-soft)}
 .file-row.has-warning{border-color:color-mix(in oklab,var(--warn),white 55%);background:var(--warn-soft)}
 
+/* Standing instructions (custom-instructions box) */
+.instr-add{display:flex;gap:8px;align-items:flex-start;margin:14px 0}
+.instr-add textarea{flex:1;min-height:52px;resize:vertical;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);color:var(--fg);font:500 13px/1.4 var(--fb)}
+.instr-list{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.instr-row{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--surface);border:1px solid var(--border-soft);border-radius:12px}
+.instr-row.is-disabled{opacity:.5}
+.instr-row .txt{flex:1;font:500 13px/1.4 var(--fb);color:var(--fg)}
+.instr-row button{flex:0 0 auto}
+
 /* Severity cards */
 .sev-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:22px 24px;position:relative;overflow:hidden}
 .sev-card::before{content:"";position:absolute;top:0;left:0;right:0;height:4px;background:var(--ok)}
