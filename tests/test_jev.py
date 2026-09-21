@@ -362,3 +362,78 @@ def test_classify_overpayment_without_key_returns_none(monkeypatch):
     monkeypatch.delenv(settings.jev.api_key_env, raising=False)
     result = jev.classify_overpayment("X", Decimal("1"), Decimal("2"))
     assert result is None
+
+
+# --- batched calls (one request, multiple questions) -------------------------
+
+def test_evaluate_pair_parses_all_three_answers_from_one_call(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    calls = []
+    body = {"answers": {
+        "plausible": {"type": "noul", "noul": 0.9},
+        "match_confidence": {"type": "score", "score": 2.6, "confidence": 0.6,
+                             "legend": {"0": "weak_reference_match", "1": "some_similarity",
+                                        "2": "strong_similarity", "3": "deterministic_match"},
+                             "probabilities": {"0": 0.0, "1": 0.0, "2": 0.4, "3": 0.6}},
+        "reason": {"type": "choice", "choice": "rounding",
+                  "probabilities": {"rounding": 0.9}, "confidence": 0.9},
+    }}
+
+    def fake_post(url, **kwargs):
+        calls.append(kwargs)
+        return _FakeResponse(body)
+    monkeypatch.setattr("httpx.post", fake_post)
+
+    result = jev.evaluate_pair("A", "B", Decimal("0.02"), 1)
+    assert len(calls) == 1  # one request, not three
+    assert set(calls[0]["json"]["questions"]) == {"plausible", "match_confidence", "reason"}
+    assert result == {
+        "plausible": 0.9, "match_score": 2.6, "match_label": "deterministic_match",
+        "match_confidence": 0.6, "reason": "rounding", "reason_confidence": 0.9, "raw": body,
+    }
+
+
+def test_evaluate_pair_degrades_if_any_answer_missing(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(
+        {"answers": {"plausible": {"type": "noul", "noul": 0.9}}}))  # the other two missing
+    result = jev.evaluate_pair("A", "B", Decimal("0.02"), 1)
+    assert result is None
+
+
+def test_evaluate_pair_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.evaluate_pair("A", "B", Decimal("1"), 1)
+    assert result is None
+
+
+def test_evaluate_bank_only_parses_both_answers_from_one_call(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    calls = []
+    body = {"answers": {
+        "quality": {"type": "score", "score": 1.9, "confidence": 0.7,
+                   "legend": {"0": "no_useful_identifiers", "1": "partial_identifiers",
+                              "2": "clear_identifiers", "3": "fully_identified"},
+                   "probabilities": {"0": 0.0, "1": 0.1, "2": 0.7, "3": 0.2}},
+        "type": {"type": "choice", "choice": "vendor_payment",
+                "probabilities": {"vendor_payment": 0.8}, "confidence": 0.8},
+    }}
+
+    def fake_post(url, **kwargs):
+        calls.append(kwargs)
+        return _FakeResponse(body)
+    monkeypatch.setattr("httpx.post", fake_post)
+
+    result = jev.evaluate_bank_only("FT IFO KAYODE GENERAL MERCHANT", Decimal("-151000.00"))
+    assert len(calls) == 1
+    assert set(calls[0]["json"]["questions"]) == {"quality", "type"}
+    assert result == {
+        "quality_score": 1.9, "quality_label": "clear_identifiers", "quality_confidence": 0.7,
+        "type": "vendor_payment", "type_confidence": 0.8, "raw": body,
+    }
+
+
+def test_evaluate_bank_only_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.evaluate_bank_only("X", Decimal("1"))
+    assert result is None
