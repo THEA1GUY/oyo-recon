@@ -518,21 +518,39 @@ def classify_overpayment(
     return {"reason": label, "confidence": confidence, "raw": body}
 
 
+# Exactly accountant.py's own _RECOMMENDATIONS vocabulary (accountant.py:46) -
+# reused verbatim, not a parallel taxonomy, so a Jev-proposed recommendation
+# is directly usable by _Office.resolve() without any translation step.
+RECOMMENDATION_CRITERIA = {
+    "post_to_cashbook": "The cashbook needs an entry it doesn't have — post it.",
+    "timing": "Already recorded on one side, just hasn't cleared/shown on the "
+             "other side yet — no entry moves, it clears on its own.",
+    "research": "Cannot be resolved from the records alone — needs looking into "
+               "further (a counterparty identity, an ambiguous pattern).",
+    "needs_client_records": "Cannot be established from the documents provided at "
+                            "all — the client must supply something specific.",
+    "exception": "A genuine error or irregularity (e.g. a lone reversal with no "
+                "paired original) — flag it, don't quietly post it.",
+}
+
+
 def evaluate_pair(
     bank_narration: str,
     cashbook_description: str,
     amount_diff: Decimal,
     days_apart: Optional[int],
 ) -> Optional[dict]:
-    """Batched version of check_pair_plausible + classify_discrepancy_reason:
-    one call, three questions, evaluated in parallel against the same state -
-    Jev's own docs note that adding questions "barely changes the response
-    time," so this is strictly better than two separate round-trips for the
-    same pair. All labeling still comes from Jev; code only decides which
-    answer to trust (review_tier), never what the label is.
+    """Batched version of check_pair_plausible + classify_discrepancy_reason,
+    plus a recommendation: one call, four questions, evaluated in parallel
+    against the same state - Jev's own docs note that adding questions
+    "barely changes the response time," so this is strictly better than
+    separate round-trips for the same pair. All labeling still comes from
+    Jev; code only decides which answer to trust (review_tier), never what
+    the label is.
 
     Returns {"plausible", "match_score", "match_label", "match_confidence",
-    "reason", "reason_confidence", "raw"} or None.
+    "reason", "reason_confidence", "recommendation", "recommendation_confidence",
+    "raw"} or None.
     """
     state = (
         f"Bank narration: {bank_narration!r}\n"
@@ -558,24 +576,33 @@ def evaluate_pair(
                             "line up exactly?",
             "criteria": REASON_CRITERIA,
         },
+        "recommendation": {
+            "type": "choice",
+            "instructions": "What should a person DO about this pair?",
+            "criteria": RECOMMENDATION_CRITERIA,
+        },
     }
     body = _post(state, questions)
     if body is None:
         return None
     answers = body.get("answers") or {}
-    plausible_a, score_a, reason_a = (answers.get("plausible"), answers.get("match_confidence"),
-                                      answers.get("reason"))
-    if not all(isinstance(a, dict) for a in (plausible_a, score_a, reason_a)):
+    plausible_a, score_a, reason_a, rec_a = (
+        answers.get("plausible"), answers.get("match_confidence"),
+        answers.get("reason"), answers.get("recommendation"))
+    if not all(isinstance(a, dict) for a in (plausible_a, score_a, reason_a, rec_a)):
         return None
     noul = _parse_noul(plausible_a)
     parsed_score = _parse_score(score_a)
     parsed_reason = _parse_choice(reason_a)
-    if noul is None or parsed_score is None or parsed_reason is None:
+    parsed_rec = _parse_choice(rec_a)
+    if noul is None or parsed_score is None or parsed_reason is None or parsed_rec is None:
         return None
     reason_label, reason_confidence = parsed_reason
+    rec_label, rec_confidence = parsed_rec
     _log_confidence("evaluate_pair.plausible", noul)
     _log_confidence("evaluate_pair.match_confidence", parsed_score["confidence"])
     _log_confidence("evaluate_pair.reason", reason_confidence)
+    _log_confidence("evaluate_pair.recommendation", rec_confidence)
     return {
         "plausible": noul,
         "match_score": parsed_score["score"],
@@ -583,6 +610,8 @@ def evaluate_pair(
         "match_confidence": parsed_score["confidence"],
         "reason": reason_label,
         "reason_confidence": reason_confidence,
+        "recommendation": rec_label,
+        "recommendation_confidence": rec_confidence,
         "raw": body,
     }
 

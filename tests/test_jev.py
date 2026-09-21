@@ -366,7 +366,7 @@ def test_classify_overpayment_without_key_returns_none(monkeypatch):
 
 # --- batched calls (one request, multiple questions) -------------------------
 
-def test_evaluate_pair_parses_all_three_answers_from_one_call(monkeypatch):
+def test_evaluate_pair_parses_all_four_answers_from_one_call(monkeypatch):
     monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
     calls = []
     body = {"answers": {
@@ -377,6 +377,8 @@ def test_evaluate_pair_parses_all_three_answers_from_one_call(monkeypatch):
                              "probabilities": {"0": 0.0, "1": 0.0, "2": 0.4, "3": 0.6}},
         "reason": {"type": "choice", "choice": "rounding",
                   "probabilities": {"rounding": 0.9}, "confidence": 0.9},
+        "recommendation": {"type": "choice", "choice": "post_to_cashbook",
+                           "probabilities": {"post_to_cashbook": 0.85}, "confidence": 0.85},
     }}
 
     def fake_post(url, **kwargs):
@@ -385,20 +387,29 @@ def test_evaluate_pair_parses_all_three_answers_from_one_call(monkeypatch):
     monkeypatch.setattr("httpx.post", fake_post)
 
     result = jev.evaluate_pair("A", "B", Decimal("0.02"), 1)
-    assert len(calls) == 1  # one request, not three
-    assert set(calls[0]["json"]["questions"]) == {"plausible", "match_confidence", "reason"}
+    assert len(calls) == 1  # one request, not four
+    assert set(calls[0]["json"]["questions"]) == {"plausible", "match_confidence", "reason", "recommendation"}
     assert result == {
         "plausible": 0.9, "match_score": 2.6, "match_label": "deterministic_match",
-        "match_confidence": 0.6, "reason": "rounding", "reason_confidence": 0.9, "raw": body,
+        "match_confidence": 0.6, "reason": "rounding", "reason_confidence": 0.9,
+        "recommendation": "post_to_cashbook", "recommendation_confidence": 0.85, "raw": body,
     }
 
 
 def test_evaluate_pair_degrades_if_any_answer_missing(monkeypatch):
     monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
     monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(
-        {"answers": {"plausible": {"type": "noul", "noul": 0.9}}}))  # the other two missing
+        {"answers": {"plausible": {"type": "noul", "noul": 0.9}}}))  # the other three missing
     result = jev.evaluate_pair("A", "B", Decimal("0.02"), 1)
     assert result is None
+
+
+def test_recommendation_criteria_matches_accountant_vocabulary_exactly():
+    """RECOMMENDATION_CRITERIA must be usable by _Office.resolve() with zero
+    translation - if this ever drifts from accountant.py's own vocabulary,
+    a Jev-proposed recommendation could fail validation there."""
+    from oyorecon.accountant import _RECOMMENDATIONS
+    assert set(jev.RECOMMENDATION_CRITERIA) == set(_RECOMMENDATIONS)
 
 
 def test_evaluate_pair_without_key_returns_none(monkeypatch):
