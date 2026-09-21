@@ -1759,12 +1759,18 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                    question: Optional[str] = None,
                    period_from: Optional[str] = None,
                    period_to: Optional[str] = None,
-                   data_dir: Optional[Path] = None) -> AccountantReport:
+                   data_dir: Optional[Path] = None,
+                   on_progress: Optional[Callable[[dict], None]] = None) -> AccountantReport:
     """Run one full engagement, or answer one `question` about the records.
     `chat_fn(messages, tools) -> {"content", "tool_calls"}` is injectable for
     tests; defaults to OpenAI. `ask_fn(question) -> answer` is how the AI
     reaches the human mid-work (None = no human present). `data_dir` overrides
-    the records folder (the web app scopes it per user)."""
+    the records folder (the web app scopes it per user). `on_progress(dict)`,
+    if given, is called after every tool dispatch with a small snapshot (turn,
+    tool, running counts, the latest finding if one was just recorded) — an
+    engagement can run 80 turns deep, and the caller should not have to wait
+    for the final report to show the human anything. Advisory only: an
+    exception in it never interrupts the engagement."""
     from .ai import ai_available
     report = AccountantReport()
     if chat_fn is None and not ai_available(role="accountant"):
@@ -1930,6 +1936,21 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                     report.finished = True
                     report.verdict = args.get("verdict", "")
                     report.summary = args.get("summary", "")
+                if on_progress is not None:
+                    try:
+                        on_progress({
+                            "turn": turn, "tool": cname,
+                            "tool_calls": len(report.tool_log),
+                            "findings": len(office.findings),
+                            "explained": len(office.explanations),
+                            "latest_finding": (
+                                {"severity": office.findings[-1].severity,
+                                 "title": office.findings[-1].title}
+                                if cname == "record_finding" and office.findings
+                                else None),
+                        })
+                    except Exception:  # noqa: BLE001 — advisory, never load-bearing
+                        pass
             messages.append({"role": "tool", "tool_call_id": cid,
                              "content": out})
         if report.finished:

@@ -833,14 +833,25 @@ _BG: dict = {}      # user_id (or None) -> ticket dict
 
 def _empty_ticket() -> dict:
     return {"state": "idle", "error": None, "started_at": None,
-            "finished_at": None, "window": None}
+            "finished_at": None, "window": None, "progress": None}
 
 
 def _bg_reconcile(period_from, period_to, user_id):
     import time
+
+    def on_progress(p: dict) -> None:
+        # The deterministic reconcile is done by the time the AI investigator
+        # starts (it runs last, see service._investigate) — so a poller
+        # watching this ticket sees "running" with no detail for however
+        # long that step takes, then this starts filling in per tool call
+        # instead of jumping straight to "done" with the whole report.
+        with _BG_LOCK:
+            _BG.setdefault(user_id, _empty_ticket())["progress"] = p
+
     try:
         out = service.run_reconcile(period_from=period_from,
-                                    period_to=period_to, user_id=user_id)
+                                    period_to=period_to, user_id=user_id,
+                                    on_progress=on_progress)
     except Exception as e:  # noqa: BLE001 — the ticket reports it, never a 500
         with _BG_LOCK:
             _BG.setdefault(user_id, _empty_ticket()).update(
@@ -877,7 +888,7 @@ def api_reconcile(request: Request, payload: dict = Body(default={})) -> dict:
                     "error": "A reconciliation is already running — wait for "
                              "it to finish before starting another."}
         ticket.update(state="running", error=None, started_at=time.time(),
-                      finished_at=None,
+                      finished_at=None, progress=None,
                       window={"from": period_from, "to": period_to})
     t = _threading.Thread(target=_bg_reconcile,
                           args=(period_from, period_to, user_id),

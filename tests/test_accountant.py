@@ -173,6 +173,39 @@ def test_session_runs_tools_then_finishes():
         "list_files", "anomalies", "record_finding", "finish"]
 
 
+def test_on_progress_fires_per_tool_call_and_reports_the_latest_finding():
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "list_files")]},
+        {"content": "", "tool_calls": [_call(1, "anomalies")]},
+        {"content": "", "tool_calls": [
+            _call(2, "record_finding", severity="info", title="dup postings",
+                  detail="d", figures=[]),
+            _call(3, "finish", verdict="RECONCILED", summary="s"),
+        ]},
+    ])
+    seen = []
+    run_accountant(chat_fn=chat, max_turns=5, on_progress=seen.append)
+
+    assert [p["tool"] for p in seen] == [
+        "list_files", "anomalies", "record_finding", "finish"]
+    finding_progress = seen[2]
+    assert finding_progress["latest_finding"] == {"severity": "info", "title": "dup postings"}
+    assert finding_progress["findings"] == 1
+    assert seen[0]["latest_finding"] is None   # only record_finding carries one
+
+
+def test_on_progress_exception_never_breaks_the_engagement(monkeypatch):
+    chat = _scripted([
+        {"content": "", "tool_calls": [_call(1, "anomalies")]},
+        {"content": "", "tool_calls": [_call(2, "finish", verdict="RECONCILED",
+                                             summary="s")]},
+    ])
+    def boom(p):
+        raise RuntimeError("progress sink is down")
+    rep = run_accountant(chat_fn=chat, max_turns=5, on_progress=boom)
+    assert rep.finished is True
+
+
 def test_finish_is_rejected_without_anomalies_and_accepted_after():
     """The concrete gate: a full engagement (not question mode) cannot
     finish without having called `anomalies` -- a rejected finish must give

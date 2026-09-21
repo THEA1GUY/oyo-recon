@@ -710,7 +710,8 @@ def _rate(total: int, matched: int) -> float:
 
 
 def _investigate(monthly_output: list, window=None,
-                 data_dir: Path | None = None) -> dict:
+                 data_dir: Path | None = None,
+                 on_progress=None) -> dict:
     """Run the investigator and attach its conclusions to the residual items.
 
     THE DIVISION OF LABOUR
@@ -732,7 +733,7 @@ def _investigate(monthly_output: list, window=None,
 
     rep = run_accountant(period_from=window[0] if window else None,
                          period_to=window[1] if window else None,
-                         data_dir=data_dir)
+                         data_dir=data_dir, on_progress=on_progress)
 
     # A stopped investigation is not the same as an absent one. When the turn
     # budget runs out the report STILL carries every explanation established
@@ -991,14 +992,18 @@ def run_variance_only(user_id: int | None = None) -> dict:
 
 def run_reconcile(period_from: str | None = None,
                   period_to: str | None = None,
-                  user_id: int | None = None) -> dict:
+                  user_id: int | None = None,
+                  on_progress=None) -> dict:
     """Full deterministic run — REFUSES unless a plan is approved. Returns a
     summary dict with both the new month-by-month results AND the legacy
     tieout structure for backward compatibility with the dashboard.
 
     `period_from`/`period_to` (YYYY-MM) hard-bound the run: anything dated
     outside the window is dropped before any maths, so out-of-range months
-    (e.g. a stray December from the prior year) are excluded entirely."""
+    (e.g. a stray December from the prior year) are excluded entirely.
+
+    `on_progress(dict)`, if given, is threaded down to run_accountant and
+    called live as the AI investigation proceeds -- see its docstring."""
     from .anomaly import run_all
     from .batch import salary_section
     from .matching import cashbook_rows, reconcile, check_partition
@@ -1433,7 +1438,7 @@ def run_reconcile(period_from: str | None = None,
     # reconciliation, and shipping one would be the same error as reporting an
     # empty item list as "the books tie" — a blank that renders as an answer.
     inv = _investigate(monthly_output, window,
-                       data_dir=user_data_dir(user_id))
+                       data_dir=user_data_dir(user_id), on_progress=on_progress)
 
     info("investigation", "done: %d turns, verdict=%r, %d findings, %d unverified",
          inv.get("turns", 0), inv.get("verdict", ""),

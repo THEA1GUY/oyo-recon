@@ -116,6 +116,18 @@ def _ask_on_terminal(question: str) -> str:
     return answer or "(the human gave no answer — treat as an open question)"
 
 
+def _print_progress(p: dict) -> None:
+    """Live line per tool call, printed as the engagement runs -- an 80-turn
+    session should not look frozen until the final report."""
+    line = f"  [turn {p['turn']:>2}] {p['tool']}"
+    lf = p.get("latest_finding")
+    if lf:
+        line += f" -> {lf['severity'].upper()}: {lf['title']}"
+    elif p["tool"] in ("explain_item", "explain_group"):
+        line += f" (explained so far: {p['explained']})"
+    print(line)
+
+
 def cmd_accountant() -> None:
     """The AI accountant performs the whole engagement with code as its tools.
     It proposes its plan first and can ask YOU questions mid-work (answer in
@@ -124,7 +136,7 @@ def cmd_accountant() -> None:
     output/accountant_report.txt."""
     from .accountant import render_report_text, run_accountant
     ask = _ask_on_terminal if sys.stdin.isatty() else None
-    rep = run_accountant(ask_fn=ask)
+    rep = run_accountant(ask_fn=ask, on_progress=_print_progress)
     text = render_report_text(rep)
     print(text)
     out = settings.output_dir / "accountant_report.txt"
