@@ -60,6 +60,21 @@ TRANSACTION_TYPE_CRITERIA = {
 }
 
 
+# Below this, a suggestion gets surfaced to a human instead of auto-applied.
+# At or above it, trusted the same way the deterministic EXACT/FUZZY/SEMANTIC
+# tiers already auto-apply without per-item sign-off. A starting point, not a
+# measured number — there's no labeled dataset yet to calibrate it against,
+# so tune it once real outcomes show whether 40% is too loose or too tight.
+LOW_CONFIDENCE_THRESHOLD = 0.40
+
+
+def needs_human_review(confidence: float) -> bool:
+    """True when a Jev confidence score is low enough to surface to a human
+    rather than auto-apply. Use on the `confidence` field from
+    classify_discrepancy_reason / classify_transaction_type / pick_best_candidate."""
+    return confidence < LOW_CONFIDENCE_THRESHOLD
+
+
 def jev_available() -> bool:
     return bool(settings.jev.api_key)
 

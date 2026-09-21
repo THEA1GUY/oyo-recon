@@ -171,6 +171,15 @@ def test_pick_best_candidate_requires_at_least_two_candidates():
     assert result is None
 
 
+def test_needs_human_review_gate():
+    """40% floor: below it, surface to a human; at/above it, trust it the
+    same way the deterministic matching tiers already auto-apply."""
+    assert jev.needs_human_review(0.17) is True   # the real 58/42 disambiguation case
+    assert jev.needs_human_review(0.39) is True
+    assert jev.needs_human_review(0.40) is False  # exactly at the floor: trusted
+    assert jev.needs_human_review(0.96) is False  # the real rounding case
+
+
 def test_pick_best_candidate_without_key_returns_none(monkeypatch):
     monkeypatch.delenv(settings.jev.api_key_env, raising=False)
     candidates = [
