@@ -4,10 +4,23 @@ No network: the model is replaced by a scripted chat_fn. The contract under
 test: the AI can only speak in numbers the tools produced; the session always
 ends honestly (finish, accepted summary, or an explicit error)."""
 import json
+from datetime import date
+from decimal import Decimal
 
 from oyorecon.accountant import (
-    AccountantReport, _Office, _norm_fig, render_report_text, run_accountant,
+    AccountantReport, _Office, _norm_fig, build_dense_residual_prompt,
+    render_report_text, run_accountant,
 )
+from oyorecon.matching import CashbookRow, JevCandidateSet
+from oyorecon.models import BankLine
+
+
+def _bank(idx, d, amt, narr):
+    return BankLine(idx, 0, d, f"T{idx}", narr, Decimal(amt), None)
+
+
+def _cb(idx, d, amt, desc):
+    return CashbookRow(row_index=idx, date=d, description=desc, total=Decimal(amt))
 
 
 def _call(i, name, **args):
@@ -352,3 +365,70 @@ def test_office_window_is_scoped_but_optional():
     assert _Office(period_from="2025-01", period_to="2025-03").window \
         == ("2025-01", "2025-03")
     assert _Office().window is None
+
+
+# ---- build_dense_residual_prompt --------------------------------------------
+
+def test_dense_prompt_is_explicitly_labeled_advisory():
+    text = build_dense_residual_prompt([], {})
+    assert "ADVISORY ONLY, NOT EVIDENCE" in text
+    assert "disagree, investigate further, or override" in text
+
+
+def test_dense_prompt_trusted_item_gets_one_compact_line():
+    bank = _bank(0, date(2025, 1, 10), "-13743926.49", "FT INSTRUCTION")
+    cb = _cb(0, date(2025, 1, 9), "-13743926.51", "Payment of Adhoc staff January 2025 Allowance")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.75"))])
+    result = {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96, "raw": {}}
+
+    text = build_dense_residual_prompt([cs], {0: result})
+    assert "TRUSTED (1)" in text
+    assert "rounding (90%)" in text                # tiered by the WEAKER signal: min(0.9, 0.96)=0.9
+    # compact: no narration text repeated in the trusted line
+    assert "FT INSTRUCTION" not in text.split("TRUSTED")[1].split("UNSURE")[0]
+
+
+def test_dense_prompt_unsure_item_shows_full_detail_and_runner_up():
+    bank = _bank(0, date(2025, 5, 6), "-13980000.00", "NIPAMNT-2025050612345678901-99")
+    cb1 = _cb(0, date(2025, 4, 28), "-14033651.87", "Ad-hoc staff salary - May allowance")
+    cb2 = _cb(1, date(2025, 5, 28), "-13951498.53", "Ad-hoc staff salary - June allowance")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb1, Decimal("0.70")), (cb2, Decimal("0.68"))])
+    result = {"plausible": 0.55, "reason": "unpresented_cheque", "reason_confidence": 0.35, "raw": {}}
+
+    text = build_dense_residual_prompt([cs], {0: result})
+    assert "UNSURE (1)" in text
+    assert "NIPAMNT-2025050612345678901-99" in text
+    assert "May allowance" in text and "runner-up" in text and "June allowance" in text
+
+
+def test_dense_prompt_tiers_by_weaker_signal_not_average():
+    """plausible=0.9 (trusted alone) but reason_confidence=0.2 (unsure alone)
+    -> must land in 'unsure', not average to a false 'trusted'."""
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "-100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+    result = {"plausible": 0.9, "reason": "unknown", "reason_confidence": 0.2, "raw": {}}
+
+    text = build_dense_residual_prompt([cs], {0: result})
+    assert "UNSURE (1)" in text and "TRUSTED (1)" not in text
+
+
+def test_dense_prompt_no_candidate_shows_raw_facts_no_guess():
+    bank = _bank(0, date(2025, 8, 15), "-635000.00", "RANDOM ONE-OFF PAYMENT")
+    cs = JevCandidateSet(bank_line=bank, candidates=[])
+
+    text = build_dense_residual_prompt([cs], {})
+    assert "NO USABLE SIGNAL (1)" in text
+    assert "RANDOM ONE-OFF PAYMENT" in text
+    assert "guess" not in text.split("NO USABLE SIGNAL")[1].lower().replace("no guess", "")
+
+
+def test_dense_prompt_missing_jev_result_treated_as_no_signal():
+    """A bank line WITH candidates but no jev_results entry (e.g. the call
+    failed) must degrade to 'no usable signal', never crash or fabricate."""
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "-100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+
+    text = build_dense_residual_prompt([cs], {})   # no entry for row_index 0
+    assert "NO USABLE SIGNAL (1)" in text

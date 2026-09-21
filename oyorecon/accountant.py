@@ -488,6 +488,100 @@ def _material_figs(text: str) -> list[str]:
     return out
 
 
+def build_dense_residual_prompt(candidate_sets: list, jev_results: dict,
+                                unknown_limit: int = 15) -> str:
+    """Turn matching.find_jev_candidates() + Jev's classifications into text
+    grouped by how much attention each item deserves, so the investigator
+    spends its reasoning budget on what's genuinely uncertain rather than
+    re-deriving what a cheap deterministic+Jev pass already worked out.
+
+    `candidate_sets`: list[matching.JevCandidateSet].
+    `jev_results`: {bank_line.row_index: jev.evaluate_pair(...) result},
+    present only for bank lines that had >=1 candidate.
+
+    EVERY result here is advisory, not fact — labeled as such in the output
+    itself. The investigator remains free to disagree, dig further with its
+    own tools (search_bank, search_cashbook, semantic_search, research_term),
+    or override; nothing here is written into a finding on its own.
+
+    Tiering rule: a pair is only as trustworthy as its WEAKER signal — the
+    minimum of `plausible` (is this pair even real) and `reason_confidence`
+    (why doesn't it match), not their average. A pair Jev is sure is real
+    but unsure WHY it differs is exactly the "unsure" case, not "trusted."
+
+    `unknown_limit` caps how many "no usable signal" lines get dumped raw.
+    Measured on the real full-year data: with no cap, 2,534 standalone lines
+    (Jev genuinely had nothing to say about them) produced 172,597 chars —
+    over 7x the 24,000-char budget t_variance has to work with, which would
+    silently truncate the tool's OWN output mid-JSON in production. Dumping
+    every line Jev has no opinion on is also the opposite of the point: those
+    are exactly the items adding zero information over what residual_worklist
+    already gives, so they shouldn't be what eats the budget.
+    """
+    from . import jev as jev_mod
+
+    trusted, unsure, unknown = [], [], []
+    for cs in candidate_sets:
+        result = jev_results.get(cs.bank_line.row_index)
+        if not cs.candidates or result is None:
+            unknown.append(cs)
+            continue
+        conf = min(result.get("plausible", 0.0), result.get("reason_confidence", 0.0))
+        tier = jev_mod.review_tier(conf)
+        (trusted if tier == "trusted" else unsure if tier == "unsure" else unknown).append(
+            (cs, result, conf) if tier != "unknown" else cs)
+
+    lines = [
+        "=== JEV CANDIDATE ANALYSIS — ADVISORY ONLY, NOT EVIDENCE ===",
+        "A deterministic pass (matching.py) found candidates by amount/text/date; "
+        "Jev scored each one. This is a LEAD, exactly like semantic_search's hits — "
+        "read the narrations and confirm before citing anything from this section "
+        "in a finding. You may disagree, investigate further, or override.",
+        f"{len(trusted)} trusted, {len(unsure)} worth your judgment, "
+        f"{len(unknown)} with no usable signal at all.\n",
+    ]
+
+    if trusted:
+        lines.append(f"--- TRUSTED ({len(trusted)}) — high confidence both ways, "
+                     f"noted for awareness, not re-investigation ---")
+        for cs, result, conf in trusted:
+            r, _ = cs.candidates[0]
+            lines.append(f"  bank[{cs.bank_line.row_index}] {cs.bank_line.amount} <-> "
+                        f"cb[{r.row_index}] {r.total}: {result['reason']} ({conf:.0%})")
+
+    if unsure:
+        lines.append(f"\n--- UNSURE ({len(unsure)}) — your judgment adds real value here ---")
+        for cs, result, conf in unsure:
+            ln = cs.bank_line
+            r, score = cs.candidates[0]
+            lines.append(f"  bank[{ln.row_index}] {ln.narration!r} ({ln.amount}, {ln.date})")
+            lines.append(f"    vs cb[{r.row_index}] {r.description!r} ({r.total}, {r.date})  "
+                        f"[candidate score {score}]")
+            lines.append(f"    Jev's guess: {result['reason']} "
+                        f"(plausible={result['plausible']:.0%}, "
+                        f"reason_confidence={result['reason_confidence']:.0%})")
+            if len(cs.candidates) > 1:
+                r2, score2 = cs.candidates[1]
+                lines.append(f"    runner-up: cb[{r2.row_index}] {r2.description!r} "
+                            f"({r2.total})  [score {score2}]")
+
+    if unknown:
+        lines.append(f"\n--- NO USABLE SIGNAL ({len(unknown)}) — raw facts only, "
+                     f"no guess attached (none exists). Showing the "
+                     f"{min(unknown_limit, len(unknown))} largest by amount; "
+                     f"use residual_worklist/search_bank for the rest, don't "
+                     f"re-derive this list from here. ---")
+        biggest = sorted(unknown, key=lambda cs: -abs(cs.bank_line.amount))[:unknown_limit]
+        for cs in biggest:
+            ln = cs.bank_line
+            lines.append(f"  bank[{ln.row_index}] {ln.narration!r} ({ln.amount}, {ln.date})")
+        if len(unknown) > unknown_limit:
+            lines.append(f"  ... and {len(unknown) - unknown_limit} more, "
+                         f"all with no usable signal.")
+
+    return "\n".join(lines)
+
+
 class _Office:
     """The accountant's office: every tool, all deterministic, heavy artifacts
     cached across calls. Every figure a tool emits is registered so findings
@@ -781,13 +875,51 @@ class _Office:
                 for m in months],
             "residual_worklist": residual_items(year, limit=30),
             "researched_entities": researched,
+            "jev_candidate_analysis": self._jev_candidate_analysis(b, rows),
             "note": "residual_worklist is YOURS to explain. researched_entities "
                     "holds what the SYSTEM looked up about the recurring names — "
                     "use THOSE facts, not your own memory, to say what an entity "
-                    "is. A large inflow from a collector usually has an offsetting "
+                    "is. jev_candidate_analysis is a LEAD from a separate "
+                    "deterministic-matching + Jev pass, same footing as "
+                    "semantic_search — advisory, not evidence, verify before citing. "
+                    "A large inflow from a collector usually has an offsetting "
                     "outflow: look for it (search_bank) before calling it "
                     "unexplained. Amounts are exact; meaning must be cited.",
         }
+
+    def _jev_candidate_analysis(self, bundle, rows) -> str:
+        """Bridges matching.find_jev_candidates() + Jev's classifications into
+        the dense, tiered text build_dense_residual_prompt produces — computed
+        fresh each call from the SAME bank_lines/cb_rows t_variance already
+        has, using matching.py's own tiered reconcile() (a separate
+        computation from the variance-first engine above; the two can name
+        different items as unresolved, which is why this is a clearly-labeled
+        second opinion, not a replacement for residual_worklist).
+
+        Degrades to a plain note if Jev has no key configured — this must
+        never block the variance tool, which works with zero API keys."""
+        from . import jev as jev_mod
+        from .matching import find_jev_candidates, reconcile
+
+        if not jev_mod.jev_available():
+            return "Jev not configured (no API key) — skipped."
+        try:
+            result = reconcile(bundle.statement_lines, rows)
+            candidate_sets = find_jev_candidates(bundle.statement_lines, rows, result)
+            jev_results = {}
+            for cs in candidate_sets:
+                if not cs.candidates:
+                    continue
+                r, _ = cs.candidates[0]
+                days = (abs((cs.bank_line.date - r.date).days)
+                       if cs.bank_line.date and r.date else None)
+                out = jev_mod.evaluate_pair(cs.bank_line.narration, r.description,
+                                            cs.bank_line.amount - r.total, days)
+                if out is not None:
+                    jev_results[cs.bank_line.row_index] = out
+            return build_dense_residual_prompt(candidate_sets, jev_results)
+        except Exception as e:  # noqa: BLE001 — advisory only, must never break variance
+            return f"Jev candidate analysis failed ({type(e).__name__}) — skipped."
 
     def _research_residual(self, year, limit: int = 6) -> list:
         """Look up the recurring counterparties driving the residual — every run,
