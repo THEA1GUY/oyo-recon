@@ -131,6 +131,64 @@ def clear_role(name: str, user_id: int | None = None) -> None:
             json.dumps(roles, indent=2), encoding="utf-8")
 
 
+def add_custom_instruction(text: str, user_id: int | None = None) -> dict:
+    """Save one standing instruction. Routed by Jev (investigation_note vs.
+    jev_classifier); an unroutable instruction (no key, network down) is
+    kept as investigation_note -- the safe default, since every saved
+    instruction is investigation context regardless of kind, and that
+    never needs Jev to be true.
+
+    Replaces the old pre-run plan-and-approve briefing: nothing here blocks
+    a run, and a saved instruction applies to every future run on this
+    data folder until disabled."""
+    from . import jev
+    from .pipeline import load_instructions, save_instructions
+
+    text = (text or "").strip()
+    if not text:
+        return {"ok": False, "error": "Instruction text is empty."}
+    data_dir = user_data_dir(user_id)
+    instructions = load_instructions(data_dir)
+
+    routed = jev.route_custom_instruction(text)
+    kind = routed["kind"] if routed and routed["kind"] in ("investigation_note", "jev_classifier") \
+        else "investigation_note"
+    next_id = max([i.get("id", 0) for i in instructions], default=0) + 1
+    entry = {
+        "id": next_id, "text": text, "kind": kind,
+        "label": f"custom_{next_id}" if kind == "jev_classifier" else None,
+        "active": True, "created_at": date.today().isoformat(),
+    }
+    instructions.append(entry)
+    save_instructions(data_dir, instructions)
+    return {"ok": True, "instruction": entry}
+
+
+def list_custom_instructions(user_id: int | None = None) -> list:
+    from .pipeline import load_instructions
+    return load_instructions(user_data_dir(user_id))
+
+
+def set_custom_instruction_active(instruction_id: int, active: bool,
+                                  user_id: int | None = None) -> dict:
+    """Soft-disable (or re-enable) a saved instruction -- kept, not deleted,
+    so a rule can be turned back on without retyping it."""
+    from .pipeline import load_instructions, save_instructions
+
+    data_dir = user_data_dir(user_id)
+    instructions = load_instructions(data_dir)
+    found = False
+    for i in instructions:
+        if i.get("id") == instruction_id:
+            i["active"] = active
+            found = True
+            break
+    if not found:
+        return {"ok": False, "error": f"no instruction #{instruction_id}"}
+    save_instructions(data_dir, instructions)
+    return {"ok": True}
+
+
 def make_plan(with_ai: bool = True, feedback: str | None = None,
               history: list | None = None,
               period_from: str | None = None,

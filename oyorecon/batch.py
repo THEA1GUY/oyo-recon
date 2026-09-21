@@ -108,26 +108,6 @@ def reconcile_batch(
             score = fuzz.token_set_ratio(e.name.upper(), ln.narration.upper())
             if score > best_score:
                 best, best_score = ln, score
-        # SEMANTIC FALLBACK: fuzzy failed (or tied low) but the name may be
-        # reordered/abbreviated ("AWAKAN ADEBOWALE" vs "ADEBOWALE OLUFEMI
-        # AWAKAN") — exactly what embeddings catch and string-fuzzy misses.
-        # Only used when fuzzy did NOT already reach the bar, so it adds
-        # recall without disturbing existing exact/fuzzy matches. A high
-        # embedding score on a same-amount line is a strong lead; keep the
-        # evidence as the similarity score.
-        if (best is None or best_score < name_threshold) and pool:
-            from .semantic import embed_text
-            qv = embed_text(e.name)
-            sem_best, sem_score = None, 0.0
-            for ln in pool:
-                lv = embed_text(ln.narration or "")
-                s = sum(x * y for x, y in zip(qv, lv))
-                if s > sem_score:
-                    sem_best, sem_score = ln, s
-            if sem_best is not None and sem_score >= 0.55:
-                used.add(sem_best.row_index)
-                matched.append((e, sem_best, round(sem_score, 3)))
-                continue
         if best is not None and best_score >= name_threshold:
             used.add(best.row_index)
             matched.append((e, best, round(best_score, 1)))

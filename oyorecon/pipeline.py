@@ -57,14 +57,15 @@ class IngestBundle:
 ROLES_FILE = "_roles.json"
 # the roles a human can pin a file to (anything else = let the name decide)
 VALID_ROLES = ("statement", "cashbook", "adhoc", "ignore")
+INSTRUCTIONS_FILE = "_instructions.json"
 
 
 def _is_junk(path: str) -> bool:
     """Skip files that aren't real inputs: Excel's '~$' lock/temp files (a few
     hundred bytes, not valid workbooks) and other hidden temp droppings. Also
-    skips our own roles sidecar file."""
+    skips our own sidecar files (roles, custom instructions)."""
     name = Path(path).name
-    if name == ROLES_FILE:
+    if name in (ROLES_FILE, INSTRUCTIONS_FILE):
         return True
     if name.startswith("~$") or name.startswith(".~"):
         return True
@@ -82,6 +83,29 @@ def load_roles(data_dir) -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001 — a broken sidecar must never break ingest
         return {}
+
+
+def load_instructions(data_dir) -> list:
+    """Standing custom instructions, read from _instructions.json — replaces
+    the old pre-run plan-and-approve briefing. Each entry:
+    {id, text, kind ("investigation_note" | "jev_classifier"), label
+    (only for jev_classifier -- the criteria dict key), active, created_at}.
+    Missing or corrupt file = none (never blocks a run). Disabled entries
+    (active=False) are kept, not deleted, so a rule can be turned back on."""
+    p = Path(data_dir) / INSTRUCTIONS_FILE
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001 — a broken sidecar must never break a run
+        return []
+
+
+def save_instructions(data_dir, instructions: list) -> None:
+    p = Path(data_dir) / INSTRUCTIONS_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(instructions, indent=2, default=str), encoding="utf-8")
 
 
 def classify(path: str) -> str:

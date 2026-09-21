@@ -232,16 +232,18 @@ _TOOLS = [
                          "description": "how far apart the two halves may be (default 120)"}}}}},
     {"type": "function", "function": {
         "name": "semantic_search",
-        "description": "Search bank narrations by MEANING, not exact words. Use "
-                       "ONLY when search_bank finds nothing: a counterparty "
-                       "spelled differently, or 'the money that came back after "
-                       "this payment'. Returns the closest narrations with a "
-                       "similarity score, optionally near an amount. A high "
-                       "score is a LEAD, not proof — read the narration and "
-                       "confirm before citing it.",
+        "description": "Fuzzy narration search — catches a counterparty name "
+                       "that's reordered, abbreviated, or spelled differently. "
+                       "Use ONLY when search_bank (exact word) finds nothing. "
+                       "Returns the closest narrations with a similarity "
+                       "score, optionally near an amount. A high score is a "
+                       "LEAD, not proof — read the narration and confirm "
+                       "before citing it. Token-level fuzzy match, not "
+                       "conceptual — won't find 'the money that came back "
+                       "after this payment', only near-identical text.",
         "parameters": {"type": "object", "properties": {
             "text": {"type": "string",
-                     "description": "the query — a name, a concept, a partial narration"},
+                     "description": "the query — a name or a partial narration"},
             "amount": {"type": "string",
                        "description": "optional; only return lines near this amount"},
             "top_k": {"type": "integer",
@@ -1007,17 +1009,20 @@ class _Office:
 
     def t_semantic_search(self, text: str, amount: str = "",
                           top_k: int = 10):
-        """Search the bank narrations by MEANING, not exact words.
+        """Fuzzy narration search — catches reordered, abbreviated, or
+        misspelled counterparty names that search_bank's exact substring
+        match misses (e.g. 'AWAKAN ADEBOWALE' vs 'ADEBOWALE OLUFEMI AWAKAN').
 
-        Use this ONLY when search_bank (exact word) returns nothing useful:
-        e.g. the narration spells a counterparty differently, or you need
-        'the money that came back after this payment'. Returns the closest
-        narrations with a similarity score, optionally filtered to lines near
-        an amount. A high score is a LEAD, not proof — read the narration and
-        confirm before citing it.
+        Use this ONLY when search_bank (exact word) returns nothing useful.
+        Returns the closest narrations with a similarity score, optionally
+        filtered to lines near an amount. A high score is a LEAD, not proof —
+        read the narration and confirm before citing it. (Was embedding-based
+        semantic search; replaced with rapidfuzz after the embedding model
+        crashed the process in production — token-level fuzzy matching
+        catches reordered/misspelled names but not conceptual similarity.)
         """
-        from .semantic import similar_search
         from decimal import Decimal
+        from rapidfuzz import fuzz
         b = self._get_bundle()
         amt = None
         if amount and amount.strip():
@@ -1025,9 +1030,21 @@ class _Office:
                 amt = Decimal(amount.strip().replace(",", ""))
             except Exception:  # noqa: BLE001 — a bad amount just disables the gate
                 amt = None
-        return {"query": text,
-                "hits": similar_search(text, b.statement_lines,
-                                       top_k=int(top_k or 10), amount=amt),
+        rel_tol = Decimal("0.15")
+        scored = []
+        for ln in b.statement_lines:
+            if amt is not None and ln.amount is not None:
+                tol = max(abs(ln.amount) * rel_tol, Decimal("1000"))
+                if abs(abs(ln.amount) - abs(amt)) > tol:
+                    continue
+            score = fuzz.token_set_ratio(text or "", ln.narration or "")
+            scored.append((score, ln))
+        scored.sort(key=lambda x: -x[0])
+        hits = [{"score": round(s / 100, 3), "narration": ln.narration or "",
+                "amount": str(ln.amount), "date": str(ln.date or ""),
+                "row_index": getattr(ln, "row_index", None)}
+               for s, ln in scored[:max(1, int(top_k or 10))]]
+        return {"query": text, "hits": hits,
                 "reminder": ("Similarity is a LEAD, not evidence — confirm the "
                              "narration and amount before citing it.")}
 
@@ -1364,6 +1381,7 @@ class _Office:
             return
         try:
             from .matching import find_jev_candidates, reconcile
+            extra_criteria = self._custom_reason_criteria()
             result = reconcile(bundle.statement_lines, rows)
             candidate_sets = find_jev_candidates(bundle.statement_lines, rows, result)
             jev_results = {}
@@ -1374,15 +1392,26 @@ class _Office:
                 days = (abs((cs.bank_line.date - r.date).days)
                        if cs.bank_line.date and r.date else None)
                 out = jev_mod.evaluate_pair(cs.bank_line.narration, r.description,
-                                            cs.bank_line.amount - r.total, days)
+                                            cs.bank_line.amount - r.total, days,
+                                            extra_reason_criteria=extra_criteria)
                 if out is not None:
                     jev_results[cs.bank_line.row_index] = out
             self._jev_candidate_sets = candidate_sets
             self._jev_results = jev_results
-            self._auto_apply_trusted_jev(year, candidate_sets, jev_results)
+            self._auto_apply_trusted_jev(year, candidate_sets, jev_results, extra_criteria)
             self._report_jev_summary(candidate_sets)
         except Exception:  # noqa: BLE001 — advisory only, must never break the engagement
             pass
+
+    def _custom_reason_criteria(self) -> dict:
+        """Standing custom classifiers a human has added (see
+        pipeline.load_instructions), keyed by their label. Disabled entries
+        are skipped. Empty dict if none, or if the sidecar is missing/corrupt
+        -- load_instructions already degrades safely on its own."""
+        from . import pipeline
+        return {i["label"]: i["text"] for i in pipeline.load_instructions(self.data_dir)
+               if i.get("kind") == "jev_classifier" and i.get("active", True)
+               and i.get("label")}
 
     def _report_jev_summary(self, candidate_sets: list) -> None:
         """One-time report of what the deterministic+Jev pass just resolved,
@@ -1405,7 +1434,8 @@ class _Office:
         except Exception:  # noqa: BLE001 — advisory, never load-bearing
             pass
 
-    def _auto_apply_trusted_jev(self, year, candidate_sets: list, jev_results: dict) -> None:
+    def _auto_apply_trusted_jev(self, year, candidate_sets: list, jev_results: dict,
+                                extra_reason_criteria: Optional[dict] = None) -> None:
         """Deterministically close out TRUSTED Jev pairs. Writes BOTH places a
         resolved item has to land: Item.reason/evidence/confidence (so it
         drops out of the worklist — office.explanations alone does NOT do
@@ -1435,6 +1465,8 @@ class _Office:
         """
         from . import jev as jev_mod
 
+        reason_criteria = ({**jev_mod.REASON_CRITERIA, **extra_reason_criteria}
+                           if extra_reason_criteria else jev_mod.REASON_CRITERIA)
         uid_by_key: dict = {}
         item_by_uid: dict = {}
         for m in year.months:
@@ -1457,7 +1489,7 @@ class _Office:
                 recommendation = result["recommendation"]
             else:
                 recommendation = self._default_recommendation(reason, "EXPLAINED")
-            what_it_is = jev_mod.REASON_CRITERIA.get(reason, reason)
+            what_it_is = reason_criteria.get(reason, reason)
             action = jev_mod.RECOMMENDATION_CRITERIA.get(recommendation, recommendation)
             evidence = (f"Jev (TypeSafe, advisory) matched this against "
                        f"cb[{r.row_index}] {r.description!r} — {reason}, "
@@ -1818,29 +1850,46 @@ def run_accountant(chat_fn: Optional[Callable] = None,
                        f"{period_to} ONLY. Records outside it are excluded "
                        "from the data you see - never rule on, post, or report "
                        "items from other months.\n\n")
+    # Standing instructions the engagement owner saved before this run (see
+    # service.add_custom_instruction) — replaces the old pre-run
+    # plan-and-approve briefing, which only ever produced a one-time,
+    # thrown-away file-scope summary. These persist across runs.
+    instructions_note = ""
+    try:
+        from . import pipeline
+        active = [i["text"] for i in pipeline.load_instructions(office.data_dir)
+                 if i.get("active", True)]
+        if active:
+            instructions_note = (
+                "STANDING INSTRUCTIONS FROM THE ENGAGEMENT OWNER — apply these; "
+                "where one conflicts with your own default judgment, the "
+                "instruction wins:\n" + "\n".join(f"  - {t}" for t in active) + "\n\n")
+    except Exception:  # noqa: BLE001 — advisory context, never blocks a run
+        pass
     if question:
-        task = (window_note + f"The human asks: {question.strip()}\n"
+        task = (window_note + instructions_note + f"The human asks: {question.strip()}\n"
                 "Investigate with your tools until you can answer with proven "
                 "figures — do not guess, and do not give up while a tool or "
                 "ask_human could still tell you more. No propose_plan needed "
                 "for a question. Then call finish(verdict='ANSWERED', "
                 "summary=<the answer, in plain language>).")
     else:
-        # Headless (no ask_fn): the human already approved the plan before this
-        # engagement started, and nobody is on the other end of ask_human. Both
-        # tools exist for the interactive route; here they are turns spent
-        # talking to an empty room.
+        # Headless (no ask_fn): standing instructions (above, if any) are the
+        # human's input to this run — there is no separate plan-approval step
+        # anymore, and nobody is on the other end of ask_human. Both tools
+        # exist for the interactive route; here they are turns spent talking
+        # to an empty room.
         opening = (
             "Carry out the reconciliation engagement on the records in the "
-            "data folder now. The engagement plan was approved by the human "
-            "BEFORE this run started — do NOT call propose_plan, and do NOT "
-            "call ask_human (no one is attached; record open questions as "
-            "findings instead). Investigate before concluding; record "
-            "findings; then finish.\n\n"
+            "data folder now. Any standing instructions above are already in "
+            "force — do NOT call propose_plan, and do NOT call ask_human (no "
+            "one is attached; record open questions as findings instead). "
+            "Investigate before concluding; record findings; then finish.\n\n"
             if ask_fn is None else
             "Carry out the reconciliation engagement on the records in "
-            "the data folder now. Propose your plan first; investigate "
-            "before concluding; record findings; then finish.\n\n")
+            "the data folder now, applying any standing instructions above. "
+            "Propose your own plan for the rest first; investigate before "
+            "concluding; record findings; then finish.\n\n")
         task = (window_note + opening +
                 "The reconciliation statement is built from your explanations, "
                 "so it is not done until EVERY residual item is classified into "

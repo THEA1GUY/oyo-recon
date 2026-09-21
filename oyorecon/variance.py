@@ -700,7 +700,7 @@ def residual_groups(year: "YearVariance", min_size: int = 3,
 def offsetting_candidates(year: "YearVariance", limit: int = 60,
                           rel_tol: str = "0.02", floor: str = "1000",
                           max_days: int = 120,
-                          semantic: bool = True) -> list[dict]:
+                          min_similarity: int = 35) -> list[dict]:
     """Unexplained items that are ARITHMETICALLY capable of being two halves of
     one movement. A search index for the investigator — not a conclusion.
 
@@ -719,16 +719,15 @@ def offsetting_candidates(year: "YearVariance", limit: int = 60,
         meaning from string overlap, which is precisely what this module must
         never do. It reports only what it measured.
 
-    `semantic=True` (default) uses the gated embedding pairer: amounts within
-    tolerance AND narration similarity >= threshold. That removes the
-    arithmetic-only false leads (two unrelated same-amount lines) while keeping
-    the genuinely related in->out pairs. Pure arithmetic is still available
-    with semantic=False.
+    A pair also needs narration similarity >= `min_similarity` (rapidfuzz
+    token_set_ratio, 0-100 — cheap, local, no model to load). That drops the
+    arithmetic-only false leads (two unrelated same-amount lines) while
+    keeping genuinely related in->out pairs. Was a gated embedding pairer
+    (sentence-transformers/torch); replaced after it crashed the process in
+    production — rapidfuzz is a starting threshold, not a measured one, same
+    caveat as Jev's own tier thresholds.
     """
-    if semantic:
-        from .semantic import pair_candidates
-        return pair_candidates(year, limit=limit, rel_tol=rel_tol,
-                               floor=floor, max_days=max_days)
+    from rapidfuzz import fuzz
     rel, flr = Decimal(rel_tol), Decimal(floor)
     un = [i for m in year.months for i in m.unexplained if i.contribution != _ZERO]
     pos = sorted([i for i in un if i.contribution > 0], key=lambda i: -i.contribution)
@@ -747,6 +746,9 @@ def offsetting_candidates(year: "YearVariance", limit: int = 60,
                 continue
             days = _days_between(getattr(a, "date", None), getattr(b, "date", None))
             if days is not None and days > max_days:
+                continue
+            sim = fuzz.token_set_ratio(a.label or "", b.label or "")
+            if sim < min_similarity:
                 continue
             rank = (abs(gap), days if days is not None else max_days)
             if best is None or rank < best_rank:

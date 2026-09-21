@@ -539,6 +539,7 @@ def evaluate_pair(
     cashbook_description: str,
     amount_diff: Decimal,
     days_apart: Optional[int],
+    extra_reason_criteria: Optional[dict] = None,
 ) -> Optional[dict]:
     """Batched version of check_pair_plausible + classify_discrepancy_reason,
     plus a recommendation: one call, four questions, evaluated in parallel
@@ -547,6 +548,12 @@ def evaluate_pair(
     separate round-trips for the same pair. All labeling still comes from
     Jev; code only decides which answer to trust (review_tier), never what
     the label is.
+
+    `extra_reason_criteria`: standing custom classifiers a human has added
+    (see pipeline.load_instructions) — merged into REASON_CRITERIA for THIS
+    call only, never mutating the module-level dict. A custom label can
+    override a built-in one of the same name; that's how a human corrects a
+    rule, not a name collision to guard against.
 
     Returns {"plausible", "match_score", "match_label", "match_confidence",
     "reason", "reason_confidence", "recommendation", "recommendation_confidence",
@@ -558,6 +565,8 @@ def evaluate_pair(
         f"Amount difference: {amount_diff}\n"
         f"Days apart: {days_apart if days_apart is not None else 'unknown'}"
     )
+    reason_criteria = ({**REASON_CRITERIA, **extra_reason_criteria}
+                       if extra_reason_criteria else REASON_CRITERIA)
     questions = {
         "plausible": {
             "type": "noul",
@@ -574,7 +583,7 @@ def evaluate_pair(
             "type": "choice",
             "instructions": "Which best explains why these two records don't "
                             "line up exactly?",
-            "criteria": REASON_CRITERIA,
+            "criteria": reason_criteria,
         },
         "recommendation": {
             "type": "choice",
@@ -706,6 +715,53 @@ def audit_explanation_corroborated(
         "second": second["supported"],
         "raw": [first["raw"], second["raw"]],
     }
+
+
+INSTRUCTION_ROUTING_CRITERIA = {
+    "investigation_note": "Guidance for THIS analysis only -- a fact, a "
+                          "caveat, a one-off correction ('the March "
+                          "statement is a corrected re-issue, ignore date "
+                          "mismatches that month'). Does not describe a "
+                          "recurring transaction pattern.",
+    "jev_classifier": "A durable rule about a RECURRING pattern, reusable on "
+                      "future engagements too (e.g. 'payments to Sunrise "
+                      "Equipment are maintenance, not a vendor payment', "
+                      "'anything under N100 difference is rounding').",
+}
+
+
+def route_custom_instruction(text: str) -> Optional[dict]:
+    """Decide what a human's free-text instruction is FOR: one-off guidance
+    for the AI investigator (investigation_note), or a durable pattern worth
+    adding to Jev's own classification criteria (jev_classifier) so future
+    engagements benefit too -- replaces the old pre-run plan-and-approve
+    step, which only ever produced a one-time file-scope briefing.
+
+    Returns {"kind": str, "confidence": float, "raw": dict} or None if Jev
+    is unavailable/unreachable/unparseable. Callers must default an
+    unroutable instruction to "investigation_note" -- the safe, always-valid
+    fallback (every saved instruction is investigation context regardless of
+    kind; jev_classifier is an ADDITIONAL destination, not a replacement)."""
+    state = f"Instruction: {text!r}"
+    questions = {
+        "kind": {
+            "type": "choice",
+            "instructions": "What is this instruction for?",
+            "criteria": INSTRUCTION_ROUTING_CRITERIA,
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("kind")
+    if not isinstance(answer, dict):
+        return None
+    parsed = _parse_choice(answer)
+    if parsed is None:
+        return None
+    label, confidence = parsed
+    _log_confidence("route_custom_instruction", confidence)
+    return {"kind": label, "confidence": confidence, "raw": body}
 
 
 def evaluate_bank_only(
