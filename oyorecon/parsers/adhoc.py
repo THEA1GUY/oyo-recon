@@ -203,7 +203,26 @@ def _verify_colmap(grid: list[list], cm: _ColMap) -> bool:
     return name_ok >= 0.6 and amt_ok >= 0.6
 
 
+def _has_content(grid: list[list], min_cells: int = 3) -> bool:
+    """True if the grid has at least a few non-empty cells. Guards against
+    wasting an AI call interpreting a genuinely blank sheet — real files had
+    leftover unused Sheet2/Sheet3 tabs (Excel creates these by default) with
+    zero actual content, and 16 of 17 AI fallback calls measured during a
+    real ingest were spent on exactly this: asking an LLM what the columns
+    of a blank sheet mean."""
+    count = 0
+    for row in grid[:12]:
+        for v in row:
+            if v is not None and str(v).strip():
+                count += 1
+                if count >= min_cells:
+                    return True
+    return False
+
+
 def _parse_sheet(file: str, sheet: str, grid: list[list]) -> Optional[AdhocTable]:
+    if not _has_content(grid):
+        return None
     cm = _resolve_by_headers(grid)
     if cm is None:                       # headers didn't match -> ask the AI, then verify
         cm = _resolve_by_ai(grid)

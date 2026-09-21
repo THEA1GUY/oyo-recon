@@ -6,7 +6,8 @@ import pytest
 
 from oyorecon import ai as ai_mod
 from oyorecon.config import DATA_DIR
-from oyorecon.parsers.adhoc import _parse_sheet, _verify_colmap, _ColMap, parse_adhoc
+from oyorecon.parsers.adhoc import (_has_content, _parse_sheet, _verify_colmap,
+                                    _ColMap, parse_adhoc)
 
 _wages = glob.glob(str(DATA_DIR / "ADHOC JANUARY*WAGES.xlsx"))
 _tobank = glob.glob(str(DATA_DIR / "ADHOC JANUARY*TO BANK.xlsx"))
@@ -137,3 +138,20 @@ def test_ai_not_called_when_headers_match(monkeypatch):
     ]
     t = _parse_sheet("normal.xlsx", "Sheet1", grid)
     assert t is not None and len(t.entries) == 3
+
+
+def test_ai_not_called_on_empty_sheet(monkeypatch):
+    """16 of 17 AI fallback calls measured during a real ingest were spent on
+    genuinely blank leftover Sheet2/Sheet3 tabs Excel creates by default -
+    _has_content must catch these before _resolve_by_ai ever fires."""
+    def boom(grid_preview):
+        raise AssertionError("AI should not be called on an empty sheet")
+    monkeypatch.setattr(ai_mod, "map_columns_ai", boom)
+    empty_grid = [[None, None, None] for _ in range(12)]
+    assert _has_content(empty_grid) is False
+    t = _parse_sheet("blank.xlsx", "Sheet2", empty_grid)
+    assert t is None
+
+
+def test_has_content_true_for_real_data():
+    assert _has_content([["NAMES", "AMOUNT"], ["A", "1"]]) is True
