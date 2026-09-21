@@ -448,3 +448,70 @@ def test_evaluate_bank_only_without_key_returns_none(monkeypatch):
     monkeypatch.delenv(settings.jev.api_key_env, raising=False)
     result = jev.evaluate_bank_only("X", Decimal("1"))
     assert result is None
+
+
+# --- Phase 5: audit_explanation (does the evidence support the conclusion) --
+
+def test_audit_explanation_parses_noul_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"supported": {"type": "noul", "noul": 0.85}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.audit_explanation("rounding", "Jev matched this against cb[4] — rounding, 96%",
+                                   "post_to_cashbook")
+    assert result == {"supported": 0.85, "raw": body}
+
+
+def test_audit_explanation_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.audit_explanation("other", "vague guess", "research")
+    assert result is None
+
+
+# --- audit_explanation_corroborated (second independent call, cross-checked) -
+
+def test_audit_explanation_corroborated_averages_when_calls_agree(monkeypatch):
+    """Both calls land in 'trusted' (>=40%) -- agreement, supported = the
+    weaker of the two (never the more flattering one)."""
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    bodies = [{"answers": {"supported": {"type": "noul", "noul": 0.9}}},
+             {"answers": {"supported": {"type": "noul", "noul": 0.7}}}]
+    calls = iter(bodies)
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(next(calls)))
+
+    result = jev.audit_explanation_corroborated("rounding", "solid evidence", "post_to_cashbook")
+    assert result["agreement"] is True
+    assert result["supported"] == 0.7   # the weaker of 0.9/0.7
+    assert result["first"] == 0.9 and result["second"] == 0.7
+
+
+def test_audit_explanation_corroborated_flags_disagreement_instead_of_averaging(monkeypatch):
+    """One call trusted (90%), the other unknown (5%) -- different tiers, so
+    this must NOT quietly average to a misleadingly-confident 47.5%."""
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    bodies = [{"answers": {"supported": {"type": "noul", "noul": 0.9}}},
+             {"answers": {"supported": {"type": "noul", "noul": 0.05}}}]
+    calls = iter(bodies)
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(next(calls)))
+
+    result = jev.audit_explanation_corroborated("rounding", "thin evidence", "post_to_cashbook")
+    assert result["agreement"] is False
+    assert result["supported"] is None
+    assert result["first"] == 0.9 and result["second"] == 0.05
+
+
+def test_audit_explanation_corroborated_none_if_either_call_fails(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    bodies = [{"answers": {"supported": {"type": "noul", "noul": 0.9}}},
+             {"unexpected": True}]
+    calls = iter(bodies)
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(next(calls)))
+
+    result = jev.audit_explanation_corroborated("rounding", "evidence", "post_to_cashbook")
+    assert result is None
+
+
+def test_audit_explanation_corroborated_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.audit_explanation_corroborated("other", "vague guess", "research")
+    assert result is None

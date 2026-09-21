@@ -8,11 +8,12 @@ from datetime import date
 from decimal import Decimal
 
 from oyorecon.accountant import (
-    AccountantReport, _Office, _norm_fig, build_dense_residual_prompt,
-    render_report_text, run_accountant,
+    AccountantReport, _Office, _audit_report_explanations, _norm_fig,
+    build_dense_residual_prompt, render_report_text, run_accountant,
 )
 from oyorecon.matching import CashbookRow, JevCandidateSet
 from oyorecon.models import BankLine
+from oyorecon.variance import Item, VarianceResult, YearVariance
 
 
 def _bank(idx, d, amt, narr):
@@ -365,6 +366,179 @@ def test_office_window_is_scoped_but_optional():
     assert _Office(period_from="2025-01", period_to="2025-03").window \
         == ("2025-01", "2025-03")
     assert _Office().window is None
+
+
+# ---- _auto_apply_trusted_jev ------------------------------------------------
+
+def _paired_year():
+    """One bank line and one cashbook row, unexplained, same amount — the
+    minimal shape _auto_apply_trusted_jev needs: a year with a month with
+    both sides' Items, addressable by (side, row_index)."""
+    bank_item = Item(contribution=Decimal("-100.00"), side="BANK", label="X",
+                      period="2025-01", row_index=0, uid="bank-0")
+    cb_item = Item(contribution=Decimal("100.00"), side="CASHBOOK", label="Y",
+                   period="2025-01", row_index=0, uid="cb-0")
+    month = VarianceResult(period="2025-01", variance=Decimal("0.00"),
+                           items=[bank_item, cb_item])
+    return YearVariance(months=[month]), bank_item, cb_item
+
+
+def test_auto_apply_trusted_jev_writes_reason_and_explanation_both_places():
+    office = _Office()
+    year, bank_item, cb_item = _paired_year()
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+    jev_results = {0: {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96,
+                       "recommendation": "post_to_cashbook",
+                       "recommendation_confidence": 0.9, "raw": {}}}
+
+    office._auto_apply_trusted_jev(year, [cs], jev_results)
+
+    for item, uid in ((bank_item, "bank-0"), (cb_item, "cb-0")):
+        assert item.reason == "rounding"
+        assert item.confidence == "medium"   # never "high" -- not a rule match
+        assert uid in office.jev_auto_applied
+        exp = office.explanations[uid]
+        assert exp["status"] == "EXPLAINED"
+        assert exp["source"] == "jev_auto"
+        assert exp["recommendation"] == "post_to_cashbook"
+
+
+def test_auto_apply_trusted_jev_falls_back_when_recommendation_is_weak():
+    """Reason can be trusted while recommendation isn't (the two are scored
+    independently) — a weak recommendation must fall back to the
+    deterministic default, not get auto-applied on the reason's coattails."""
+    office = _Office()
+    year, bank_item, _ = _paired_year()
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+    jev_results = {0: {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96,
+                       "recommendation": "exception",
+                       "recommendation_confidence": 0.10, "raw": {}}}
+
+    office._auto_apply_trusted_jev(year, [cs], jev_results)
+
+    assert bank_item.reason == "rounding"
+    assert office.explanations["bank-0"]["recommendation"] \
+        == office._default_recommendation("rounding", "EXPLAINED")
+    assert office.explanations["bank-0"]["recommendation"] != "exception"
+
+
+def test_auto_apply_trusted_jev_never_overwrites_already_explained_item():
+    office = _Office()
+    year, bank_item, _ = _paired_year()
+    bank_item.reason = "already handled by a rule"
+    bank = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb = _cb(0, date(2025, 1, 1), "100.00", "Y")
+    cs = JevCandidateSet(bank_line=bank, candidates=[(cb, Decimal("0.9"))])
+    jev_results = {0: {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96,
+                       "recommendation": "post_to_cashbook",
+                       "recommendation_confidence": 0.9, "raw": {}}}
+
+    office._auto_apply_trusted_jev(year, [cs], jev_results)
+
+    assert bank_item.reason == "already handled by a rule"
+    assert "bank-0" not in office.jev_auto_applied
+
+
+def test_jev_dense_prompt_hides_already_auto_applied_trusted_items():
+    """_jev_dense_prompt is only called AFTER _auto_apply_trusted_jev has
+    already closed out the trusted pairs (see _run_jev_and_auto_apply_trusted)
+    -- repeating them in its own TRUSTED section would just be noise on top
+    of the auto-resolution the AI already sees via jev_auto_resolved."""
+    office = _Office()
+    bank1 = _bank(0, date(2025, 1, 1), "-100.00", "X")
+    cb1 = _cb(0, date(2025, 1, 1), "100.00", "Y")
+    trusted_cs = JevCandidateSet(bank_line=bank1, candidates=[(cb1, Decimal("0.9"))])
+    bank2 = _bank(1, date(2025, 2, 1), "-200.00", "Z")
+    cb2 = _cb(1, date(2025, 2, 1), "199.00", "W")
+    unsure_cs = JevCandidateSet(bank_line=bank2, candidates=[(cb2, Decimal("0.6"))])
+
+    office._jev_candidate_sets = [trusted_cs, unsure_cs]
+    office._jev_results = {
+        0: {"plausible": 0.9, "reason": "rounding", "reason_confidence": 0.96, "raw": {}},
+        1: {"plausible": 0.5, "reason": "unpresented_cheque", "reason_confidence": 0.3, "raw": {}},
+    }
+
+    text = office._jev_dense_prompt()
+    assert "TRUSTED" not in text
+    assert "UNSURE (1)" in text
+
+
+# ---- _audit_report_explanations (Phase 5 QA pass) ---------------------------
+
+def test_audit_report_explanations_flags_weakly_supported_conclusions(monkeypatch):
+    import oyorecon.jev as jev_mod
+    monkeypatch.setattr(jev_mod, "jev_available", lambda: True)
+    monkeypatch.setattr(jev_mod, "audit_explanation_corroborated",
+                        lambda category, evidence, recommendation:
+                            {"supported": 0.15, "agreement": True, "first": 0.2,
+                             "second": 0.1, "raw": [{}, {}]})
+
+    report = AccountantReport()
+    report.explanations = [{"item_id": "2025-01#0007", "status": "EXPLAINED",
+                            "category": "rounding", "evidence": "thin evidence",
+                            "recommendation": "post_to_cashbook"}]
+    _audit_report_explanations(report)
+
+    assert len(report.qa_flags) == 1
+    assert report.qa_flags[0] == {"item_id": "2025-01#0007", "category": "rounding",
+                                  "evidence": "thin evidence", "supported": 0.15,
+                                  "agreement": True, "first": 0.2, "second": 0.1}
+
+
+def test_audit_report_explanations_leaves_well_supported_conclusions_unflagged(monkeypatch):
+    import oyorecon.jev as jev_mod
+    monkeypatch.setattr(jev_mod, "jev_available", lambda: True)
+    monkeypatch.setattr(jev_mod, "audit_explanation_corroborated",
+                        lambda category, evidence, recommendation:
+                            {"supported": 0.9, "agreement": True, "first": 0.95,
+                             "second": 0.9, "raw": [{}, {}]})
+
+    report = AccountantReport()
+    report.explanations = [{"item_id": "x", "status": "EXPLAINED", "category": "rounding",
+                            "evidence": "search_bank: confirmed", "recommendation": "post_to_cashbook"}]
+    _audit_report_explanations(report)
+
+    assert report.qa_flags == []
+
+
+def test_audit_report_explanations_flags_disagreement_even_if_first_call_looked_fine(monkeypatch):
+    """The exact failure mode found live: a single call said 63% supported on
+    thin evidence. A second call landing in a different tier must be flagged
+    on its own, regardless of what either individual number looked like."""
+    import oyorecon.jev as jev_mod
+    monkeypatch.setattr(jev_mod, "jev_available", lambda: True)
+    monkeypatch.setattr(jev_mod, "audit_explanation_corroborated",
+                        lambda category, evidence, recommendation:
+                            {"supported": None, "agreement": False, "first": 0.63,
+                             "second": 0.2, "raw": [{}, {}]})
+
+    report = AccountantReport()
+    report.explanations = [{"item_id": "x", "status": "EXPLAINED", "category": "error",
+                            "evidence": "auto-applied, not independently investigated",
+                            "recommendation": "research"}]
+    _audit_report_explanations(report)
+
+    assert len(report.qa_flags) == 1
+    assert report.qa_flags[0]["agreement"] is False
+    assert report.qa_flags[0]["supported"] is None
+
+
+def test_audit_report_explanations_skips_unexplained_items_and_no_key(monkeypatch):
+    import oyorecon.jev as jev_mod
+    monkeypatch.setattr(jev_mod, "jev_available", lambda: False)
+
+    report = AccountantReport()
+    report.explanations = [{"item_id": "x", "status": "EXPLAINED", "category": "a",
+                            "evidence": "e", "recommendation": "research"},
+                           {"item_id": "y", "status": "UNEXPLAINED", "category": "",
+                            "evidence": "", "recommendation": "research"}]
+    _audit_report_explanations(report)
+
+    assert report.qa_flags == []   # no key configured -> no-op, must never block
 
 
 # ---- build_dense_residual_prompt --------------------------------------------

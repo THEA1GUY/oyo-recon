@@ -616,6 +616,98 @@ def evaluate_pair(
     }
 
 
+def audit_explanation(
+    category: str,
+    evidence: str,
+    recommendation: str,
+) -> Optional[dict]:
+    """Final QA pass, run once per assembled explanation (the accountant's own
+    rulings AND the auto-applied Jev ones alike): does the STATED evidence
+    actually support this category/recommendation? This audits the
+    REASONING, not the transaction — a genuinely different check than
+    classify_discrepancy_reason/evaluate_pair, which classify the pair
+    itself. A single noul lean, not a reclassification.
+
+    Returns {"supported": <noul 0-1>, "raw": dict} or None if Jev is
+    unavailable/unreachable/unparseable — the caller must treat that as "no
+    audit opinion," never as a finding either way.
+    """
+    state = (
+        f"Conclusion (category): {category!r}\n"
+        f"Stated evidence: {evidence!r}\n"
+        f"Recommendation: {recommendation!r}"
+    )
+    questions = {
+        "supported": {
+            "type": "noul",
+            "instructions": "Does the stated evidence actually support this "
+                            "conclusion and recommendation? If the evidence "
+                            "itself states a confidence/probability number, "
+                            "WEIGH IT: a low confidence stated in the evidence "
+                            "(e.g. 'error, 41% confidence') is itself a reason "
+                            "to answer LOW here, even if the reasoning reads "
+                            "plausibly otherwise — do not round a weak stated "
+                            "confidence up to a well-supported conclusion. "
+                            "Answer low if the evidence is vague, names no "
+                            "real source, admits it was not independently "
+                            "investigated/verified, cites a confidence below "
+                            "50%, or doesn't logically lead to this "
+                            "category/action.",
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("supported")
+    if not isinstance(answer, dict):
+        return None
+    noul = _parse_noul(answer)
+    if noul is None:
+        return None
+    _log_confidence("audit_explanation", noul)
+    return {"supported": noul, "raw": body}
+
+
+def audit_explanation_corroborated(
+    category: str,
+    evidence: str,
+    recommendation: str,
+) -> Optional[dict]:
+    """audit_explanation, corroborated by a second independent call against
+    the SAME state, so the QA pass doesn't rest on one LLM sample.
+
+    Live testing found audit_explanation genuinely unreliable on a single
+    call: fed evidence that literally read "Auto-applied, not independently
+    investigated by the accountant" at 41% Jev confidence, it answered 63%
+    "supported" -- not flagged. Two independent calls that land in the SAME
+    review_tier corroborate each other; two that land in DIFFERENT tiers mean
+    the question itself is ambiguous on this case, which is a finding in its
+    own right, not something to average away.
+
+    Returns, on agreement: {"supported": <the weaker of the two>,
+    "agreement": True, "first": float, "second": float, "raw": [dict, dict]}.
+    On disagreement: {"supported": None, "agreement": False, "first": float,
+    "second": float, "raw": [dict, dict]} -- callers must treat disagreement
+    itself as "needs a human," same footing as the 'unknown' tier, never
+    compute a trust decision from a None `supported`.
+
+    Returns None only if EITHER call itself failed/unreachable -- the usual
+    "no audit opinion" degrade, never a partial result.
+    """
+    first = audit_explanation(category, evidence, recommendation)
+    second = audit_explanation(category, evidence, recommendation)
+    if first is None or second is None:
+        return None
+    agree = review_tier(first["supported"]) == review_tier(second["supported"])
+    return {
+        "supported": min(first["supported"], second["supported"]) if agree else None,
+        "agreement": agree,
+        "first": first["supported"],
+        "second": second["supported"],
+        "raw": [first["raw"], second["raw"]],
+    }
+
+
 def evaluate_bank_only(
     narration: str,
     amount: Decimal,

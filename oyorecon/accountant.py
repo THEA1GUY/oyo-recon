@@ -106,7 +106,13 @@ routine class (bank charges, stamp duty) is explained in one group ruling as \
 4. batch_tieout — do the payroll/support schedules tie to the bank? NOT_FOUND \
 means the money went out of another account or has not cleared; say which, as a \
 reconciling note.
-5. finish(verdict, summary). The verdict is about THE RECONCILIATION:
+5. anomalies — REQUIRED before finish, every engagement, even a clean one: \
+duplicate postings, reversals, implausible dates, cashbook breaks and stale \
+outstanding items are checks NO other tool runs. A duplicate cashbook posting \
+(the same amount, same description, days apart) is a books error, not a \
+reconciling item — record it with record_finding, do not silently fold it into \
+a variance ruling.
+6. finish(verdict, summary). The verdict is about THE RECONCILIATION:
    RECONCILED — every difference is classified into a reconciling item; the \
 adjustments to post are listed. This is the normal outcome even when large \
 amounts must be posted to the cashbook.
@@ -193,6 +199,18 @@ _TOOLS = [
         "parameters": {"type": "object", "properties": {
             "period": {"type": "string",
                        "description": "YYYY-MM; omit for every month"}}}}},
+    {"type": "function", "function": {
+        "name": "residual_groups",
+        "description": "Triage map over variance's residual: unexplained items "
+                       "clustered by counterparty/pattern, largest first, each "
+                       "with a sample and its gross-vs-net total. Use this to "
+                       "decide WHERE to spend explain_group calls before you "
+                       "start ruling one item at a time — a cluster with "
+                       "gross >> |total| is paired in-and-out movements, check "
+                       "offsetting_candidates before calling it missing.",
+        "parameters": {"type": "object", "properties": {
+            "min_size": {"type": "integer",
+                        "description": "smallest cluster worth surfacing (default 3)"}}}}},
     {"type": "function", "function": {
         "name": "offsetting_candidates",
         "description": "Unexplained items that COULD be two halves of one "
@@ -453,6 +471,10 @@ class AccountantReport:
     coverage: dict = field(default_factory=dict)
     # per-run precision metric — findings, unverified, open-tail value
     precision: dict = field(default_factory=dict)
+    # Phase-5 QA pass: explanations whose stated evidence Jev thinks does NOT
+    # actually support the conclusion. Advisory, same footing as every other
+    # Jev opinion here -- a flag, not a rejection.
+    qa_flags: list = field(default_factory=list)
 
 
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
@@ -612,6 +634,16 @@ class _Office:
         self._residual_idx = None
         self.called: set[str] = set()      # tools actually invoked this session
         self._seen_calls: set[str] = set() # name+args seen, for repeat stubs
+        # Set by t_finish itself -- the loop reads this, NOT just "was finish
+        # called", so a rejected finish (a required tool skipped) genuinely
+        # keeps the engagement going rather than ending on a warning nobody
+        # gets a turn to read.
+        self.finish_accepted = False
+        # Computed once in _get_year(), reused by t_variance's dense prompt so
+        # Jev is never called twice for the same engagement.
+        self._jev_candidate_sets = None
+        self._jev_results: dict = {}
+        self.jev_auto_applied: list = []   # uids auto-resolved before the AI started
 
     # ---- plumbing ----------------------------------------------------------
     def _j(self, obj, cap: Optional[int] = None) -> str:
@@ -843,18 +875,17 @@ class _Office:
         cannot place (research_term), check whether a large inflow has an
         offsetting outflow (search_bank), and record what you conclude
         (record_finding). The system does not decide these for you on purpose.
+
+        Before you see any of this, a deterministic pass (matching + Jev,
+        `jev_auto_resolved` below) has already closed out the items it was
+        confident about — those never appear in residual_worklist at all.
+        What's left is what genuinely needs your judgment.
         """
         from decimal import Decimal
         from .money import quantize
-        from .variance import EvidenceIndex, explain_year, residual_items
-        from .dates import period_key
+        from .variance import residual_items
 
-        b = self._get_bundle()
-        rows = self._get_rows()
-        idx = EvidenceIndex(b.statement_lines, rows, b.adhoc_tables)
-        allp = sorted({period_key(l.date) for l in b.statement_lines if l.date})
-        year = explain_year(b.statement_lines, rows, b.adhoc_tables, allp, index=idx)
-
+        year = self._get_year()   # triggers the Jev auto-apply pass, once
         months = [m for m in year.months if (period is None or m.period == period)]
 
         # RESEARCH THE RESIDUAL'S RECURRING NAMES — deterministically, whether or
@@ -875,51 +906,39 @@ class _Office:
                 for m in months],
             "residual_worklist": residual_items(year, limit=30),
             "researched_entities": researched,
-            "jev_candidate_analysis": self._jev_candidate_analysis(b, rows),
-            "note": "residual_worklist is YOURS to explain. researched_entities "
+            "jev_auto_resolved": len(self.jev_auto_applied),
+            "jev_candidate_analysis": self._jev_dense_prompt(),
+            "note": "residual_worklist is YOURS to explain — it already EXCLUDES "
+                    "jev_auto_resolved items, those are done. researched_entities "
                     "holds what the SYSTEM looked up about the recurring names — "
                     "use THOSE facts, not your own memory, to say what an entity "
-                    "is. jev_candidate_analysis is a LEAD from a separate "
-                    "deterministic-matching + Jev pass, same footing as "
-                    "semantic_search — advisory, not evidence, verify before citing. "
-                    "A large inflow from a collector usually has an offsetting "
-                    "outflow: look for it (search_bank) before calling it "
-                    "unexplained. Amounts are exact; meaning must be cited.",
+                    "is. jev_candidate_analysis covers what's left after "
+                    "auto-resolution — advisory, same footing as semantic_search, "
+                    "verify before citing. A large inflow from a collector usually "
+                    "has an offsetting outflow: look for it (search_bank) before "
+                    "calling it unexplained. Amounts are exact; meaning must be cited.",
         }
 
-    def _jev_candidate_analysis(self, bundle, rows) -> str:
-        """Bridges matching.find_jev_candidates() + Jev's classifications into
-        the dense, tiered text build_dense_residual_prompt produces — computed
-        fresh each call from the SAME bank_lines/cb_rows t_variance already
-        has, using matching.py's own tiered reconcile() (a separate
-        computation from the variance-first engine above; the two can name
-        different items as unresolved, which is why this is a clearly-labeled
-        second opinion, not a replacement for residual_worklist).
-
-        Degrades to a plain note if Jev has no key configured — this must
-        never block the variance tool, which works with zero API keys."""
+    def _jev_dense_prompt(self) -> str:
+        """Formats the ALREADY-COMPUTED candidate_sets/jev_results (from
+        _run_jev_and_auto_apply_trusted, cached on _get_year()) into the dense
+        tiered text — never re-calls Jev. Only the unsure/unknown tiers matter
+        here; trusted items were already removed from the residual entirely."""
         from . import jev as jev_mod
-        from .matching import find_jev_candidates, reconcile
+        if self._jev_candidate_sets is None:
+            return ("Jev not configured (no API key) — skipped."
+                    if not jev_mod.jev_available() else
+                    "Jev candidate analysis unavailable this run.")
+        # Trusted pairs are already auto-applied (see _auto_apply_trusted_jev)
+        # and gone from residual_worklist -- repeating them here would just be
+        # noise the AI has to read past to reach what's actually unresolved.
+        def _tier(cs):
+            r = self._jev_results.get(cs.bank_line.row_index) or {}
+            conf = min(r.get("plausible", 0.0), r.get("reason_confidence", 0.0))
+            return jev_mod.review_tier(conf)
 
-        if not jev_mod.jev_available():
-            return "Jev not configured (no API key) — skipped."
-        try:
-            result = reconcile(bundle.statement_lines, rows)
-            candidate_sets = find_jev_candidates(bundle.statement_lines, rows, result)
-            jev_results = {}
-            for cs in candidate_sets:
-                if not cs.candidates:
-                    continue
-                r, _ = cs.candidates[0]
-                days = (abs((cs.bank_line.date - r.date).days)
-                       if cs.bank_line.date and r.date else None)
-                out = jev_mod.evaluate_pair(cs.bank_line.narration, r.description,
-                                            cs.bank_line.amount - r.total, days)
-                if out is not None:
-                    jev_results[cs.bank_line.row_index] = out
-            return build_dense_residual_prompt(candidate_sets, jev_results)
-        except Exception as e:  # noqa: BLE001 — advisory only, must never break variance
-            return f"Jev candidate analysis failed ({type(e).__name__}) — skipped."
+        pending = [cs for cs in self._jev_candidate_sets if _tier(cs) != "trusted"]
+        return build_dense_residual_prompt(pending, self._jev_results)
 
     def _research_residual(self, year, limit: int = 6) -> list:
         """Look up the recurring counterparties driving the residual — every run,
@@ -1311,9 +1330,122 @@ class _Office:
             rows = self._get_rows()
             idx = EvidenceIndex(b.statement_lines, rows, b.adhoc_tables)
             allp = sorted({period_key(l.date) for l in b.statement_lines if l.date})
-            self._year = explain_year(b.statement_lines, rows, b.adhoc_tables,
-                                      allp, index=idx)
+            year = explain_year(b.statement_lines, rows, b.adhoc_tables,
+                                allp, index=idx)
+            self._run_jev_and_auto_apply_trusted(year, b, rows)
+            self._year = year
         return self._year
+
+    def _run_jev_and_auto_apply_trusted(self, year, bundle, rows) -> None:
+        """Computed ONCE, before the AI ever sees the residual: find
+        candidates (matching.py), classify them (Jev), and deterministically
+        close out the ones Jev is confident about — no AI turn spent
+        confirming what's already known. Caches candidate_sets/jev_results so
+        t_variance's dense prompt (for what's left) never re-calls Jev.
+
+        Degrades to a no-op if Jev has no key configured — this must never
+        block the engagement, which works with zero API keys."""
+        from . import jev as jev_mod
+        if not jev_mod.jev_available():
+            return
+        try:
+            from .matching import find_jev_candidates, reconcile
+            result = reconcile(bundle.statement_lines, rows)
+            candidate_sets = find_jev_candidates(bundle.statement_lines, rows, result)
+            jev_results = {}
+            for cs in candidate_sets:
+                if not cs.candidates:
+                    continue
+                r, _ = cs.candidates[0]
+                days = (abs((cs.bank_line.date - r.date).days)
+                       if cs.bank_line.date and r.date else None)
+                out = jev_mod.evaluate_pair(cs.bank_line.narration, r.description,
+                                            cs.bank_line.amount - r.total, days)
+                if out is not None:
+                    jev_results[cs.bank_line.row_index] = out
+            self._jev_candidate_sets = candidate_sets
+            self._jev_results = jev_results
+            self._auto_apply_trusted_jev(year, candidate_sets, jev_results)
+        except Exception:  # noqa: BLE001 — advisory only, must never break the engagement
+            pass
+
+    def _auto_apply_trusted_jev(self, year, candidate_sets: list, jev_results: dict) -> None:
+        """Deterministically close out TRUSTED Jev pairs. Writes BOTH places a
+        resolved item has to land: Item.reason/evidence/confidence (so it
+        drops out of the worklist — office.explanations alone does NOT do
+        this, since unexplained_items is computed purely from Item.reason)
+        and office.explanations (so it still appears in the final report —
+        Item.reason alone does NOT do this either, since
+        report.explanations = list(office.explanations.values()) exclusively).
+        Both are needed together or an auto-resolved item either stays on
+        the worklist or silently vanishes from the report.
+
+        reason/what_it_is reuse jev.REASON_CRITERIA's own descriptions
+        directly (already plain English, e.g. "A small difference explained
+        by kobo/cent rounding.") — same for recommendation/action via
+        jev.RECOMMENDATION_CRITERIA. No separate action-sentence table.
+
+        recommendation uses Jev's own answer ONLY if ITS OWN confidence also
+        clears the trusted floor — live testing found reason and
+        recommendation are not equally reliable on the same pair (a 96%
+        confident "rounding" alongside only a 41% confident "exception," the
+        wrong call). Below that, falls back to the existing deterministic
+        _default_recommendation(category, status) rather than trusting a
+        shakier Jev answer just because the pairing itself is trusted.
+
+        Every auto-applied entry is tagged source="jev_auto" with Jev's own
+        confidence numbers kept alongside it — never presented as a human or
+        AI-verified ruling.
+        """
+        from . import jev as jev_mod
+
+        uid_by_key: dict = {}
+        item_by_uid: dict = {}
+        for m in year.months:
+            for i in m.items:
+                if i.row_index is not None:
+                    uid_by_key[(i.side, i.row_index)] = i.uid
+                item_by_uid[i.uid] = i
+
+        for cs in candidate_sets:
+            result = jev_results.get(cs.bank_line.row_index)
+            if not cs.candidates or result is None:
+                continue
+            conf = min(result.get("plausible", 0.0), result.get("reason_confidence", 0.0))
+            if jev_mod.review_tier(conf) != "trusted":
+                continue
+            r, _ = cs.candidates[0]
+            reason = result["reason"]
+            rec_conf = result.get("recommendation_confidence", 0.0)
+            if jev_mod.review_tier(rec_conf) == "trusted":
+                recommendation = result["recommendation"]
+            else:
+                recommendation = self._default_recommendation(reason, "EXPLAINED")
+            what_it_is = jev_mod.REASON_CRITERIA.get(reason, reason)
+            action = jev_mod.RECOMMENDATION_CRITERIA.get(recommendation, recommendation)
+            evidence = (f"Jev (TypeSafe, advisory) matched this against "
+                       f"cb[{r.row_index}] {r.description!r} — {reason}, "
+                       f"{conf:.0%} confidence. Auto-applied, not "
+                       f"independently investigated by the accountant.")
+            for uid in (uid_by_key.get(("BANK", cs.bank_line.row_index)),
+                       uid_by_key.get(("CASHBOOK", r.row_index))):
+                if uid is None:
+                    continue
+                item = item_by_uid.get(uid)
+                if item is None or item.reason:   # already explained -- never overwrite
+                    continue
+                item.reason = reason
+                item.evidence = evidence
+                item.confidence = "medium"        # never "high" -- reserved for certain rule matches
+                self.explanations[uid] = {
+                    "item_id": uid, "period": item.period, "amount": str(item.contribution),
+                    "label": item.label, "side": item.side,
+                    "status": "EXPLAINED", "category": reason,
+                    "what_it_is": what_it_is, "evidence": evidence, "action": action,
+                    "recommendation": recommendation, "source": "jev_auto",
+                    "jev_confidence": conf, "jev_recommendation_confidence": rec_conf,
+                }
+                self.jev_auto_applied.append(uid)
 
     def t_residual_groups(self, min_size: int = 3):
         """Triage map over the residual. Counting is ours; meaning is the AI's."""
@@ -1514,6 +1646,23 @@ class _Office:
             "ruled_gross": str(ruled_g), "open_gross": str(open_g),
             "pct_of_gross_ruled": pct,
         }
+        # anomalies is REQUIRED before finish (see WORKFLOW step 5) -- catches
+        # duplicate postings, reversals, stale outstanding, none of which any
+        # other tool checks. Gate it here, not just in prose: a mandate the
+        # model can silently skip gets silently skipped, which is exactly
+        # what happened before this gate existed.
+        if "anomalies" not in self.called:
+            self.finish_accepted = False
+            return {"accepted": False,
+                    "error": "finish rejected: you have not called `anomalies` "
+                             "this session. It is REQUIRED, every engagement, "
+                             "even a clean one -- duplicate postings, "
+                             "reversals, implausible dates and stale "
+                             "outstanding items are checks no other tool "
+                             "runs. Call anomalies, act on what it finds "
+                             "(record_finding for anything material), then "
+                             "call finish again."}
+        self.finish_accepted = True
         out: dict = {"finished": True, "verdict": verdict,
                      "coverage": self.coverage}
         if open_ids and pct < 100.0:
@@ -1767,7 +1916,11 @@ def run_accountant(chat_fn: Optional[Callable] = None,
             else:
                 report.tool_log.append({"tool": cname, "args": args})
                 out = office.dispatch(cname, args)
-                if cname == "finish":
+                # office.finish_accepted, not just "was finish called": a
+                # rejected finish (a required tool skipped) must give the
+                # model another turn to see why, not end the engagement on
+                # a warning it never gets to read.
+                if cname == "finish" and office.finish_accepted:
                     report.finished = True
                     report.verdict = args.get("verdict", "")
                     report.summary = args.get("summary", "")
@@ -1793,6 +1946,7 @@ def run_accountant(chat_fn: Optional[Callable] = None,
 
     report.findings = office.findings
     report.explanations = list(office.explanations.values())
+    _audit_report_explanations(report)
     report.plan = office.plan
     report.plan_response = office.plan_response
     report.questions = office.questions
@@ -1817,6 +1971,45 @@ def run_accountant(chat_fn: Optional[Callable] = None,
     if not report.finished and not report.error and not report.summary:
         report.error = f"turn budget ({max_turns}) exhausted before finish"
     return report
+
+
+def _audit_report_explanations(report: "AccountantReport") -> None:
+    """Phase-5 QA pass: one Jev call per EXPLAINED item, asking whether ITS
+    OWN stated evidence actually supports ITS OWN conclusion -- auditing the
+    reasoning already assembled (human/AI rulings and jev_auto ones alike),
+    not re-classifying the transaction. Genuinely different from every
+    earlier Jev call in this file, which score the pairing itself.
+
+    Corroborated by a second, independent Jev call on the same question
+    (audit_explanation_corroborated) -- live testing found a single call
+    unreliable (63% "supported" on evidence that literally admitted "not
+    independently investigated" at 41% confidence). Two calls landing in
+    DIFFERENT trust tiers is itself flagged, not averaged away -- see that
+    function's docstring.
+
+    Advisory only, like every other Jev signal here -- flags go on the
+    report for a human to weigh, nothing is rejected or changed. A no-op
+    with no key configured; must never block a report being returned."""
+    from . import jev as jev_mod
+    if not jev_mod.jev_available():
+        return
+    for exp in report.explanations:
+        if exp.get("status") != "EXPLAINED":
+            continue
+        result = jev_mod.audit_explanation_corroborated(
+            exp.get("category", ""), exp.get("evidence", ""),
+            exp.get("recommendation", ""))
+        if result is None:
+            continue
+        if not result["agreement"] or jev_mod.needs_human_review(result["supported"]):
+            report.qa_flags.append({
+                "item_id": exp.get("item_id", ""),
+                "category": exp.get("category", ""),
+                "evidence": exp.get("evidence", ""),
+                "supported": result["supported"],
+                "agreement": result["agreement"],
+                "first": result["first"], "second": result["second"],
+            })
 
 
 def render_report_text(rep: AccountantReport) -> str:
@@ -1854,6 +2047,14 @@ def render_report_text(rep: AccountantReport) -> str:
             L.append(f"         {f.detail}")
             if not f.grounded and f.ungrounded_figures:
                 L.append(f"         UNVERIFIED FIGURES: {', '.join(f.ungrounded_figures)}")
+    if rep.qa_flags:
+        L += ["", "-" * 72,
+             f"QA PASS — {len(rep.qa_flags)} explanation(s) Jev thinks the "
+             f"stated evidence does NOT clearly support (advisory, review before relying on)"]
+        for q in rep.qa_flags:
+            tag = (f"{q['supported']:.0%} supported" if q.get("agreement", True)
+                  else f"Jev DISAGREED WITH ITSELF: {q['first']:.0%} vs {q['second']:.0%}")
+            L.append(f"  [{tag}] {q['item_id']} ({q['category']}): {q['evidence']}")
     L += ["", "-" * 72,
           f"audit trail: {len(rep.tool_log)} tool calls over {rep.turns} turns"]
     for t in rep.tool_log:
