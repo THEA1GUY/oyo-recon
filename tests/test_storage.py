@@ -111,6 +111,87 @@ def test_email_column_is_added_to_a_legacy_db(tmp_path):
     assert len([c for c in cols2 if c == "email"]) == 1
 
 
+def _write_legacy_ruling_decision(db) -> None:
+    """A pre-item_id ruling_decision table: no user_id column, no item_id
+    unique index -- exactly the shape _migrate_ruling_decision_item_id must
+    rebuild, with one row that has to survive the rebuild."""
+    import sqlite3
+    legacy = sqlite3.connect(db)
+    legacy.executescript("""
+        CREATE TABLE ruling_decision (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            amount_key TEXT,
+            period     TEXT NOT NULL DEFAULT '',
+            decision   TEXT NOT NULL,
+            note       TEXT NOT NULL DEFAULT '',
+            decided_by TEXT NOT NULL DEFAULT 'reviewer',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO ruling_decision (amount_key, period, decision, note, decided_by)
+        VALUES ('12345.00', '2025-03', 'accept', 'legacy note', 'legacy_user');
+    """)
+    legacy.commit()
+    legacy.close()
+
+
+def test_ruling_decision_migration_is_idempotent(tmp_path):
+    """Rebuilds a legacy (pre-item_id) table once, preserves its row, and a
+    second connect() (already migrated) is a no-op, not another rebuild."""
+    db = tmp_path / "legacy_ruling.db"
+    _write_legacy_ruling_decision(db)
+
+    conn = storage.connect(db)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ruling_decision)")}
+    assert {"item_id", "user_id"} <= cols
+    row = conn.execute(
+        "SELECT amount_key, decision, note FROM ruling_decision "
+        "WHERE amount_key='12345.00'").fetchone()
+    assert row["decision"] == "accept" and row["note"] == "legacy note"
+
+    conn.close()
+    conn2 = storage.connect(db)   # already migrated -- must not re-rebuild or raise
+    count = conn2.execute("SELECT COUNT(*) AS n FROM ruling_decision").fetchone()["n"]
+    assert count == 1
+
+
+def test_ruling_decision_migration_survives_concurrent_connects(tmp_path):
+    """Regression test: connect() runs this migration on EVERY new
+    connection, and production has the background reconcile thread and a
+    foreground dashboard poll opening connections around the same moment.
+    Without a lock around the whole check-drop-create sequence, two
+    connections both seeing "needs migration" raced on the same DROP+CREATE
+    and raised 'table ruling_decision already exists' in production. Ten
+    threads connecting to the same legacy DB at once must not raise, and the
+    original row must survive exactly once (not duplicated, not lost)."""
+    import threading
+    db = tmp_path / "legacy_ruling_concurrent.db"
+    _write_legacy_ruling_decision(db)
+
+    errors = []
+    barrier = threading.Barrier(10)
+
+    def worker():
+        try:
+            barrier.wait(timeout=5)   # maximize actual overlap
+            storage.connect(db).close()
+        except Exception as e:  # noqa: BLE001 — captured for the assertion below
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert errors == [], f"connect() raised under concurrency: {errors}"
+    conn = storage.connect(db)
+    rows = conn.execute(
+        "SELECT amount_key, decision FROM ruling_decision "
+        "WHERE amount_key='12345.00'").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["decision"] == "accept"
+
+
 def test_create_user_stores_email(tmp_path):
     conn = _db(tmp_path)
     from oyorecon import auth

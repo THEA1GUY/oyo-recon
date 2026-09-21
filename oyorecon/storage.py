@@ -186,50 +186,66 @@ def _migrate_ruling_decision_item_id(conn) -> None:
     cannot add a table-level UNIQUE after the fact either, so the column that
     is missing it is rebuilt: copy out, drop, let CREATE TABLE (already run
     above) recreate it with both constraints, copy back in.
+
+    connect() runs this on EVERY new connection — in production that means
+    the background reconcile thread and a foreground dashboard poll can both
+    open a connection and see "needs migration" at the same moment. Without a
+    lock around the whole check-drop-create sequence, both proceed and the
+    second one's CREATE TABLE (no IF NOT EXISTS, deliberately — this rebuilds
+    a table, it does not tolerate a stale one) raises "table already exists".
+    BEGIN IMMEDIATE serializes the two: whichever connection gets there
+    second re-checks the already-migrated condition AFTER acquiring the lock
+    and finds there is nothing left to do.
     """
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(ruling_decision)")}
-    has_unique_index = any(
-        "item_id" in (r["sql"] or "") for r in conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='index' "
-            "AND tbl_name='ruling_decision'"))
-    # A column with no unique index is not a migrated table — it is exactly
-    # what a bare ALTER TABLE ADD COLUMN leaves behind, which is itself a fault
-    # this migration can produce if it is ever run a second way. Checking the
-    # column alone would treat that half-done state as finished and never
-    # rebuild it. user_id is part of the same desired shape: an old table has
-    # the item_id constraint but no user_id column, so the rebuild must still
-    # run.
-    if "item_id" in cols and "user_id" in cols and has_unique_index:
-        return
-    select_cols = ", ".join(
-        c if c in cols else f"NULL AS {c}"
-        for c in ("user_id", "item_id", "amount_key", "period", "decision",
-                  "note", "decided_by", "created_at"))
-    rows = conn.execute(
-        f"SELECT {select_cols} FROM ruling_decision").fetchall()
-    conn.execute("DROP TABLE ruling_decision")
-    conn.execute("""
-        CREATE TABLE ruling_decision (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id    INTEGER REFERENCES users(id),
-            item_id    TEXT,
-            amount_key TEXT,
-            period     TEXT NOT NULL DEFAULT '',
-            decision   TEXT NOT NULL,
-            note       TEXT NOT NULL DEFAULT '',
-            decided_by TEXT NOT NULL DEFAULT 'reviewer',
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            UNIQUE(user_id, item_id, period),
-            UNIQUE(user_id, amount_key, period)
-        )""")
-    conn.executemany(
-        "INSERT INTO ruling_decision "
-        "(user_id, item_id, amount_key, period, decision, note, decided_by, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?)",
-        [(r["user_id"], r["item_id"], r["amount_key"], r["period"],
-          r["decision"], r["note"], r["decided_by"], r["created_at"])
-         for r in rows])
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(ruling_decision)")}
+        has_unique_index = any(
+            "item_id" in (r["sql"] or "") for r in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' "
+                "AND tbl_name='ruling_decision'"))
+        # A column with no unique index is not a migrated table — it is exactly
+        # what a bare ALTER TABLE ADD COLUMN leaves behind, which is itself a
+        # fault this migration can produce if it is ever run a second way.
+        # Checking the column alone would treat that half-done state as
+        # finished and never rebuild it. user_id is part of the same desired
+        # shape: an old table has the item_id constraint but no user_id
+        # column, so the rebuild must still run.
+        if "item_id" in cols and "user_id" in cols and has_unique_index:
+            conn.execute("COMMIT")
+            return
+        select_cols = ", ".join(
+            c if c in cols else f"NULL AS {c}"
+            for c in ("user_id", "item_id", "amount_key", "period", "decision",
+                      "note", "decided_by", "created_at"))
+        rows = conn.execute(
+            f"SELECT {select_cols} FROM ruling_decision").fetchall()
+        conn.execute("DROP TABLE ruling_decision")
+        conn.execute("""
+            CREATE TABLE ruling_decision (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id    INTEGER REFERENCES users(id),
+                item_id    TEXT,
+                amount_key TEXT,
+                period     TEXT NOT NULL DEFAULT '',
+                decision   TEXT NOT NULL,
+                note       TEXT NOT NULL DEFAULT '',
+                decided_by TEXT NOT NULL DEFAULT 'reviewer',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(user_id, item_id, period),
+                UNIQUE(user_id, amount_key, period)
+            )""")
+        conn.executemany(
+            "INSERT INTO ruling_decision "
+            "(user_id, item_id, amount_key, period, decision, note, decided_by, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            [(r["user_id"], r["item_id"], r["amount_key"], r["period"],
+              r["decision"], r["note"], r["decided_by"], r["created_at"])
+             for r in rows])
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def _table_has_column(conn, table: str, column: str) -> bool:
@@ -299,21 +315,45 @@ def _migrate_users_and_scoping(conn) -> None:
 
 
 def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
-    """Open (and initialize) the database."""
+    """Open (and initialize) the database.
+
+    The first-ever connect() to a given file (switching it into WAL mode)
+    and the ruling_decision rebuild migration both take a brief exclusive
+    lock. busy_timeout is set before either runs, but empirically that alone
+    does not stop `PRAGMA journal_mode = WAL` itself from raising "database
+    is locked" under truly concurrent first access (confirmed live: 10
+    threads connecting to a fresh legacy DB at once, on this platform,
+    still raise it even with busy_timeout set first) -- production's own
+    "table ruling_decision already exists" crash was the same class of race
+    one step further down, in the migration's DROP+CREATE. Retried here at
+    the Python level rather than trusted to SQLite's own busy handler, which
+    is the part that did not hold up under test.
+    """
+    import time
     path = db_path or settings.db_path
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    # WAL lets the background reconcile writer and a foreground read (the
-    # dashboard polling status) proceed together instead of blocking each
-    # other; busy_timeout makes a genuine collision wait and retry instead of
-    # raising "database is locked" the instant two writes overlap.
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.executescript(SCHEMA)
-    _migrate_ruling_decision_item_id(conn)
-    _migrate_users_and_scoping(conn)
-    return conn
+    last_err: Optional[sqlite3.OperationalError] = None
+    for attempt in range(5):
+        if attempt:
+            time.sleep(0.1 * attempt)
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            # busy_timeout before WAL: makes genuine lock contention on
+            # ordinary reads/writes wait-and-retry inside SQLite itself,
+            # even though it did not cover the WAL switch above.
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            _migrate_ruling_decision_item_id(conn)
+            _migrate_users_and_scoping(conn)
+            return conn
+        except sqlite3.OperationalError as e:
+            conn.close()
+            if "locked" not in str(e).lower():
+                raise
+            last_err = e
+    raise last_err
 
 
 def create_run(conn: sqlite3.Connection, label: str = "",
