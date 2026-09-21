@@ -18,9 +18,11 @@ does not break this: a row can belong to exactly one (possibly grouped) match.
 """
 from __future__ import annotations
 
+import json
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -388,6 +390,185 @@ def match_fuzzy(
     unmatched_cb = [i for i in prior.unmatched_cashbook if i not in used_cb]
     return MatchResult(matches=matches, unmatched_bank=unmatched_bank,
                        unmatched_cashbook=unmatched_cb)
+
+
+# ---------------------------------------------------------------------------
+# Candidate scoring for Jev — NOT a match tier. Nothing here produces a Match
+# or touches a MatchResult; it only ranks what reconcile() left unmatched so
+# the caller knows whether to send a bank line to evaluate_bank_only (no
+# candidates), evaluate_pair (one candidate), or pick_best_candidate (several)
+# — replacing an earlier ad-hoc "closest amount within a loose window" script
+# that fed Jev mostly-coincidental pairs. Every weight/cutoff below is an
+# unvalidated starting point, same posture as Jev's own 40%/10% confidence
+# floors — not moved on a handful of anecdotal examples. score_candidate logs
+# every score it computes (see CANDIDATE_SCORE_LOG_PATH) so these can be
+# recalibrated once there's a real distribution to check them against.
+# ---------------------------------------------------------------------------
+
+CANDIDATE_SCORE_LOG_PATH = settings.output_dir / "candidate_score_log.jsonl"
+
+_REFERENCE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+# Fixed fee amounts grounded in real data checked this session (625 real
+# COMM lines in the actual OYO statement, every one exactly N25 or N50).
+# The percentage rate is a placeholder pending a real fee-schedule figure —
+# flagged, not asserted as fact.
+_KNOWN_FIXED_FEES = (Decimal("25.00"), Decimal("50.00"), Decimal("1.88"), Decimal("3.75"))
+_PERCENTAGE_FEE_RATE = Decimal("0.001")   # UNVERIFIED placeholder
+
+
+def _extract_reference_tokens(text: str) -> set[str]:
+    """Alphanumeric reference-code candidates (transaction refs, invoice
+    numbers) — distinct from _distinctive_tokens' pure-word extraction, which
+    exists for payee-name overlap and only matches [A-Z]{3,} runs (it would
+    never catch something like 'S76901694'). Length-bounded: shorter is too
+    generic to mean anything, longer tends to be a full numeric transaction
+    ID that rarely appears verbatim on the cashbook's side anyway.
+
+    Requires at least one digit — real data caught a bug where the plain
+    English word "TRANSFER" (8 letters, no digits) was extracted as a
+    "reference token" and paired an EMTL fee against an unrelated cashbook
+    row purely because both narrations happened to say "transfer" somewhere.
+    A real reference code is a letter/digit mixture, never a dictionary word.
+    """
+    lo, hi = settings.match.reference_token_min_len, settings.match.reference_token_max_len
+    return {t.upper() for t in _REFERENCE_TOKEN_RE.findall(text or "")
+            if lo <= len(t) <= hi and any(c.isdigit() for c in t)}
+
+
+def known_fee_label(delta: Decimal, base_amount: Decimal) -> Optional[str]:
+    """Does a bank-vs-cashbook difference look like a standard fee rather
+    than a genuine mismatch? A recognized fee EXPLAINS a gap; treated as
+    exact for scoring purposes, not as an approximation to decay against.
+
+    Requires a non-zero base — real data caught a ₦50 EMTL fee scoring a
+    "perfect" match against a cashbook row totaling ₦0.00: a fee can't
+    meaningfully "explain" a gap from nothing, that's not what this exists
+    to catch, and treating it as one lets a fee-sized bank line glom onto
+    any zero-total row in the pool.
+    """
+    if base_amount == 0:
+        return None
+    d = abs(delta)
+    if d in _KNOWN_FIXED_FEES:
+        return f"fixed_fee_{d}"
+    if base_amount != 0 and d <= abs(base_amount) * _PERCENTAGE_FEE_RATE:
+        return "percentage_fee"
+    return None
+
+
+def _text_score(bank_narration: str, cb_description: str) -> Decimal:
+    """1.0 on a shared reference token (decisive evidence); otherwise a
+    rapidfuzz ratio (0-1), same algorithm match_fuzzy already relies on."""
+    from rapidfuzz import fuzz
+    if _extract_reference_tokens(bank_narration) & _extract_reference_tokens(cb_description):
+        return Decimal("1.0")
+    ratio = fuzz.token_set_ratio((bank_narration or "").lower(), (cb_description or "").lower())
+    return Decimal(str(round(ratio / 100, 4)))
+
+
+def score_candidate(bank_line: BankLine, cb_row: CashbookRow) -> Decimal:
+    """Composite 0-1 score for how worth-scoring a candidate is — a ranking
+    signal for what to send Jev, never a match decision by itself."""
+    w = settings.match
+    delta = bank_line.amount - cb_row.total
+    if known_fee_label(delta, cb_row.total) is not None:
+        amount_score = Decimal("1.0")
+    elif cb_row.total != 0:
+        rel = abs(delta) / abs(cb_row.total)
+        tol = w.candidate_amount_tolerance_pct
+        amount_score = max(Decimal("0"), Decimal("1") - (rel / tol)) if tol > 0 else Decimal("0")
+    else:
+        amount_score = Decimal("0")
+
+    text_score = _text_score(bank_line.narration, cb_row.description)
+
+    date_score = Decimal("0")
+    if bank_line.date and cb_row.date:
+        days = abs((bank_line.date - cb_row.date).days)
+        window = w.candidate_date_window_days
+        if window > 0:
+            date_score = max(Decimal("0"), Decimal("1") - (Decimal(days) / Decimal(window)))
+
+    score = (amount_score * w.candidate_score_weight_amount +
+            text_score * w.candidate_score_weight_text +
+            date_score * w.candidate_score_weight_date)
+    _log_candidate_score(bank_line, cb_row, score)
+    return score.quantize(Decimal("0.0001"))
+
+
+def _log_candidate_score(bank_line: BankLine, cb_row: CashbookRow, score: Decimal) -> None:
+    try:
+        CANDIDATE_SCORE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(CANDIDATE_SCORE_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "bank_row": bank_line.row_index, "cb_row": cb_row.row_index,
+                "score": str(score),
+            }) + "\n")
+    except Exception:  # noqa: BLE001 — logging is best-effort, never load-bearing
+        pass
+
+
+@dataclass
+class JevCandidateSet:
+    """One unmatched bank line, with whatever cashbook candidates cleared
+    the cutoff score, sorted best-first. Tells the caller which Jev function
+    fits: 0 candidates -> evaluate_bank_only, 1 -> evaluate_pair,
+    2+ -> pick_best_candidate. Stays Jev-agnostic on purpose — this module
+    has no AI dependency, and that boundary shouldn't move for this."""
+    bank_line: BankLine
+    candidates: list  # list[tuple[CashbookRow, Decimal]], best-first
+
+
+def find_jev_candidates(
+    bank_lines: list[BankLine],
+    cb_rows: list[CashbookRow],
+    result: MatchResult,
+) -> list[JevCandidateSet]:
+    """Score candidates for everything reconcile() left unmatched. Doesn't
+    touch `result` or produce a Match — purely a ranking pass over the
+    residual pile, feeding the Jev functions rather than replacing them."""
+    bank_by_idx = {l.row_index: l for l in bank_lines}
+    cb_by_idx = {r.row_index: r for r in cb_rows}
+    open_bank = [bank_by_idx[i] for i in result.unmatched_bank if i in bank_by_idx]
+    open_cb = [cb_by_idx[i] for i in result.unmatched_cashbook if i in cb_by_idx]
+
+    # Reference-token index avoids a full O(bank x cashbook) token comparison;
+    # the amount/date tolerance check below is still a linear scan per bank
+    # line, which is fine at the real data volumes this has been tested on.
+    cb_by_token: dict[str, list[CashbookRow]] = defaultdict(list)
+    for r in open_cb:
+        for tok in _extract_reference_tokens(r.description):
+            cb_by_token[tok].append(r)
+
+    cutoff = settings.match.candidate_score_cutoff
+    out: list[JevCandidateSet] = []
+    for ln in open_bank:
+        if ln.amount == 0:
+            continue
+        # Candidate net: amount+date proximity, OR a shared reference token
+        # (regardless of date gap — a real reference number is strong enough
+        # evidence on its own), OR a known-fee delta. Any one earns a scoring
+        # attempt; the composite score is what actually decides inclusion.
+        net: dict[int, CashbookRow] = {}
+        for tok in _extract_reference_tokens(ln.narration):
+            for r in cb_by_token.get(tok, []):
+                net[r.row_index] = r
+        for r in open_cb:
+            if r.row_index in net or r.total == 0 or not (ln.date and r.date):
+                continue
+            delta = ln.amount - r.total
+            within_amount = abs(delta) / abs(r.total) <= settings.match.candidate_amount_tolerance_pct
+            within_fee = known_fee_label(delta, r.total) is not None
+            within_date = abs((ln.date - r.date).days) <= settings.match.candidate_date_window_days
+            if (within_amount or within_fee) and within_date:
+                net[r.row_index] = r
+
+        scored = [(r, score_candidate(ln, r)) for r in net.values()]
+        qualified = sorted((p for p in scored if p[1] >= cutoff), key=lambda p: -p[1])
+        out.append(JevCandidateSet(bank_line=ln, candidates=qualified))
+    return out
 
 
 def reconcile(bank_lines: list[BankLine], cb_rows: list[CashbookRow]) -> MatchResult:

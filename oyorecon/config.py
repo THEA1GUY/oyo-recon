@@ -64,6 +64,21 @@ class MatchSettings:
     # Grouped (many-to-one) subset-sum: cap group size so search stays cheap.
     max_group_size: int = 8
 
+    # --- candidate scoring, for the pool handed to Jev (never a final match) --
+    # Every number below is an unvalidated starting point, same posture as
+    # Jev's own 40%/10% confidence floors: not moved on a handful of
+    # anecdotal examples. score_candidate() logs every score it computes so
+    # these can be recalibrated once there's a real distribution to check
+    # them against, not guessed at again.
+    candidate_amount_tolerance_pct: Decimal = Decimal("0.05")   # how "close" counts at all
+    candidate_date_window_days: int = 60          # how far apart counts at all
+    candidate_score_weight_amount: Decimal = Decimal("0.50")
+    candidate_score_weight_text: Decimal = Decimal("0.30")
+    candidate_score_weight_date: Decimal = Decimal("0.20")
+    candidate_score_cutoff: Decimal = Decimal("0.65")           # below this: not a real candidate
+    reference_token_min_len: int = 6
+    reference_token_max_len: int = 16
+
 
 # --- AI (OpenAI or any OpenAI-compatible provider) ----------------------------
 # `AI_PROVIDER` names the provider. For the well-known ones (openai, openrouter,
