@@ -162,12 +162,30 @@ def _parse_noul(answer: dict) -> Optional[float]:
     return float(val) if isinstance(val, (int, float)) else None
 
 
+MATCH_SCORE_RUBRIC = ["weak_reference_match", "some_similarity",
+                      "strong_similarity", "deterministic_match"]
+
+
+def _parse_score(answer: dict) -> Optional[dict]:
+    """A 'score' answer: {"score": <float, interpolated position in the
+    rubric list>, "confidence": <float>, "legend": {"0": label, ...},
+    "probabilities": {"0": prob, ...}}. Returns {"score", "label" (nearest
+    rubric entry), "confidence"} or None if the shape is unexpected."""
+    score = answer.get("score")
+    conf = answer.get("confidence")
+    if not isinstance(score, (int, float)) or not isinstance(conf, (int, float)):
+        return None
+    legend = answer.get("legend")
+    label = legend.get(str(round(score))) if isinstance(legend, dict) else None
+    return {"score": float(score), "label": label, "confidence": float(conf)}
+
+
 def check_pair_plausible(
     bank_narration: str,
     cashbook_description: str,
     amount_diff: Decimal,
     days_apart: Optional[int],
-) -> Optional[float]:
+) -> Optional[dict]:
     """Cascade stage 1: could these two records plausibly be the same
     real-world transaction at all? Run this BEFORE classify_discrepancy_reason
     — asking "why doesn't it match" about a coincidental pairing (two
@@ -175,8 +193,16 @@ def check_pair_plausible(
     confident-sounding but meaningless answer, which is exactly what the
     "closest amount, no date check" pairing bug produced during testing.
 
-    Returns a probability (0-1), or None if Jev is unavailable/unreachable.
-    A low score means: discard this pair, don't bother asking why.
+    Asks two independent, differently-framed questions in one call against
+    the same state: a noul yes/no lean, and a rubric-based score. Two signals
+    that could disagree are more useful than one, and a score question judges
+    "how well does this correlate" differently than a yes/no "is this real" —
+    unlike asking the same question twice, which just repeats one blind spot.
+
+    Returns {"plausible": <noul 0-1>, "match_score": <float>,
+    "match_label": <str>, "match_confidence": <float>, "raw": dict} or None
+    if Jev is unavailable/unreachable. A low `plausible` means: discard this
+    pair, don't bother asking why it doesn't match.
     """
     state = (
         f"Bank narration: {bank_narration!r}\n"
@@ -189,18 +215,35 @@ def check_pair_plausible(
             "type": "noul",
             "instructions": "Could these two records plausibly be the same "
                             "real-world transaction, given the amount and date?",
-        }
+        },
+        "match_confidence": {
+            "type": "score",
+            "instructions": "Rate the overall correlation between the bank "
+                            "line and the cashbook entry.",
+            "criteria": MATCH_SCORE_RUBRIC,
+        },
     }
     body = _post(state, questions)
     if body is None:
         return None
-    answer = (body.get("answers") or {}).get("plausible")
-    if not isinstance(answer, dict):
+    answers = body.get("answers") or {}
+    plausible_answer = answers.get("plausible")
+    score_answer = answers.get("match_confidence")
+    if not isinstance(plausible_answer, dict) or not isinstance(score_answer, dict):
         return None
-    noul = _parse_noul(answer)
-    if noul is not None:
-        _log_confidence("check_pair_plausible", noul)
-    return noul
+    noul = _parse_noul(plausible_answer)
+    parsed_score = _parse_score(score_answer)
+    if noul is None or parsed_score is None:
+        return None
+    _log_confidence("check_pair_plausible.plausible", noul)
+    _log_confidence("check_pair_plausible.match_confidence", parsed_score["confidence"])
+    return {
+        "plausible": noul,
+        "match_score": parsed_score["score"],
+        "match_label": parsed_score["label"],
+        "match_confidence": parsed_score["confidence"],
+        "raw": body,
+    }
 
 
 def pick_best_candidate(
@@ -328,3 +371,140 @@ def classify_transaction_type(
     label, confidence = parsed
     _log_confidence("classify_transaction_type", confidence)
     return {"type": label, "confidence": confidence, "raw": body}
+
+
+DUPLICATE_RISK_RUBRIC = ["unique_transaction", "similar_but_distinct",
+                        "likely_duplicate", "exact_duplicate"]
+
+
+def score_duplicate_risk(
+    narration: str,
+    amount: Decimal,
+    recent_history: list[dict],
+) -> Optional[dict]:
+    """Score the risk that a bank line duplicates something already cleared
+    recently — the real pattern found in testing (a cashbook posting entered
+    twice, one day apart, same amount). A graduated score is more useful than
+    a plain yes/no here, since "similar but distinct" (a routine recurring
+    payment to the same vendor) needs to be told apart from "likely the exact
+    same payment entered twice."
+
+    `recent_history`: list of {"narration": str, "amount": Decimal, "date": str}
+    already-cleared items to compare against. Returns {"score": float,
+    "label": str, "confidence": float, "raw": dict} or None.
+    """
+    if not recent_history:
+        return None
+    state = (
+        f"Current bank line: {narration!r}, amount {amount}\n"
+        "Recently cleared history:\n" +
+        "\n".join(f"  {h['narration']!r}, amount {h['amount']}, {h['date']}"
+                  for h in recent_history)
+    )
+    questions = {
+        "duplicate_risk": {
+            "type": "score",
+            "instructions": "Compare the current bank line against the "
+                            "cleared history. Score the risk that this is a "
+                            "duplicate of an already-cleared payment.",
+            "criteria": DUPLICATE_RISK_RUBRIC,
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("duplicate_risk")
+    if not isinstance(answer, dict):
+        return None
+    parsed = _parse_score(answer)
+    if parsed is None:
+        return None
+    _log_confidence("score_duplicate_risk", parsed["confidence"])
+    parsed["raw"] = body
+    return parsed
+
+
+NARRATION_QUALITY_RUBRIC = ["no_useful_identifiers", "partial_identifiers",
+                           "clear_identifiers", "fully_identified"]
+
+
+def score_narration_quality(narration: str) -> Optional[dict]:
+    """Score whether a bank narration carries enough information to be worth
+    matching at all, before spending any matching effort on it. A narration
+    like 'WIRE IN TRN: 000000000000 /NONREF/' has nothing to match against —
+    skip straight to a human/suspense bucket instead of running it through
+    fuzzy/semantic/Jev matching for no benefit.
+
+    Returns {"score": float, "label": str, "confidence": float, "raw": dict} or None.
+    """
+    state = f"Bank narration: {narration!r}"
+    questions = {
+        "quality": {
+            "type": "score",
+            "instructions": "Score how much useful identifying information "
+                            "(a name, an invoice/reference number, a clear "
+                            "purpose) this narration contains.",
+            "criteria": NARRATION_QUALITY_RUBRIC,
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("quality")
+    if not isinstance(answer, dict):
+        return None
+    parsed = _parse_score(answer)
+    if parsed is None:
+        return None
+    _log_confidence("score_narration_quality", parsed["confidence"])
+    parsed["raw"] = body
+    return parsed
+
+
+OVERPAYMENT_CRITERIA = {
+    "refund_due": "The recipient was paid too much; the excess should come back to us.",
+    "advance_for_future_period": "A legitimate early/advance payment against an "
+                                 "upcoming obligation, not an error.",
+    "data_entry_error": "Likely a data-entry mistake — wrong amount or extra digit.",
+    "unexplained_overpayment": "None of the above explain it; a human needs to look.",
+}
+
+
+def classify_overpayment(
+    description: str,
+    expected_amount: Decimal,
+    actual_amount: Decimal,
+) -> Optional[dict]:
+    """Classify why a payment came out higher than expected — the real
+    pattern found in testing ('Overpayment by bank to ECBIR'). Separate from
+    classify_discrepancy_reason because an overpayment needs a different
+    downstream action (recover the excess vs. explain a shortfall), not just
+    a different label.
+
+    Returns {"reason": str, "confidence": float, "raw": dict} or None.
+    """
+    state = (
+        f"Description: {description!r}\n"
+        f"Expected amount: {expected_amount}\n"
+        f"Actual amount paid: {actual_amount}\n"
+        f"Overpayment: {actual_amount - expected_amount}"
+    )
+    questions = {
+        "overpayment_reason": {
+            "type": "choice",
+            "instructions": "Why was more paid out than expected?",
+            "criteria": OVERPAYMENT_CRITERIA,
+        }
+    }
+    body = _post(state, questions)
+    if body is None:
+        return None
+    answer = (body.get("answers") or {}).get("overpayment_reason")
+    if not isinstance(answer, dict):
+        return None
+    parsed = _parse_choice(answer)
+    if parsed is None:
+        return None
+    label, confidence = parsed
+    _log_confidence("classify_overpayment", confidence)
+    return {"reason": label, "confidence": confidence, "raw": body}

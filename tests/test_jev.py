@@ -132,16 +132,23 @@ def test_classify_transaction_type_without_key_returns_none(monkeypatch):
     assert result is None
 
 
-# --- cascade stage 1: plausibility (noul) ------------------------------------
+# --- cascade stage 1: plausibility (noul + score combined in one call) ------
 
-def test_check_pair_plausible_parses_noul_response(monkeypatch):
+def test_check_pair_plausible_parses_combined_response(monkeypatch):
     monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
-    body = {"answers": {"plausible": {"type": "noul", "noul": 0.03}}}
+    body = {"answers": {
+        "plausible": {"type": "noul", "noul": 0.03},
+        "match_confidence": {"type": "score", "score": 0.2, "confidence": 0.6,
+                             "legend": {"0": "weak_reference_match", "1": "some_similarity",
+                                        "2": "strong_similarity", "3": "deterministic_match"},
+                             "probabilities": {"0": 0.8, "1": 0.2, "2": 0.0, "3": 0.0}},
+    }}
     monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
 
     result = jev.check_pair_plausible("VAT - OKOLOCHA CHIAMAKA JO", "Transfer from Adhoc allowance",
                                       Decimal("0.75"), 126)
-    assert result == 0.03  # low score: this was the coincidental "closest amount" pairing
+    assert result == {"plausible": 0.03, "match_score": 0.2, "match_label": "weak_reference_match",
+                      "match_confidence": 0.6, "raw": body}
 
 
 def test_check_pair_plausible_without_key_returns_none(monkeypatch):
@@ -150,9 +157,12 @@ def test_check_pair_plausible_without_key_returns_none(monkeypatch):
     assert result is None
 
 
-def test_check_pair_plausible_degrades_on_unexpected_shape(monkeypatch):
+def test_check_pair_plausible_degrades_if_either_question_missing(monkeypatch):
+    """Both noul and score answers must be present and valid - missing
+    either one degrades to None rather than returning a half-complete dict."""
     monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
-    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse({"answers": {"plausible": {}}}))
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(
+        {"answers": {"plausible": {"type": "noul", "noul": 0.9}}}))  # match_confidence missing
     result = jev.check_pair_plausible("A", "B", Decimal("1"), 5)
     assert result is None
 
@@ -275,3 +285,80 @@ def test_logging_failure_never_breaks_the_call(monkeypatch, tmp_path):
 
     result = jev.classify_discrepancy_reason("A", "B", Decimal("0.02"), 1)
     assert result == {"reason": "rounding", "confidence": 0.9, "raw": body}
+
+
+# --- score_duplicate_risk ----------------------------------------------------
+
+def test_score_duplicate_risk_parses_score_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"duplicate_risk": {
+        "type": "score", "score": 2.9, "confidence": 0.88,
+        "legend": {"0": "unique_transaction", "1": "similar_but_distinct",
+                  "2": "likely_duplicate", "3": "exact_duplicate"},
+        "probabilities": {"0": 0.0, "1": 0.0, "2": 0.1, "3": 0.9},
+    }}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.score_duplicate_risk(
+        "Maintenance - SUNRISE EQUIPMENT REPAIRS 2025-01 (DUP)", Decimal("-77000.00"),
+        [{"narration": "Maintenance - SUNRISE EQUIPMENT REPAIRS 2025-01",
+          "amount": Decimal("-77000.00"), "date": "2025-01-20"}])
+    assert result == {"score": 2.9, "label": "exact_duplicate", "confidence": 0.88, "raw": body}
+
+
+def test_score_duplicate_risk_without_history_returns_none():
+    result = jev.score_duplicate_risk("X", Decimal("1"), [])
+    assert result is None
+
+
+def test_score_duplicate_risk_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.score_duplicate_risk("X", Decimal("1"),
+                                      [{"narration": "Y", "amount": Decimal("1"), "date": "2025-01-01"}])
+    assert result is None
+
+
+# --- score_narration_quality --------------------------------------------------
+
+def test_score_narration_quality_parses_score_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"quality": {
+        "type": "score", "score": 0.1, "confidence": 0.95,
+        "legend": {"0": "no_useful_identifiers", "1": "partial_identifiers",
+                  "2": "clear_identifiers", "3": "fully_identified"},
+        "probabilities": {"0": 0.95, "1": 0.05, "2": 0.0, "3": 0.0},
+    }}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.score_narration_quality("WIRE IN TRN: 000000000000 /NONREF/")
+    assert result == {"score": 0.1, "label": "no_useful_identifiers",
+                      "confidence": 0.95, "raw": body}
+
+
+def test_score_narration_quality_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.score_narration_quality("X")
+    assert result is None
+
+
+# --- classify_overpayment -----------------------------------------------------
+
+def test_classify_overpayment_parses_choice_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"overpayment_reason": {
+        "type": "choice", "choice": "refund_due",
+        "probabilities": {"refund_due": 0.7, "data_entry_error": 0.2,
+                          "advance_for_future_period": 0.05, "unexplained_overpayment": 0.05},
+        "confidence": 0.7,
+    }}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.classify_overpayment("Overpayment by bank to ECBIR",
+                                      Decimal("-1000000.00"), Decimal("-1045000.00"))
+    assert result == {"reason": "refund_due", "confidence": 0.7, "raw": body}
+
+
+def test_classify_overpayment_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.classify_overpayment("X", Decimal("1"), Decimal("2"))
+    assert result is None
