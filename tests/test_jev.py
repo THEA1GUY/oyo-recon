@@ -83,3 +83,36 @@ def test_classify_degrades_on_network_error(monkeypatch):
     result = jev.classify_discrepancy_reason("SAL PYMT J.DOE", "STAFF WAGES",
                                              Decimal("2.00"), 3)
     assert result is None
+
+
+def test_transaction_type_shares_naming_with_rules_py():
+    """bank_charge/direct_credit/reversal/other must match rules.py's own
+    category names exactly — a bank-only line and a rule-classified line
+    should end up comparable, not two parallel vocabularies for the same
+    concept (interest was 'interest_income' here vs 'direct_credit' in
+    rules.py before this was reconciled)."""
+    from oyorecon.rules import DEFAULT_RULES
+    rules_categories = {r["category"] for r in DEFAULT_RULES} | {"other"}
+    shared = rules_categories & set(jev.TRANSACTION_TYPE_CRITERIA)
+    assert shared == rules_categories  # every rules.py category has a Jev counterpart
+    assert "interest_income" not in jev.TRANSACTION_TYPE_CRITERIA
+    assert "refund" not in jev.TRANSACTION_TYPE_CRITERIA  # folded into reversal
+
+
+def test_classify_transaction_type_parses_choice_response(monkeypatch):
+    monkeypatch.setenv(settings.jev.api_key_env, "sk-or-test")
+    body = {"answers": {"type": {"type": "choice", "choice": "vendor_payment",
+                                 "probabilities": {"vendor_payment": 0.8, "other": 0.2},
+                                 "confidence": 0.8}}}
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse(body))
+
+    result = jev.classify_transaction_type("FT IFO KAYODE GENERAL MERCHANT",
+                                           Decimal("-151000.00"))
+    assert result == {"type": "vendor_payment", "confidence": 0.8, "raw": body}
+
+
+def test_classify_transaction_type_without_key_returns_none(monkeypatch):
+    monkeypatch.delenv(settings.jev.api_key_env, raising=False)
+    result = jev.classify_transaction_type("FT IFO KAYODE GENERAL MERCHANT",
+                                           Decimal("-151000.00"))
+    assert result is None

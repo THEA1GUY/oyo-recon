@@ -8,11 +8,14 @@ report is built from — this is advisory input to the AI investigator only.
 Safe-by-default: no key, a timeout, or an unexpected response shape all
 degrade to None. A reconciliation must never depend on this being reachable.
 
-Verified live against OpenRouter 2026-09-21 (POST /api/v1/systemone, model
-"jev-1.13" — pinned, not "-latest", so the run stays reproducible even if
-OpenRouter's default snapshot moves on). A 'choice' answer comes back as
+Verified live direct against TypeSafe 2026-09-21 (POST /v1/systemone, model
+"jev-1.13.0" — pinned, not "-latest", so the run stays reproducible even if
+TypeSafe's default snapshot moves on). A 'choice' answer comes back as
 {"type": "choice", "choice": "<label>", "probabilities": {label: prob, ...},
-"confidence": <float>} — see _parse_choice.
+"confidence": <float>} — see _parse_choice. (OpenRouter's /api/v1/systemone
+and Vercel AI Gateway's /v1/evaluate proxy the same underlying shape, so this
+client works unmodified against any of the three — only config.py's
+JevSettings needs to change.)
 """
 from __future__ import annotations
 
@@ -48,10 +51,11 @@ TRANSACTION_TYPE_CRITERIA = {
                       "when nothing else fits.",
     "subvention_grant": "Funds received from or paid to another government "
                         "agency, or a grant.",
-    "bank_charge": "A bank-initiated fee, charge, or interest item.",
-    "interest_income": "Interest paid by the bank.",
+    "bank_charge": "A bank-initiated fee or charge deducted by the bank.",
+    "direct_credit": "Interest or another credit the bank pays in on its own.",
     "transfer_internal": "Movement between the organization's own accounts.",
-    "refund": "Money returned for an earlier transaction.",
+    "reversal": "A refunded, failed, or reversed transaction — same bucket "
+               "as a bounced/returned transfer.",
     "other": "None of the above; a human needs to look.",
 }
 

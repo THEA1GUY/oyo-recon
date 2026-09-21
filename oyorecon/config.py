@@ -205,20 +205,24 @@ class AISettings:
         return os.getenv(self.accountant_key_env)
 
 
-# --- Jev (TypeSafe System One) — structured decisions, via OpenRouter --------
+# --- Jev (TypeSafe System One) — structured decisions, direct from TypeSafe --
 # Not an LLM: takes a state string + typed questions, returns per-question
 # probabilities. Used for ONE job — classifying why a residual (unmatched)
 # item didn't reconcile, to densify the accountant's investigation prompt.
 # Never touches EXACT/FUZZY/SEMANTIC matching or the reported numbers.
 #
-# Verified live against OpenRouter 2026-09-21. Pinned to "jev-1.13" rather
-# than "-latest" — a reconciliation run needs the same model to answer the
-# same way every time it's re-run, and "-latest" can move without notice.
+# Tried OpenRouter's /api/v1/systemone first — worked live, then hit an
+# unresolved OpenRouter-side 402 across 5 different keys/accounts. Tried
+# Vercel AI Gateway next — needs a credit card on file to unlock free credits,
+# not yet added. Direct from TypeSafe (2026-09-21) is what's actually verified
+# working end-to-end: POST /v1/systemone, model "jev-1.13.0" (pinned; their
+# own quickstart example uses "jev-latest", but a reconciliation run needs
+# the same model answering the same way on every re-run).
 @dataclass(frozen=True)
 class JevSettings:
-    base_url: str = os.getenv("JEV_BASE_URL", "https://openrouter.ai/api/v1/systemone")
-    api_key_env: str = os.getenv("JEV_API_KEY_ENV", "OPENROUTER_API_KEY")
-    model: str = os.getenv("JEV_MODEL", "jev-1.13")
+    base_url: str = os.getenv("JEV_BASE_URL", "https://api.typesafe.ai/v1/systemone")
+    api_key_env: str = os.getenv("JEV_API_KEY_ENV", "TYPESAFE_API_KEY")
+    model: str = os.getenv("JEV_MODEL", "jev-1.13.0")
 
     @property
     def api_key(self) -> str | None:
