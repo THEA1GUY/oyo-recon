@@ -144,3 +144,39 @@ def test_trap_variant_blocks_run(synthetic):
     # simulate the gate: errors present -> refused
     errors = [fl for fl in pf.flags if fl.severity == "error"]
     assert errors
+
+
+def test_run_reconcile_end_to_end_with_no_plan_at_all(monkeypatch, synthetic, tmp_path):
+    """Real regression test for a real bug: removing the plan-approval gate
+    left `run_id = row["run_id"]` referencing a `row` that no longer existed
+    (it came from the deleted `storage.latest_plan` lookup) -- an
+    undefined-name NameError on every real run, caught by ruff (F821) at
+    push time, not by any of the 420+ unit tests, because nothing actually
+    ran service.run_reconcile() against real parseable files end to end.
+
+    This does: real synthetic bank PDF + cashbook, ingested and matched for
+    real, with NO plan ever built or approved -- only the AI investigation
+    step is mocked out (no network, no API key needed in tests). Must reach
+    a real, saved run result without raising."""
+    import dataclasses
+    from oyorecon import accountant, service, storage
+    d, m, ds = synthetic
+
+    monkeypatch.setattr(service, "settings",
+                        dataclasses.replace(service.settings,
+                                            db_path=tmp_path / "test.db",
+                                            data_dir=d, output_dir=tmp_path))
+    monkeypatch.setattr(storage, "settings",
+                        dataclasses.replace(storage.settings,
+                                            db_path=tmp_path / "test.db"))
+    monkeypatch.setattr(accountant, "run_accountant",
+                        lambda **kw: accountant.AccountantReport(
+                            verdict="RECONCILED", summary="ok", finished=True))
+
+    out = service.run_reconcile()   # no plan built, none approved -- by design now
+    assert out["ok"] is True, out.get("error")
+    assert out["run_id"] is not None
+    # actually persisted, not just returned -- the whole point of run_id
+    # resolving correctly instead of raising
+    conn = storage.connect(tmp_path / "test.db")
+    assert storage.get_run_result(conn, out["run_id"]) is not None

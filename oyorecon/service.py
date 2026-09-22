@@ -1154,10 +1154,12 @@ def run_reconcile(period_from: str | None = None,
     info("engine", "flat matches %d | exceptions %d",
          len(result.matches), len(exceptions))
 
-    # Reconcile into the SAME run that holds the approved plan, not a new row.
-    # Clear any earlier parse/result on it first so a re-run replaces rather
-    # than stacks.
-    run_id = row["run_id"]
+    # Reconcile into the SAME active run (whatever plan/files it already
+    # holds, if any -- the plan is optional now, so this can no longer read
+    # the run id off an approved plan row that might not exist), not a new
+    # one. Clear any earlier parse/result on it first so a re-run replaces
+    # rather than stacks.
+    run_id = storage.get_or_create_active_run(conn, user_id, label="reconcile")
     storage.clear_run_data(conn, run_id)
     storage.save_bank_lines(conn, run_id, bundle.statement_lines)
     if bundle.cashbook:
