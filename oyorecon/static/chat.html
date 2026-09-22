@@ -669,8 +669,13 @@
       return;
     }
     var secs = st.elapsed_seconds;
+    // fmtElapsed takes MILLISECONDS (it divides by 1000 internally) -- the
+    // backend's elapsed_seconds is already in seconds, so this was dividing
+    // by 1000 twice: a real ~8-25 minute run (500-1500s) rounds to exactly
+    // "1s" this way, which is what showed up live. Convert once, here, at
+    // the one call site.
     var statusText = (state === "running" ? "Running" : "Finished")
-      + (secs != null ? " · " + Lux.fmtElapsed(secs) : "")
+      + (secs != null ? " · " + Lux.fmtElapsed(secs * 1000) : "")
       + (st.window && st.window.length === 2
            ? " · " + st.window[0] + " to " + st.window[1] : "");
     // replaceChildren is the NATIVE DOM method here (not the h()/appendChild
