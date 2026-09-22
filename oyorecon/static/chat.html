@@ -673,9 +673,14 @@
       + (secs != null ? " · " + Lux.fmtElapsed(secs) : "")
       + (st.window && st.window.length === 2
            ? " · " + st.window[0] + " to " + st.window[1] : "");
-    elapsed.replaceChildren(
-      state === "running" ? h("span", { class: "spinner" }) : null,
-      h("span", {}, " " + statusText));
+    // replaceChildren is the NATIVE DOM method here (not the h()/appendChild
+    // helper, which filters null) -- a literal null argument gets coerced
+    // via String(null) into a text node reading "null", which is exactly
+    // what showed up live. Only pass real nodes.
+    var elapsedParts = [];
+    if (state === "running") elapsedParts.push(h("span", { class: "spinner" }));
+    elapsedParts.push(h("span", {}, " " + statusText));
+    elapsed.replaceChildren(...elapsedParts);
 
     // Deterministic matching + Jev auto-resolve BEFORE the AI investigator's
     // own loop starts — reviewable on its own here, staying visible even
